@@ -29,7 +29,12 @@ from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.field_normalizer import humanize_slug
-from src.extraction.freshness import hydrate_listing_freshness, sort_jobs_by_freshness
+from src.extraction.freshness import (
+    detect_evergreen_signal,
+    hydrate_listing_freshness,
+    parse_freshness_timestamp,
+    sort_jobs_by_freshness,
+)
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
 from src.monitoring.monitor_scheduler import select_fair_due_boards
 from src.safety.db_safety import assert_safe_sqlite_db_path
@@ -82,6 +87,26 @@ class MonitoredJobDetailState:
     listing_item_hash: str | None = None
     missing_confirmation_count: int = 0
     missing_first_seen_at: float | None = None
+
+
+@dataclass
+class _MonitoredCandidate:
+    """Narrow candidate row for two-phase ranking prior to ``canonical_json`` hydration."""
+
+    id: str
+    title: str
+    company: str | None
+    posted_at: datetime | None
+    first_seen_at: datetime | None
+    evergreen_signal: str | None = None
+    freshness: Any = None
+    first_discovered_at: float | None = None
+    last_checked_at: float | None = None
+
+
+_NARROW_JOB_COLS = (
+    "m.job_id, m.title, m.company_name, m.posted_at, m.first_discovered_at, m.last_checked_at"
+)
 
 
 _BOARD_SELECT_COLS = """
@@ -191,6 +216,7 @@ class CompanyBoardRegistry:
         self.db_path = db_path or settings.sqlite_db_path
         self._monitored_store_version: int = 1
         self._initialized: bool = False
+        self._pg_has_title_search_vector: bool | None = None
         if not _defer_init:
             self._ensure_db()
 
@@ -242,6 +268,7 @@ class CompanyBoardRegistry:
         try:
             with self._get_connection(operation="migrate") as conn:
                 ensure_postgres_registry_schema(conn, MONITORABLE_PROVIDERS)
+            self._pg_has_title_search_vector = None
             self._initialized = True
         except SafetyError:
             raise
@@ -1156,6 +1183,29 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] get_monitored_job_detail_states failed: {exc}")
         return states
 
+    def _has_pg_title_search_vector(self, conn: Any) -> bool:
+        """Return whether Postgres ``monitored_jobs`` exposes ``title_search_vector``."""
+        if self._pg_has_title_search_vector is not None:
+            return self._pg_has_title_search_vector
+        try:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'monitored_jobs'
+                  AND column_name = 'title_search_vector'
+                LIMIT 1
+                """
+            ).fetchone()
+            present = bool(row)
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            return False
+        self._pg_has_title_search_vector = present
+        return present
+
     def search_monitored_jobs(
         self,
         query: str,
@@ -1169,9 +1219,9 @@ class CompanyBoardRegistry:
     ) -> list[JobListing]:
         """
         Queries persistent monitored jobs matching keyword, location, remote, platform,
-        and date filters. Uses SQLite FTS5 index where possible, with fallback to structured SQL.
+        and date filters using two-phase narrow candidate ranking and top-N hydration.
         """
-        results: list[JobListing] = []
+        candidates: list[_MonitoredCandidate] = []
         seen_ids: set[str] = set()
         relevance_active = settings.relevance_mode.strip().lower() != "off"
         fetch_limit = max(limit * 3, 1) if relevance_active else limit * 2
@@ -1236,16 +1286,26 @@ class CompanyBoardRegistry:
             where_clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
             params.append(cutoff_iso)
 
-        def _append_hydrated_rows(rows: list[Any]) -> None:
-            for json_data, first_ts, checked_ts in rows:
-                try:
-                    job = JobListing.model_validate_json(json_data)
-                except (ValueError, TypeError):
+        def _append_narrow_rows(rows: list[Any]) -> None:
+            for row in rows:
+                job_id_raw, title_raw, comp_raw, posted_raw, first_ts, checked_ts = row[:6]
+                job_id = str(job_id_raw or "").strip()
+                if not job_id or job_id in seen_ids:
                     continue
-                if job.id in seen_ids:
-                    continue
-                seen_ids.add(job.id)
-                results.append(hydrate_listing_freshness(job, first_discovered_at=first_ts, last_checked_at=checked_ts))
+                seen_ids.add(job_id)
+                title_str = str(title_raw or "")
+                candidates.append(
+                    _MonitoredCandidate(
+                        id=job_id,
+                        title=title_str,
+                        company=str(comp_raw) if comp_raw is not None else None,
+                        posted_at=parse_freshness_timestamp(posted_raw),
+                        first_seen_at=parse_freshness_timestamp(first_ts),
+                        evergreen_signal=detect_evergreen_signal(title=title_str),
+                        first_discovered_at=first_ts,
+                        last_checked_at=checked_ts,
+                    )
+                )
 
         plan = build_monitored_search_plan(
             query,
@@ -1255,111 +1315,177 @@ class CompanyBoardRegistry:
         )
         title_order_sql = plan["title_order_sql"]
         title_order_params = plan["title_order_params"]
+        where_sql = " AND ".join(where_clauses)
 
-        fts_success = False
-        if plan["has_terms"]:
-            if use_pg and plan["pg_tsquery"]:
-                try:
-                    with self._get_connection() as conn:
+        results: list[JobListing] = []
+        try:
+            with self._get_connection() as conn:
+                use_title_vec = bool(
+                    use_pg and relevance_active and self._has_pg_title_search_vector(conn)
+                )
+                fts_success = False
+                if plan["has_terms"]:
+                    if use_pg and plan["pg_tsquery"]:
+                        vec_col = "m.title_search_vector" if use_title_vec else "m.search_vector"
+                        try:
+                            sql = (
+                                f"SELECT {_NARROW_JOB_COLS} "
+                                "FROM monitored_jobs m "
+                                f"WHERE {vec_col} @@ to_tsquery('simple', ?) AND {where_sql}"
+                                f" ORDER BY {title_order_sql} LIMIT ?"
+                            )
+                            _append_narrow_rows(
+                                conn.execute(
+                                    sql,
+                                    tuple([plan["pg_tsquery"]] + params + title_order_params + [fetch_limit]),
+                                ).fetchall()
+                            )
+                            if use_title_vec and plan["pg_or_tsquery"] and len(candidates) < fetch_limit:
+                                or_ts_sql = (
+                                    f"SELECT {_NARROW_JOB_COLS} "
+                                    "FROM monitored_jobs m "
+                                    f"WHERE m.title_search_vector @@ to_tsquery('simple', ?) AND {where_sql}"
+                                    f" ORDER BY {title_order_sql} LIMIT ?"
+                                )
+                                _append_narrow_rows(
+                                    conn.execute(
+                                        or_ts_sql,
+                                        tuple([plan["pg_or_tsquery"]] + params + title_order_params + [fetch_limit]),
+                                    ).fetchall()
+                                )
+                            fts_success = True
+                        except SafetyError:
+                            raise
+                        except DB_ERRORS as fts_err:
+                            logger.debug(f"[registry] Postgres GIN search failed, falling back to ILIKE: {fts_err}")
+                            fts_success = False
+                    elif not use_pg and plan["fts_query_str"]:
+                        try:
+                            sql = (
+                                f"SELECT {_NARROW_JOB_COLS} "
+                                "FROM monitored_jobs m JOIN monitored_jobs_fts f ON m.job_id = f.job_id "
+                                f"WHERE monitored_jobs_fts MATCH ? AND {where_sql}"
+                                f" ORDER BY {title_order_sql} LIMIT ?"
+                            )
+                            _append_narrow_rows(
+                                conn.execute(
+                                    sql,
+                                    tuple([plan["fts_query_str"]] + params + title_order_params + [fetch_limit]),
+                                ).fetchall()
+                            )
+                            fts_success = True
+                        except SafetyError:
+                            raise
+                        except DB_ERRORS as fts_err:
+                            logger.debug(f"[registry] FTS5 search failed, falling back to LIKE: {fts_err}")
+                            fts_success = False
+
+                if not fts_success:
+                    like_clauses = where_clauses + plan["like_clauses"]
+                    like_params = params + plan["like_params"]
+                    try:
                         sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                            "FROM monitored_jobs m "
-                            "WHERE m.search_vector @@ to_tsquery('simple', ?) AND "
-                            + " AND ".join(where_clauses)
-                            + f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["pg_tsquery"]] + params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                    fts_success = True
-                except SafetyError:
-                    raise
-                except DB_ERRORS as fts_err:
-                    logger.debug(f"[registry] Postgres GIN search failed, falling back to ILIKE: {fts_err}")
-                    fts_success = False
-            elif not use_pg and plan["fts_query_str"]:
-                try:
-                    with self._get_connection() as conn:
-                        sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                            "FROM monitored_jobs m JOIN monitored_jobs_fts f ON m.job_id = f.job_id "
-                            "WHERE monitored_jobs_fts MATCH ? AND "
-                            + " AND ".join(where_clauses)
-                            + f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["fts_query_str"]] + params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                    fts_success = True
-                except SafetyError:
-                    raise
-                except DB_ERRORS as fts_err:
-                    logger.debug(f"[registry] FTS5 search failed, falling back to LIKE: {fts_err}")
-                    fts_success = False
-
-        if not fts_success:
-            like_clauses = where_clauses + plan["like_clauses"]
-            like_params = params + plan["like_params"]
-            try:
-                with self._get_connection() as conn:
-                    sql = (
-                        "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                        "FROM monitored_jobs m WHERE "
-                        + " AND ".join(like_clauses)
-                        + f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
-                    _append_hydrated_rows(
-                        conn.execute(sql, tuple(like_params + title_order_params + [fetch_limit])).fetchall()
-                    )
-            except SafetyError:
-                raise
-            except DB_ERRORS as sql_err:
-                logger.warning(f"[registry] Monitored jobs search failed: {sql_err}")
-                if raise_on_error:
-                    raise
-
-        # Catch hyphen/space-collapsed title/company compounds (e.g. "Backend" matching "Back-end Developer")
-        # and broaden multi-word queries on title/company when exact AND hits < fetch_limit (for Tier 2 matches).
-        if relevance_active and plan["compound_clauses"]:
-            comp_clauses = where_clauses + plan["compound_clauses"]
-            comp_params = params + plan["compound_params"]
-            try:
-                with self._get_connection() as conn:
-                    sql = (
-                        "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                        "FROM monitored_jobs m WHERE "
-                        + " AND ".join(comp_clauses)
-                        + f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
-                    _append_hydrated_rows(
-                        conn.execute(sql, tuple(comp_params + title_order_params + [fetch_limit])).fetchall()
-                    )
-                    if len(plan["compound_clauses"]) >= 2 and len(results) < fetch_limit:
-                        or_clause = "(" + " OR ".join(plan["compound_clauses"]) + ")"
-                        or_sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
+                            f"SELECT {_NARROW_JOB_COLS} "
                             "FROM monitored_jobs m WHERE "
-                            + " AND ".join(where_clauses + [or_clause])
+                            + " AND ".join(like_clauses)
                             + f" ORDER BY {title_order_sql} LIMIT ?"
                         )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                or_sql,
-                                tuple(params + plan["compound_params"] + title_order_params + [fetch_limit]),
-                            ).fetchall()
+                        _append_narrow_rows(
+                            conn.execute(sql, tuple(like_params + title_order_params + [fetch_limit])).fetchall()
                         )
-            except SafetyError:
-                raise
-            except DB_ERRORS as comp_err:
-                logger.debug(f"[registry] Compound title search failed: {comp_err}")
-                if raise_on_error:
+                    except SafetyError:
+                        raise
+                    except DB_ERRORS as sql_err:
+                        logger.warning(f"[registry] Monitored jobs search failed: {sql_err}")
+                        if raise_on_error:
+                            raise
+
+                # Catch hyphen/space-collapsed title/company compounds unless title_search_vector GIN handles them
+                if relevance_active and plan["compound_clauses"] and not (use_pg and use_title_vec):
+                    comp_clauses = where_clauses + plan["compound_clauses"]
+                    comp_params = params + plan["compound_params"]
+                    try:
+                        sql = (
+                            f"SELECT {_NARROW_JOB_COLS} "
+                            "FROM monitored_jobs m WHERE "
+                            + " AND ".join(comp_clauses)
+                            + f" ORDER BY {title_order_sql} LIMIT ?"
+                        )
+                        _append_narrow_rows(
+                            conn.execute(sql, tuple(comp_params + title_order_params + [fetch_limit])).fetchall()
+                        )
+                        if len(plan["compound_clauses"]) >= 2 and len(candidates) < fetch_limit:
+                            or_clause = "(" + " OR ".join(plan["compound_clauses"]) + ")"
+                            or_sql = (
+                                f"SELECT {_NARROW_JOB_COLS} "
+                                "FROM monitored_jobs m WHERE "
+                                + " AND ".join(where_clauses + [or_clause])
+                                + f" ORDER BY {title_order_sql} LIMIT ?"
+                            )
+                            _append_narrow_rows(
+                                conn.execute(
+                                    or_sql,
+                                    tuple(params + plan["compound_params"] + title_order_params + [fetch_limit]),
+                                ).fetchall()
+                            )
+                    except SafetyError:
+                        raise
+                    except DB_ERRORS as comp_err:
+                        logger.debug(f"[registry] Compound title search failed: {comp_err}")
+                        if raise_on_error:
+                            raise
+
+                if not candidates:
+                    return []
+
+                ranked_candidates = (
+                    filter_and_rank_by_relevance(query, candidates, mode=settings.relevance_mode)
+                    if relevance_active
+                    else sort_jobs_by_freshness(candidates)
+                )
+                if not ranked_candidates:
+                    return []
+
+                selected_candidates = ranked_candidates if exclude_keywords else ranked_candidates[:limit]
+                selected_ids = [c.id for c in selected_candidates]
+                hydrated_by_id: dict[str, JobListing] = {}
+                try:
+                    for start in range(0, len(selected_ids), 200):
+                        chunk = selected_ids[start : start + 200]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = conn.execute(
+                            "SELECT m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at "
+                            f"FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
+                            tuple(chunk),
+                        ).fetchall()
+                        for job_id_raw, json_data, first_ts, checked_ts in rows:
+                            try:
+                                job = JobListing.model_validate_json(json_data)
+                            except (ValueError, TypeError):
+                                continue
+                            hydrated_by_id[str(job_id_raw).strip()] = hydrate_listing_freshness(
+                                job,
+                                first_discovered_at=first_ts,
+                                last_checked_at=checked_ts,
+                            )
+                except SafetyError:
                     raise
+                except DB_ERRORS as hyd_err:
+                    logger.warning(f"[registry] Monitored jobs hydration failed: {hyd_err}")
+                    if raise_on_error:
+                        raise
+
+                for cand_id in selected_ids:
+                    hydrated = hydrated_by_id.get(cand_id)
+                    if hydrated is not None:
+                        results.append(hydrated)
+        except SafetyError:
+            raise
+        except DB_ERRORS as conn_err:
+            logger.warning(f"[registry] Monitored jobs search failed: {conn_err}")
+            if raise_on_error:
+                raise
+            return []
 
         if exclude_keywords:
             ex_low = [ek.strip().lower() for ek in exclude_keywords if ek and ek.strip()]
@@ -1727,6 +1853,7 @@ class CompanyBoardRegistry:
                     "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
                 )
                 conn.commit()
+            self._pg_has_title_search_vector = None
         except SafetyError:
             raise
         except DB_ERRORS as exc:

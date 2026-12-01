@@ -143,6 +143,15 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
                     coalesce(description, '') || ' ' ||
                     coalesce(requirements, '')
                 )
+            ) STORED,
+            title_search_vector tsvector GENERATED ALWAYS AS (
+                to_tsvector(
+                    'simple',
+                    coalesce(title, '') || ' ' ||
+                    coalesce(company_name, '') || ' ' ||
+                    replace(coalesce(title, ''), '-', '') || ' ' ||
+                    replace(coalesce(company_name, ''), '-', '')
+                )
             ) STORED
         )
         """
@@ -162,6 +171,21 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_search_vec ON monitored_jobs USING GIN (search_vector)"
     )
+    has_title_vec = conn.execute(
+        """
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'monitored_jobs'
+          AND column_name = 'title_search_vector'
+        LIMIT 1
+        """
+    ).fetchone()
+    if has_title_vec:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_title_search_vec "
+            "ON monitored_jobs USING GIN (title_search_vector) WHERE status = 'active'"
+        )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS monitor_leases (
@@ -452,10 +476,25 @@ def build_monitored_search_plan(
         return "(" + " OR ".join(f'"{v}"*' for v in vars_fts) + ")"
 
     pg_tsquery = ""
+    pg_or_tsquery = ""
     fts_query_str = ""
     if relevance_active and query_units:
         pg_clauses: list[str] = []
+        pg_unit_clauses: list[str] = []
         fts_clauses: list[str] = []
+        for u_collapsed, u_parts in query_units:
+            u_c_pg = _pg_or_variants(u_collapsed)
+            if len(u_parts) > 1:
+                u_p_pg = [_pg_or_variants(p) for p in u_parts if _pg_or_variants(p)]
+                if u_c_pg and len(u_p_pg) > 1:
+                    pg_unit_clauses.append(f"({u_c_pg} | ({' & '.join(u_p_pg)}))")
+                elif u_c_pg:
+                    pg_unit_clauses.append(u_c_pg)
+            elif u_c_pg:
+                pg_unit_clauses.append(u_c_pg)
+        if len(pg_unit_clauses) >= 2:
+            pg_or_tsquery = " | ".join(pg_unit_clauses)
+
         idx_u = 0
         while idx_u < len(query_units):
             collapsed, parts = query_units[idx_u]
@@ -559,6 +598,7 @@ def build_monitored_search_plan(
         "title_order_sql": title_order_sql,
         "title_order_params": title_order_params,
         "pg_tsquery": pg_tsquery,
+        "pg_or_tsquery": pg_or_tsquery,
         "fts_query_str": fts_query_str,
         "like_clauses": like_clauses,
         "like_params": like_params,
