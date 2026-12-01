@@ -97,6 +97,7 @@ def test_subscribe_storage_failure_returns_safe_503_without_leaking_email_or_pat
 def test_rate_limit_response_returns_clean_json_and_retry_after():
     from slowapi.errors import RateLimitExceeded
     from starlette.requests import Request
+
     from src.api.main import _safe_rate_limit_handler
 
     scope = {"type": "http", "method": "GET", "path": "/search", "headers": []}

@@ -31,8 +31,8 @@ from src.core.settings import settings
 from src.extraction.field_normalizer import humanize_slug
 from src.extraction.freshness import hydrate_listing_freshness, sort_jobs_by_freshness
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
-from src.safety.db_safety import assert_safe_sqlite_db_path
 from src.monitoring.monitor_scheduler import select_fair_due_boards
+from src.safety.db_safety import assert_safe_sqlite_db_path
 from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_database_url
 from src.storage.registry_schema import (
     build_monitored_search_plan,

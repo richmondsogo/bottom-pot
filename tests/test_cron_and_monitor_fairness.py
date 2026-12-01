@@ -6,7 +6,6 @@ import asyncio
 import time
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 from src.api.main import app, limiter

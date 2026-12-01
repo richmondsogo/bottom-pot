@@ -12,11 +12,11 @@ Regularly monitors registered employer boards without repeated user searches:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
 import asyncio
 import os
 import sys
 import time
+from dataclasses import dataclass, field
 
 import httpx
 from loguru import logger
