@@ -412,6 +412,55 @@ def _token_sql_variants(tok: str) -> list[str]:
     return variants
 
 
+def _related_role_pg_clauses(query: str) -> list[str]:
+    """Return Postgres tsquery clauses mirroring Tier 2d title-only specialization clusters."""
+    norm = re.sub(r"[^\w\s]", " ", query.lower()).strip()
+    norm = re.sub(r"\s+", " ", norm)
+    if not norm:
+        return []
+
+    def _has_phrase(phrase: str) -> bool:
+        return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", norm))
+
+    clauses: list[str] = []
+    if any(_has_phrase(q) for q in ("full stack", "fullstack", "software", "web developer", "developer")):
+        clauses.extend([
+            "frontend:*",
+            "(front:* & end:*)",
+            "backend:*",
+            "(back:* & end:*)",
+            "developer:*",
+            "android:*",
+            "ios:*",
+            "(platform:* & engineer:*)",
+            "(systems:* & engineer:*)",
+        ])
+    if any(_has_phrase(q) for q in ("machine learning", "ml", "ai", "artificial intelligence")):
+        clauses.extend([
+            "(computer:* & vision:*)",
+            "nlp:*",
+            "(data:* & scientist:*)",
+            "(deep:* & learning:*)",
+            "(ai:* & engineer:*)",
+            "(ai:* & systems:*)",
+            "(machine:* & learning:*)",
+        ])
+    if any(
+        _has_phrase(q)
+        for q in ("devops", "sre", "site reliability", "infrastructure", "platform engineer", "cloud engineer")
+    ):
+        clauses.extend([
+            "devops:*",
+            "sre:*",
+            "(site:* & reliability:*)",
+            "infrastructure:*",
+            "(platform:* & engineer:*)",
+            "(cloud:* & engineer:*)",
+            "kubernetes:*",
+        ])
+    return list(dict.fromkeys(clauses))
+
+
 def build_monitored_search_plan(
     query: str,
     query_units: list[tuple[str, tuple[str, ...]]],
@@ -493,7 +542,9 @@ def build_monitored_search_plan(
             elif u_c_pg:
                 pg_unit_clauses.append(u_c_pg)
         if len(pg_unit_clauses) >= 2:
-            pg_or_tsquery = " | ".join(pg_unit_clauses)
+            related_clauses = _related_role_pg_clauses(query)
+            combined_or = list(dict.fromkeys([*pg_unit_clauses, *related_clauses]))
+            pg_or_tsquery = " | ".join(combined_or)
 
         idx_u = 0
         while idx_u < len(query_units):

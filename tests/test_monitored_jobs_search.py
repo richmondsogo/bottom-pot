@@ -813,3 +813,44 @@ def test_postgres_search_uses_title_search_vector_when_present_and_falls_back_wh
     legacy_sqls = _run_with_col_flag(False)
     assert any("m.search_vector @@ to_tsquery" in s for s in legacy_sqls)
 
+
+def test_build_monitored_search_plan_includes_tier2d_related_role_terms():
+    from src.extraction.relevance_classifier import extract_query_units
+    from src.storage.registry_schema import build_monitored_search_plan
+
+    sw_plan = build_monitored_search_plan(
+        "Software Engineer",
+        extract_query_units("Software Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "frontend:*" in sw_plan["pg_or_tsquery"]
+    assert "backend:*" in sw_plan["pg_or_tsquery"]
+    assert "developer:*" in sw_plan["pg_or_tsquery"]
+
+    ml_plan = build_monitored_search_plan(
+        "Machine Learning Engineer",
+        extract_query_units("Machine Learning Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "nlp:*" in ml_plan["pg_or_tsquery"]
+    assert "(deep:* & learning:*)" in ml_plan["pg_or_tsquery"]
+
+    devops_plan = build_monitored_search_plan(
+        "Cloud Engineer",
+        extract_query_units("Cloud Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "kubernetes:*" in devops_plan["pg_or_tsquery"]
+
+    single_plan = build_monitored_search_plan(
+        "Go",
+        extract_query_units("Go"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert single_plan["pg_or_tsquery"] == ""
+
+
