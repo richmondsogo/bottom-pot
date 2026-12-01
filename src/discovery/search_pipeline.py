@@ -958,10 +958,14 @@ class SearchOrchestrator:
         canon_params, canon_platforms = canonicalize_search_request(params, platforms)
         effective_max_results = compute_effective_max_results(canon_params, settings.max_results)
         applicant_country = canon_params.applicant_country
+        store_ver = await call_storage_offload(
+            company_board_registry,
+            company_board_registry.get_monitored_store_version,
+        )
         cache_key = build_search_cache_key(
             canon_params,
             canon_platforms,
-            store_ver=company_board_registry.get_monitored_store_version(),
+            store_ver=store_ver,
             relevance_mode=settings.relevance_mode,
             serper_mode=settings.serper_mode,
             settings_max_results=settings.max_results,
@@ -1129,6 +1133,20 @@ class SearchOrchestrator:
                     )
                     tasks[t] = (platform, SourceKind.ATS, started_at)
 
+            # Query persistent monitored jobs store first so index hits start and stream immediately
+            if platforms is None or len(platforms) > 0:
+                mon_started_at = time.monotonic()
+                mon_sig = inspect.signature(self._search_monitored_store)
+                mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
+                t_mon = asyncio.create_task(
+                    _bounded_task(
+                        self._search_monitored_store(params, platforms, **mon_kwargs),
+                        settings.provider_timeout_monitored_store_seconds,
+                    )
+                )
+                tasks[t_mon] = ("monitored_store", SourceKind.ATS, mon_started_at)
+                phase1_ats_tasks.add(t_mon)
+
             if not serper_fallback_pending:
                 _enqueue_ats_serper_tasks()
 
@@ -1161,20 +1179,6 @@ class SearchOrchestrator:
                 )
                 tasks[t] = ("direct_board_routing", SourceKind.ATS, started_at)
                 phase1_ats_tasks.add(t)
-
-            # Query persistent monitored jobs store concurrently (available offline / zero Serper dependency)
-            if platforms is None or len(platforms) > 0:
-                mon_started_at = time.monotonic()
-                mon_sig = inspect.signature(self._search_monitored_store)
-                mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
-                t_mon = asyncio.create_task(
-                    _bounded_task(
-                        self._search_monitored_store(params, platforms, **mon_kwargs),
-                        settings.provider_timeout_monitored_store_seconds,
-                    )
-                )
-                tasks[t_mon] = ("monitored_store", SourceKind.ATS, mon_started_at)
-                phase1_ats_tasks.add(t_mon)
 
             if not phase1_ats_tasks and serper_fallback_pending:
                 serper_fallback_pending = False
@@ -1226,7 +1230,10 @@ class SearchOrchestrator:
                             break
                         continue
 
-                    for task in done:
+                    for task in sorted(
+                        done,
+                        key=lambda t: 0 if tasks.get(t, ("",))[0] == "monitored_store" else 1,
+                    ):
                         provider_name, source_kind, source_started_at = tasks.pop(task)
                         phase1_ats_tasks.discard(task)
                         try:

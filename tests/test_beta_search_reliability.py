@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -443,3 +444,179 @@ def test_apply_search_filters_preserves_unknown_dates_and_enforces_filters():
     # recent_remote kept due to explicit global_remote_explicit; unknown_date_remote kept (unknown stays unknown)
     # stale_remote excluded (>7d); onsite_berlin excluded (not remote + wrong location); excluded_senior excluded
     assert kept_ids == {"j1", "j2"}
+
+
+def test_monitored_store_streams_immediately_while_live_lane_blocks_10s(monkeypatch):
+    """Index results emit immediately while a mocked live lane blocks 10s; dedupe, relevance, and partial metadata hold."""
+    from src.discovery import search_pipeline as sp_mod
+
+    async def _run():
+        _cache.clear()
+        monkeypatch.setattr(settings, "serper_mode", "live")
+        monkeypatch.setattr(settings, "provider_timeout_ats_seconds", 0.5)
+        monkeypatch.setattr(settings, "provider_timeout_direct_boards_seconds", 0.5)
+        monkeypatch.setattr(settings, "search_hard_timeout_seconds", 3)
+
+        pipeline = SearchOrchestrator()
+        dup_url = "https://boards.greenhouse.io/acme/jobs/101"
+
+        def fake_search_monitored_jobs(**kwargs):
+            return [
+                _make_job(
+                    id="greenhouse:acme:101",
+                    title="Registered Nurse",
+                    company="Acme Health",
+                    apply_url=dup_url,
+                    source_url=dup_url,
+                ),
+                _make_job(
+                    id="greenhouse:acme:102",
+                    title="Office Manager",
+                    company="Acme Health",
+                    apply_url="https://boards.greenhouse.io/acme/jobs/102",
+                    source_url="https://boards.greenhouse.io/acme/jobs/102",
+                ),
+            ]
+
+        monkeypatch.setattr(sp_mod.company_board_registry, "search_monitored_jobs", fake_search_monitored_jobs)
+        monkeypatch.setattr(
+            pipeline,
+            "_search_direct_boards",
+            lambda *a, **kw: asyncio.sleep(0, result=("direct_board_routing", [], False)),
+        )
+
+        async def fake_ats_serper(platform, query_str, params, client, stats=None, is_halted=None):
+            if platform == "lever":
+                await asyncio.sleep(10.0)
+                return (platform, [], False)
+            await asyncio.sleep(0.05)
+            return (
+                platform,
+                [
+                    _make_job(
+                        id="greenhouse:acme:serper-dup",
+                        provider=platform,
+                        ats_source=platform,
+                        title="Registered Nurse",
+                        company="Acme Health",
+                        apply_url=dup_url,
+                        source_url=dup_url,
+                    )
+                ],
+                True,
+            )
+
+        monkeypatch.setattr(pipeline, "_search_ats_serper", fake_ats_serper)
+
+        t0 = time.monotonic()
+        first_result_elapsed: float | None = None
+        done_elapsed: float | None = None
+        emitted_jobs: list[JobListing] = []
+        done_ev: DoneEvent | None = None
+
+        async for ev_name, ev_data in pipeline.run(
+            SearchParams(job_title="Nurse", include_nigerian_sites=False),
+            platforms=["greenhouse", "lever"],
+        ):
+            if ev_name == "results" and isinstance(ev_data, ResultsBatch):
+                if ev_data.batch and first_result_elapsed is None:
+                    first_result_elapsed = time.monotonic() - t0
+                emitted_jobs.extend(ev_data.batch)
+            elif ev_name == "done" and isinstance(ev_data, DoneEvent):
+                done_elapsed = time.monotonic() - t0
+                done_ev = ev_data
+
+        assert first_result_elapsed is not None
+        assert first_result_elapsed < 0.25, f"Expected immediate index emission, took {first_result_elapsed:.3f}s"
+        assert done_elapsed is not None and done_elapsed >= 0.45
+        assert [j.title for j in emitted_jobs] == ["Registered Nurse"]
+        assert done_ev is not None
+        assert done_ev.total == 1
+        assert done_ev.partial is True
+        assert done_ev.unavailable_source_count >= 1
+        assert "lever" in done_ev.providers_skipped
+
+    asyncio.run(_run())
+
+
+def test_blocking_dns_in_live_lane_does_not_freeze_monitored_store_emission(monkeypatch):
+    """Blocking DNS lookups in direct board probes must not stall monitored_store SSE emission."""
+    from src.discovery import search_pipeline as sp_mod
+    from src.providers.http import fetch_provider_bytes
+    from src.safety.url_safety import create_ssrf_safe_async_client
+
+    class BlockingDnsResolver:
+        def resolve(self, hostname: str, port: int = 443) -> list[str]:
+            time.sleep(0.45)
+            raise OSError(f"Simulated slow NXDOMAIN for {hostname}")
+
+    async def _run():
+        _cache.clear()
+        monkeypatch.setattr(settings, "serper_mode", "fallback")
+        monkeypatch.setattr(settings, "serper_fallback_min_results", 25)
+        monkeypatch.setattr(settings, "provider_timeout_direct_boards_seconds", 3.0)
+        monkeypatch.setattr(settings, "search_hard_timeout_seconds", 5)
+
+        pipeline = SearchOrchestrator()
+
+        def fake_search_monitored_jobs(**kwargs):
+            time.sleep(0.02)
+            return [
+                _make_job(
+                    id="greenhouse:hospital:1",
+                    title="Nurse Practitioner",
+                    company="City Care",
+                    apply_url="https://boards.greenhouse.io/hospital/jobs/1",
+                    source_url="https://boards.greenhouse.io/hospital/jobs/1",
+                )
+            ]
+
+        blocking_resolver = BlockingDnsResolver()
+
+        async def slow_dns_probe(slugs, client, platforms=None):
+            async def _probe_http():
+                try:
+                    await client.get("https://nurse.example.com/offers")
+                except Exception:
+                    pass
+
+            async def _probe_validated():
+                try:
+                    await fetch_provider_bytes(
+                        client,
+                        "https://nurse.jobs.example.com/xml",
+                        resolver=blocking_resolver,
+                        validate_dns=True,
+                        timeout=1.0,
+                    )
+                except Exception:
+                    pass
+
+            await asyncio.gather(_probe_http(), _probe_validated())
+            return []
+
+        monkeypatch.setattr(sp_mod.company_board_registry, "search_monitored_jobs", fake_search_monitored_jobs)
+        monkeypatch.setattr(sp_mod, "probe_direct_boards", slow_dns_probe)
+
+        async with create_ssrf_safe_async_client(resolver=blocking_resolver, timeout=2.0) as ssrf_client:
+            t0 = time.monotonic()
+            first_result_elapsed: float | None = None
+            emitted_titles: list[str] = []
+
+            async for ev_name, ev_data in pipeline.run(
+                SearchParams(job_title="Nurse", include_nigerian_sites=False),
+                platforms=["greenhouse"],
+                client=ssrf_client,
+            ):
+                if ev_name == "results" and isinstance(ev_data, ResultsBatch):
+                    if ev_data.batch and first_result_elapsed is None:
+                        first_result_elapsed = time.monotonic() - t0
+                    emitted_titles.extend(j.title for j in ev_data.batch)
+
+        assert emitted_titles == ["Nurse Practitioner"]
+        assert first_result_elapsed is not None
+        assert first_result_elapsed < 0.25, (
+            f"monitored_store waited behind blocking DNS in live lane ({first_result_elapsed:.3f}s)"
+        )
+
+    asyncio.run(_run())
