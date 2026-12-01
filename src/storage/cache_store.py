@@ -60,14 +60,20 @@ class CacheStore:
         *,
         database_url: str | None = None,
         _defer_init: bool = False,
+        auto_migrate_postgres: bool = False,
     ):
         self._explicit_db_path = db_path is not None
         self._database_url = database_url
         self.db_path = db_path or settings.sqlite_db_path
         self._budget_lock = threading.Lock()
         self._initialized = False
+        self._auto_migrate_postgres = auto_migrate_postgres
         if not _defer_init:
             self._ensure_db()
+
+    def ensure_schema(self) -> None:
+        """Explicitly create cache tables (intended for setup/migration tooling, not runtime cold starts)."""
+        self._ensure_db(allow_postgres_ddl=True)
 
     def _active_pg_url(self) -> str | None:
         if self._database_url:
@@ -88,9 +94,12 @@ class CacheStore:
         with managed_sqlite_connection(self.db_path, operation=operation) as conn:  # type: ignore[arg-type]
             yield conn
 
-    def _ensure_db(self) -> None:
+    def _ensure_db(self, *, allow_postgres_ddl: bool = False) -> None:
         pg_url = self._active_pg_url()
         if pg_url:
+            if not allow_postgres_ddl and not self._auto_migrate_postgres:
+                self._initialized = True
+                return
             try:
                 with self._get_connection(operation="migrate") as conn:
                     conn.execute(

@@ -253,3 +253,75 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 - **Boundary canonicalization & effective caps (`src/discovery/search_canonicalizer.py`, `src/discovery/query_builder.py`):** Incoming search requests normalize whitespace, NFKC compatibility forms, quotes/dashes, separator spacing, casefolding (while preserving keyword token order), and sorted unique platform/exclude lists before building `api-v4-canonical` search cache keys or ATS `site:` dork queries. Explicit `SearchParams.max_results` overrides apply only when present in `model_fields_set`; otherwise searches inherit `MAX_RESULTS`.
 - **Single-flight request coalescing (`SingleFlightRegistry`):** Concurrent searches sharing one canonical `cache_key` attach to the active leader instead of firing duplicate Serper/board scrapes. Follower client disconnects stop waiting without canceling the leader, and leader errors/cancellations abort cleanly without poisoning subsequent callers. Degraded or empty searches (`budget_exhausted`, `timed_out`, `had_failure`, `partial`, or zero results) skip in-memory search caching.
 - **Persistent `serper-v2:` & `v3` `url_cache` invalidation (`src/storage/cache_store.py`):** Persistent Serper cache keys use `serper-v2:` sorted-payload SHA-256 hashes, and `url_cache` writes attach `_url_cache_version: "v3"` (`URL_CACHE_VERSION = "v3"`) inside `listing_json`. Legacy unversioned and `"v2"` rows are automatically ignored on `CacheStore` reads (triggering clean re-enrichment on demand) while `url_cache.url` keys stay canonical.
+
+---
+
+## 10. Migration 001: `monitored_jobs.title_search_vector` (Production Apply & Rollback)
+
+Adds the stored generated column `title_search_vector` and partial GIN index `idx_monitored_jobs_title_search_vec` (`WHERE status = 'active'`) defined in [`src/storage/migrations/001_monitored_jobs_title_search_vector.sql`](../../src/storage/migrations/001_monitored_jobs_title_search_vector.sql). Cold-start application requests do **not** run PostgreSQL DDL automatically and fall back to `search_vector` + compound matching whenever `title_search_vector` is absent.
+
+### Pre-Apply Safety & Measured Branch Profile
+
+- Deploy the application release containing the `title_search_vector` fallback **before** applying or rolling back DDL.
+- Take a pre-migration Neon snapshot or backup branch from `main` before running any statement.
+- Measured on disposable branch `bp-mig-2026-12-01` (`17,272` total rows, `17,068` active):
+  - `ALTER TABLE ... ADD COLUMN ... GENERATED ALWAYS ... STORED` acquires **`AccessExclusiveLock`** (plus `ShareLock`) on `monitored_jobs` while rewriting all rows (`~18s` on warm Neon compute).
+  - `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` builds an `800 kB` partial GIN index (`~14s`), holds **`ShareUpdateExclusiveLock`** (does **not** block concurrent reads or writes), and **cannot execute inside a `BEGIN`/`COMMIT` transaction block**.
+  - `ANALYZE monitored_jobs;` refreshes planner statistics (`~6s`).
+
+### Production Apply Steps (Autocommit Only — Outside Any Transaction)
+
+Run each statement individually in autocommit mode (for example via non-transactional `psql` or single-statement Neon SQL calls; never wrap inside `BEGIN`/`COMMIT` or `psql -1`):
+
+1. Add the generated column under a bounded lock wait (off-peak window recommended due to the table-rewrite `AccessExclusiveLock`):
+   ```sql
+   SET lock_timeout = '15s';
+   ALTER TABLE monitored_jobs
+   ADD COLUMN IF NOT EXISTS title_search_vector tsvector GENERATED ALWAYS AS (
+       to_tsvector(
+           'simple',
+           coalesce(title, '') || ' ' ||
+           coalesce(company_name, '') || ' ' ||
+           replace(coalesce(title, ''), '-', '') || ' ' ||
+           replace(coalesce(company_name, ''), '-', '')
+       )
+   ) STORED;
+   ```
+2. Build the partial GIN index concurrently without blocking production reads or writes:
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_monitored_jobs_title_search_vec
+       ON monitored_jobs USING GIN (title_search_vector)
+       WHERE status = 'active';
+   ```
+3. Verify the concurrent index is valid (`indisvalid = true` — if `false`, drop the invalid index and retry step 2) and update statistics:
+   ```sql
+   SELECT i.relname, ix.indisvalid
+   FROM pg_index ix
+   JOIN pg_class i ON i.oid = ix.indexrelid
+   WHERE i.relname = 'idx_monitored_jobs_title_search_vec';
+
+   ANALYZE monitored_jobs;
+   ```
+4. Verify GIN index plan usage:
+   ```sql
+   EXPLAIN (ANALYZE, BUFFERS)
+   SELECT job_id, title
+   FROM monitored_jobs
+   WHERE title_search_vector @@ to_tsquery('simple', 'go:*') AND status = 'active'
+   ORDER BY first_discovered_at DESC
+   LIMIT 200;
+   ```
+
+### Rollback Steps (Autocommit Only — Zero Downtime With Fallback Code)
+
+1. Drop the partial GIN index without blocking reads/writes:
+   ```sql
+   DROP INDEX CONCURRENTLY IF EXISTS idx_monitored_jobs_title_search_vec;
+   ```
+2. Drop the generated column (fast metadata drop under brief `AccessExclusiveLock`):
+   ```sql
+   SET lock_timeout = '15s';
+   ALTER TABLE monitored_jobs DROP COLUMN IF EXISTS title_search_vector;
+   ```
+3. Search queries automatically detect the missing column and fall back to `search_vector` + compound matching.
+

@@ -216,3 +216,109 @@ def test_batch_url_cache_and_monitored_jobs_sqlite_and_pg_mock(tmp_path):
         wrapper.execute_values("INSERT INTO url_cache (url) VALUES %s", [("https://a.test",)])
         mock_ev.assert_called_once()
 
+
+def test_postgres_cold_start_runs_zero_ddl():
+    executed: list[str] = []
+
+    class FakeCursor:
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class FakeConn:
+        is_postgres = True
+
+        def execute(self, sql: str, params=None):
+            executed.append(" ".join(sql.split()))
+            return FakeCursor()
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def fake_pg_conn(_dsn: str):
+        yield FakeConn()
+
+    pg_dsn = "postgresql://user:pass@ep.example.neon.tech/neondb?sslmode=require"
+    with (
+        patch("src.storage.company_board_registry.managed_postgres_connection", side_effect=fake_pg_conn),
+        patch("src.storage.cache_store.managed_postgres_connection", side_effect=fake_pg_conn),
+    ):
+        reg = CompanyBoardRegistry(database_url=pg_dsn, _defer_init=True)
+        cache = CacheStore(database_url=pg_dsn, _defer_init=True)
+        assert reg.get_monitored_store_version() == 1
+        assert reg.search_monitored_jobs("engineer") == []
+        assert cache.get_url_cache_batch(["https://boards.greenhouse.io/acme/jobs/1"]) == {}
+
+    forbidden = ("CREATE ", "ALTER ", "DROP ", "UPDATE company_boards")
+    ddl_statements = [stmt for stmt in executed if any(tok in stmt.upper() for tok in forbidden)]
+    assert ddl_statements == []
+
+
+def test_postgres_search_monitored_jobs_falls_back_when_title_search_vector_missing():
+    import sqlite3
+
+    job = _sample_job("greenhouse:acme:99", "Go Backend Engineer", "99")
+    narrow_row = (job.id, job.title, job.company, job.posted_at.isoformat(), 1700000000.0, 1700000000.0)
+    hydrated_row = (job.id, job.model_dump_json(), 1700000000.0, 1700000000.0)
+
+    def _run_case(*, simulate_undefined_column: bool) -> list[str]:
+        executed: list[str] = []
+        rolled_back = False
+
+        class FakeCursor:
+            def __init__(self, one=None, many=None):
+                self._one = one
+                self._many = many or []
+
+            def fetchone(self):
+                return self._one
+
+            def fetchall(self):
+                return self._many
+
+        class FakeConn:
+            is_postgres = True
+
+            def rollback(self):
+                nonlocal rolled_back
+                rolled_back = True
+
+            def execute(self, sql: str, params=None):
+                norm = " ".join(sql.split())
+                executed.append(norm)
+                if "FROM information_schema.columns" in norm:
+                    return FakeCursor(one=(1,) if simulate_undefined_column else None)
+                if "m.title_search_vector @@" in norm:
+                    raise sqlite3.OperationalError('column m.title_search_vector does not exist')
+                if "m.search_vector @@" in norm:
+                    return FakeCursor(many=[narrow_row])
+                if "SELECT m.job_id, m.canonical_json" in norm:
+                    return FakeCursor(many=[hydrated_row])
+                return FakeCursor()
+
+        @contextmanager
+        def fake_pg_conn(_dsn: str):
+            yield FakeConn()
+
+        pg_dsn = "postgresql://user:pass@ep.example.neon.tech/neondb?sslmode=require"
+        reg = CompanyBoardRegistry(database_url=pg_dsn, _defer_init=True)
+        with patch("src.storage.company_board_registry.managed_postgres_connection", side_effect=fake_pg_conn):
+            found = reg.search_monitored_jobs("go", limit=10)
+
+        assert [j.id for j in found] == [job.id]
+        if simulate_undefined_column:
+            assert rolled_back is True
+            assert reg._pg_has_title_search_vector is False
+        return executed
+
+    exec_missing = _run_case(simulate_undefined_column=False)
+    assert not any("title_search_vector @@" in s for s in exec_missing)
+    assert any("m.search_vector @@" in s for s in exec_missing)
+
+    exec_runtime_err = _run_case(simulate_undefined_column=True)
+    assert any("m.search_vector @@" in s for s in exec_runtime_err)
+
+
