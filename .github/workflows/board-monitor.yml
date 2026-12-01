@@ -2,8 +2,13 @@ name: Board Monitor Refresh
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Offset from :00 and :30 to avoid top-of-hour GitHub Actions scheduler contention
+    - cron: '11,41 * * * *'
   workflow_dispatch:
+
+concurrency:
+  group: board-monitor
+  cancel-in-progress: false
 
 jobs:
   trigger-board-monitor:
@@ -18,7 +23,46 @@ jobs:
             echo "Skipping board monitor refresh: set repository variable BOTTOM_POT_URL and secret CRON_SECRET first."
             exit 0
           fi
-          curl -fsS --max-time 280 \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${BOTTOM_POT_URL%/}/api/cron/monitor?max_boards=10"
-          echo ""
+
+          resp_file="$(mktemp)"
+          trap 'rm -f "$resp_file"' EXIT
+
+          attempt=1
+          max_attempts=3
+          while [ "$attempt" -le "$max_attempts" ]; do
+            if curl -fsS --max-time 280 \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${BOTTOM_POT_URL%/}/api/cron/monitor?max_boards=15" \
+              -o "$resp_file"; then
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "Board monitor endpoint failed after ${max_attempts} attempts." >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+            attempt=$((attempt + 1))
+          done
+
+          python3 - "$resp_file" <<'PY' >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          import json
+          import sys
+
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          print("### Board Monitor Run")
+          for key in (
+              "ok",
+              "skipped",
+              "polled_jobs",
+              "boards_attempted",
+              "boards_succeeded",
+              "boards_failed",
+              "boards_timed_out",
+              "due_boards_remaining",
+              "unpolled_supported_candidates",
+              "active_monitored_jobs",
+          ):
+              if key in data:
+                  print(f"- {key}: `{data[key]}`")
+          PY

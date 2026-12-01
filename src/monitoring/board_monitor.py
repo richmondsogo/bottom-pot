@@ -12,6 +12,7 @@ Regularly monitors registered employer boards without repeated user searches:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass, field
 import asyncio
 import os
 import sys
@@ -42,6 +43,17 @@ from src.storage.company_board_registry import (
 )
 
 
+@dataclass
+class BoardMonitorRunSummary:
+    """Observable execution summary for one ``BoardMonitor.poll_due_boards`` pass."""
+
+    boards_attempted: int = 0
+    boards_succeeded: int = 0
+    boards_failed: int = 0
+    boards_timed_out: int = 0
+    failed_boards: list[str] = field(default_factory=list)
+
+
 class BoardMonitor:
     """Orchestrates independent checking of registered company ATS boards."""
 
@@ -57,6 +69,7 @@ class BoardMonitor:
         self._cache_store = cache or _default_cache_store
         self.reconciliation_policy = reconciliation_policy
         self.clock = clock
+        self.last_run_summary: BoardMonitorRunSummary | None = None
 
     def seed_curated_boards(self) -> list[CompanyBoard]:
         """Idempotently seed the verified direct employer board catalog."""
@@ -208,7 +221,10 @@ class BoardMonitor:
         client: httpx.AsyncClient | None = None,
         cache_store: CacheStore | None = None,
     ) -> list[JobListing]:
-        """Fetch and check due boards concurrently with bounded semaphore limits."""
+        """Fetch and check due boards concurrently with bounded semaphore and timeout limits."""
+        summary = BoardMonitorRunSummary()
+        self.last_run_summary = summary
+
         effective_limit = max_boards if max_boards is not None else settings.monitoring_batch_size
         due_boards = self.registry.get_due_monitoring_boards(limit=effective_limit)
         if not due_boards:
@@ -219,22 +235,53 @@ class BoardMonitor:
         should_close = client is None
 
         sem = asyncio.Semaphore(settings.monitoring_concurrency_limit)
+        per_board_timeout = max(0.05, float(settings.board_poll_timeout_seconds))
         collected_jobs: list[JobListing] = []
+
+        def _record_failed_label(board: CompanyBoard) -> None:
+            if len(summary.failed_boards) < 10:
+                summary.failed_boards.append(f"{board.ats_provider}:{board.board_token}")
 
         async def _bounded_check(board: CompanyBoard):
             async with sem:
-                res = await self.check_single_board(board, http_client, cache_store=cache_store)
-                if res.success and not res.not_modified:
-                    collected_jobs.extend(res.listings)
+                summary.boards_attempted += 1
+                try:
+                    res = await asyncio.wait_for(
+                        self.check_single_board(board, http_client, cache_store=cache_store),
+                        timeout=per_board_timeout,
+                    )
+                except asyncio.TimeoutError:
+                    summary.boards_timed_out += 1
+                    _record_failed_label(board)
+                    timeout_msg = f"Board poll timed out after {per_board_timeout:.2f}s"
+                    logger.warning(
+                        f"[monitor] {board.ats_provider}:{board.board_token} {timeout_msg}"
+                    )
+                    self.registry.record_check_failure(board.id, error=timeout_msg)
+                    return
+
+                if res.success:
+                    summary.boards_succeeded += 1
+                    if not res.not_modified:
+                        collected_jobs.extend(res.listings)
+                else:
+                    summary.boards_failed += 1
+                    _record_failed_label(board)
 
         try:
             outcomes = await asyncio.gather(
                 *(_bounded_check(board) for board in due_boards),
                 return_exceptions=True,
             )
-            for outcome in outcomes:
-                if isinstance(outcome, asyncio.CancelledError):
+            for board, outcome in zip(due_boards, outcomes):
+                if isinstance(outcome, (asyncio.CancelledError, SafetyError)):
                     raise outcome
+                if isinstance(outcome, BaseException):
+                    summary.boards_failed += 1
+                    _record_failed_label(board)
+                    logger.warning(
+                        f"[monitor] Unexpected error polling {board.ats_provider}:{board.board_token}: {outcome}"
+                    )
             return collected_jobs
         finally:
             if should_close:

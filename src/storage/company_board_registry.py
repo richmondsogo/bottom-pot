@@ -32,6 +32,7 @@ from src.extraction.field_normalizer import humanize_slug
 from src.extraction.freshness import hydrate_listing_freshness, sort_jobs_by_freshness
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
 from src.safety.db_safety import assert_safe_sqlite_db_path
+from src.monitoring.monitor_scheduler import select_fair_due_boards
 from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_database_url
 from src.storage.registry_schema import (
     build_monitored_search_plan,
@@ -846,23 +847,24 @@ class CompanyBoardRegistry:
 
     def get_due_monitoring_boards(self, limit: int = 20) -> list[CompanyBoard]:
         """
-        Fetch boards due for monitoring checks:
-        - Must be 'supported'
-        - Must not be 'rejected'
-        - next_scheduled_check is NULL or <= now
-        - failure_count < 5
-        Ordered by priority DESC, next_scheduled_check ASC.
+        Fetch supported due boards cleanly without starving unpolled candidates:
+        - Verified or previously checked supported boards ordered oldest-due first
+        - Unpolled supported candidate boards (last_successful_check IS NULL) interleaved evenly
+        - Provisional and unsupported boards are never selected
         """
         now = time.time()
-        boards: list[CompanyBoard] = []
+        fetch_cap = max(limit * 3, 60)
+        due_verified: list[CompanyBoard] = []
+        due_candidates: list[CompanyBoard] = []
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                v_rows = conn.execute(
                     f"""
                     SELECT {_BOARD_SELECT_COLS}
                     FROM company_boards
                     WHERE monitoring_capability = 'supported'
                       AND verification_status IN ('candidate', 'verified')
+                      AND (verification_status = 'verified' OR last_successful_check IS NOT NULL)
                       AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?)
                       AND failure_count < 5
                       AND polling_priority > 0
@@ -871,15 +873,31 @@ class CompanyBoardRegistry:
                              polling_priority DESC
                     LIMIT ?
                     """,
-                    (now, limit),
-                )
-                for row in cursor.fetchall():
-                    boards.append(_row_to_board(row))
+                    (now, fetch_cap),
+                ).fetchall()
+                due_verified = [_row_to_board(row) for row in v_rows]
+
+                c_rows = conn.execute(
+                    f"""
+                    SELECT {_BOARD_SELECT_COLS}
+                    FROM company_boards
+                    WHERE monitoring_capability = 'supported'
+                      AND verification_status = 'candidate'
+                      AND last_successful_check IS NULL
+                      AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?)
+                      AND failure_count < 5
+                      AND polling_priority > 0
+                    ORDER BY first_discovered_at ASC
+                    LIMIT ?
+                    """,
+                    (now, fetch_cap),
+                ).fetchall()
+                due_candidates = [_row_to_board(row) for row in c_rows]
         except SafetyError:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"[registry] get_due_monitoring_boards failed: {exc}")
-        return boards
+        return select_fair_due_boards(due_verified, due_candidates, limit)
 
     def record_check_success(
         self,
@@ -1147,6 +1165,7 @@ class CompanyBoardRegistry:
         posted_within_days: int | None = None,
         exclude_keywords: list[str] | None = None,
         limit: int = 50,
+        raise_on_error: bool = False,
     ) -> list[JobListing]:
         """
         Queries persistent monitored jobs matching keyword, location, remote, platform,
@@ -1302,6 +1321,8 @@ class CompanyBoardRegistry:
                 raise
             except DB_ERRORS as sql_err:
                 logger.warning(f"[registry] Monitored jobs search failed: {sql_err}")
+                if raise_on_error:
+                    raise
 
         # Catch hyphen/space-collapsed title/company compounds (e.g. "Backend" matching "Back-end Developer")
         # and broaden multi-word queries on title/company when exact AND hits < fetch_limit (for Tier 2 matches).
@@ -1337,6 +1358,8 @@ class CompanyBoardRegistry:
                 raise
             except DB_ERRORS as comp_err:
                 logger.debug(f"[registry] Compound title search failed: {comp_err}")
+                if raise_on_error:
+                    raise
 
         if exclude_keywords:
             ex_low = [ek.strip().lower() for ek in exclude_keywords if ek and ek.strip()]
@@ -1617,6 +1640,8 @@ class CompanyBoardRegistry:
             "candidate_boards": 0,
             "due_boards": 0,
             "overdue_boards": 0,
+            "unpolled_supported_candidates": 0,
+            "provisional_boards": 0,
             "oldest_overdue_seconds": 0.0,
             "batch_size": settings.monitoring_batch_size,
             "poll_interval_seconds": settings.monitoring_interval_seconds,
@@ -1637,7 +1662,9 @@ class CompanyBoardRegistry:
                         SUM(CASE WHEN verification_status = 'verified' THEN 1 ELSE 0 END),
                         SUM(CASE WHEN verification_status = 'candidate' THEN 1 ELSE 0 END),
                         SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?) AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND next_scheduled_check IS NOT NULL AND next_scheduled_check < ? AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END)
+                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND next_scheduled_check IS NOT NULL AND next_scheduled_check < ? AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status = 'candidate' AND last_successful_check IS NULL AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN monitoring_capability = 'provisional' THEN 1 ELSE 0 END)
                     FROM company_boards
                     """,
                     (now, now),
@@ -1648,6 +1675,8 @@ class CompanyBoardRegistry:
                     stats["candidate_boards"] = row[2] or 0
                     stats["due_boards"] = row[3] or 0
                     stats["overdue_boards"] = row[4] or 0
+                    stats["unpolled_supported_candidates"] = row[5] or 0
+                    stats["provisional_boards"] = row[6] or 0
 
                 min_row = conn.execute(
                     """
