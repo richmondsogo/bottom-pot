@@ -9,7 +9,6 @@ results progressively to the client.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import re
 import time
@@ -18,14 +17,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncGenerator, Awaitable, Callable
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from loguru import logger
 
-from src.ats import ats_url_parser
 from src.ats.ats_api_client import ATS_CLIENTS
-from src.ats.ats_page_enricher import browser_headers, enrich_ats_page_result
+from src.ats.ats_page_enricher import enrich_ats_page_result
 from src.ats.ats_url_parser import (
     SUPPORTED_ATS_PATTERNS,
     ParsedATSUrl,
@@ -40,7 +38,6 @@ from src.ats.ats_url_parser import (
     parse_recruitee_board_root_url,
     parse_smartrecruiters_board_root_url,
     parse_teamtailor_board_root_url,
-    parse_teamtailor_custom_domain_url,
     parse_workable_board_root_url,
 )
 from src.ats.direct_board_router import (
@@ -50,13 +47,11 @@ from src.ats.direct_board_router import (
 from src.core.exceptions import SafetyError
 from src.core.http_resilience import (
     CircuitBreakerOpenError,
-    fetch_public_https_with_validated_redirects,
     resilience_manager,
 )
 from src.core.models import (
     DoneEvent,
     ErrorEvent,
-    ExtractionMethod,
     JobListing,
     ProviderOutcomeSummary,
     ResultsBatch,
@@ -70,7 +65,13 @@ from src.core.observability import (
 )
 from src.core.settings import SERPER_ENDPOINT, settings
 from src.discovery.nigerian_scrapers import NIGERIAN_SCRAPERS, BaseScraper
+from src.discovery.pipeline_helpers import (
+    is_google_redirect_url,
+    is_teamtailor_custom_job_candidate,
+    resolve_teamtailor_candidate,
+)
 from src.discovery.query_builder import build_ats_queries
+from src.discovery.query_location import prepare_search_params_with_location
 from src.discovery.search_canonicalizer import (
     SingleFlightEntry,
     SingleFlightRegistry,
@@ -87,7 +88,6 @@ from src.discovery.search_resilience import (
     gather_with_budget,
     sanitize_serper_organic_items,
 )
-from src.extraction.canonical_job_adapter import CanonicalJobAdapter
 from src.extraction.deduplicator import GlobalDeduplicator
 from src.extraction.eligibility_extractor import apply_applicant_country_assessment
 from src.extraction.extraction_outcome import (
@@ -96,16 +96,15 @@ from src.extraction.extraction_outcome import (
     map_status_or_exception_to_outcome,
     sanitize_error_text,
 )
-from src.extraction.field_normalizer import clean_title, humanize_slug
+from src.extraction.field_normalizer import humanize_slug
 from src.extraction.freshness import compute_freshness, freshness_rank_key
-from src.extraction.job_extraction_service import JobExtractionService, RawJobPosting
 from src.extraction.relevance_classifier import (
     RelevanceResult,
     filter_and_rank_by_relevance,
     relevance_tier,
 )
 from src.extraction.url_selection import sanitize_listing_urls
-from src.safety.url_safety import UnsafeRedirectError, create_ssrf_safe_async_client
+from src.safety.url_safety import create_ssrf_safe_async_client
 from src.storage.cache_store import cache_store
 from src.storage.company_board_registry import (
     MONITORABLE_PROVIDERS,
@@ -214,40 +213,6 @@ def _sort_by_posted_at(listings: list[JobListing], query: str | None = None) -> 
     return sorted(listings, key=sort_key)
 
 
-def _snippet_listing(
-    url: str,
-    title: str,
-    snippet: str,
-    provider: str,
-    query_used: str,
-) -> JobListing:
-    """Keep unsupported ATS results instead of discarding them during URL parsing."""
-    listing_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    cleaned_title = clean_title(title, snippet) if (title or snippet) else url
-    raw = RawJobPosting(
-        provider=provider,
-        source_url=url,
-        apply_url=url,
-        provider_job_id=listing_id,
-        raw_title=cleaned_title,
-        raw_company="Unknown",
-        raw_description=None,
-        raw_fields={"snippet": snippet},
-        description_is_authentic=False,
-        query_used=query_used,
-        extraction_method=ExtractionMethod.SNIPPET,
-    )
-    canonical = JobExtractionService.extract(raw)
-    listing = CanonicalJobAdapter.to_listing(canonical)
-    listing.id = f"{provider}:{listing_id}"
-    listing.provider = provider
-    listing.data_source = "snippet"
-    listing.ats_source = provider
-    listing.description = None
-    listing.description_ok = False
-    return listing
-
-
 # ---------------------------------------------------------------------------
 # Step 10 — Search Orchestrator
 # ---------------------------------------------------------------------------
@@ -321,24 +286,11 @@ class SearchOrchestrator:
 
     @staticmethod
     def _is_google_redirect_url(url: str) -> bool:
-        try:
-            p = urlparse(url)
-        except ValueError:
-            return False
-        return (p.hostname or "").lower() in {"www.google.com", "google.com"} and p.path in {"/goto", "/url"}
+        return is_google_redirect_url(url)
 
     @staticmethod
     def _is_teamtailor_custom_job_candidate(url: str) -> bool:
-        try:
-            p = urlparse(url)
-        except ValueError:
-            return False
-        host = (p.hostname or "").lower()
-        if not host or host == "teamtailor.com" or host.endswith(".teamtailor.com"):
-            return False
-        if p.scheme.lower() != "https":
-            return False
-        return bool(ats_url_parser._TEAMTAILOR_JOB_PATH.match(p.path or ""))
+        return is_teamtailor_custom_job_candidate(url)
 
     async def _resolve_teamtailor_candidate(
         self,
@@ -346,65 +298,7 @@ class SearchOrchestrator:
         client: httpx.AsyncClient,
         stats: SearchRunStats | None = None,
     ) -> tuple[str, ParsedATSUrl, tuple[int, str, str] | None] | None:
-        """
-        Safely resolve Google redirect wrappers or /jobs/{id} custom-domain candidates
-        for Teamtailor with SSRF checks on every hop and Teamtailor HTML proof.
-        """
-        is_google_redir = self._is_google_redirect_url(url)
-        if not is_google_redir and not self._is_teamtailor_custom_job_candidate(url):
-            return None
-
-        if is_google_redir:
-            try:
-                qs = parse_qs(urlparse(url).query)
-                explicit = (qs.get("url") or qs.get("q") or [None])[0]
-                if explicit and isinstance(explicit, str) and explicit.lower().startswith(("http://", "https://")):
-                    if not ats_url_parser.is_safe_public_https_url(explicit):
-                        return None
-                    parsed_direct = parse_ats_url(explicit)
-                    if parsed_direct is not None and parsed_direct.ats == "teamtailor":
-                        return (explicit, parsed_direct, None)
-            except (asyncio.CancelledError, SafetyError):
-                raise
-            except Exception:
-                pass
-
-        def _on_hop(_hop_url: str) -> None:
-            if stats:
-                stats.pages_fetched += 1
-
-        try:
-            status_code, html_text, _, final_url = await fetch_public_https_with_validated_redirects(
-                client,
-                url,
-                headers_fn=lambda u: None if self._is_google_redirect_url(u) else browser_headers(u),
-                timeout=8.0,
-                max_hops=5,
-                url_validator=ats_url_parser.is_safe_public_https_url,
-                on_hop=_on_hop,
-            )
-        except UnsafeRedirectError as exc:
-            logger.warning(f"[teamtailor] Blocked unsafe candidate redirect for {url}: {exc}")
-            return None
-        except (asyncio.CancelledError, SafetyError):
-            raise
-        except Exception:
-            return None
-
-        if 200 <= status_code < 300:
-            parsed_direct = parse_ats_url(final_url)
-            if parsed_direct is not None and parsed_direct.ats == "teamtailor":
-                return (final_url, parsed_direct, (status_code, html_text, final_url))
-            parsed_custom = parse_teamtailor_custom_domain_url(
-                url,
-                html_text=html_text,
-                final_url=final_url,
-            )
-            if parsed_custom is not None:
-                return (final_url, parsed_custom, (status_code, html_text, final_url))
-            return None
-
-        return None
+        return await resolve_teamtailor_candidate(url, client, stats=stats)
 
     async def _enrich_ats_item(
         self,
@@ -539,6 +433,7 @@ class SearchOrchestrator:
         client: httpx.AsyncClient,
         stats: SearchRunStats | None = None,
         is_halted: Callable[[], bool] | None = None,
+        relevance_query: str | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Executes Serper search for one ATS platform, parses URLs,
@@ -738,7 +633,8 @@ class SearchOrchestrator:
                 )
                 break
 
-        listings = self._filter_by_relevance(params.job_title, listings)
+        effective_rel_query = params.job_title if relevance_query is None else relevance_query
+        listings = self._filter_by_relevance(effective_rel_query, listings)
         for job in listings:
             if job.data_source not in ("api", "scrape"):
                 continue
@@ -786,6 +682,7 @@ class SearchOrchestrator:
         scraper: BaseScraper,
         params: SearchParams,
         client: httpx.AsyncClient,
+        relevance_query: str | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """Execute one Nigerian scraper without failing the whole search."""
         try:
@@ -800,7 +697,8 @@ class SearchOrchestrator:
                 )
 
             self._record_provider_outcome(scraper.site_name, result.outcome)
-            listings = self._filter_by_relevance(params.job_title, listings)
+            effective_rel_query = params.job_title if relevance_query is None else relevance_query
+            listings = self._filter_by_relevance(effective_rel_query, listings)
             return (scraper.site_name, listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -971,11 +869,13 @@ class SearchOrchestrator:
             settings_max_results=settings.max_results,
         )
 
+        parsed_loc_outer, _, _ = prepare_search_params_with_location(canon_params)
+
         for _attempt in range(2):
             cached_entry = _cache_get(cache_key)
             if cached_entry:
                 logger.info(f"Cache hit for query: {canon_params.job_title}")
-                sorted_results = _sort_by_posted_at(cached_entry.results, query=canon_params.job_title)
+                sorted_results = _sort_by_posted_at(cached_entry.results, query=parsed_loc_outer.role_query)
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -1014,7 +914,7 @@ class SearchOrchestrator:
                 if not leader_ok or flight_entry.result is None:
                     continue
                 res = flight_entry.result
-                sorted_results = _sort_by_posted_at(list(res.results), query=canon_params.job_title)
+                sorted_results = _sort_by_posted_at(list(res.results), query=parsed_loc_outer.role_query)
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -1089,7 +989,8 @@ class SearchOrchestrator:
         providers_skipped: list[str] = []
         stats = SearchRunStats()
 
-        ats_queries = build_ats_queries(params, platforms)
+        parsed_loc, monitored_params, live_params = prepare_search_params_with_location(params)
+        ats_queries = build_ats_queries(live_params, platforms)
         http_client = client if client is not None else create_ssrf_safe_async_client(timeout=30.0)
         should_close = client is None
 
@@ -1114,17 +1015,19 @@ class SearchOrchestrator:
                 sig = inspect.signature(self._search_ats_serper)
                 for platform, query_str in ats_queries.items():
                     started_at = time.monotonic()
-                    kwargs = {}
+                    kwargs: dict[str, object] = {}
                     if "stats" in sig.parameters:
                         kwargs["stats"] = stats
                     if "is_halted" in sig.parameters:
                         kwargs["is_halted"] = lambda: len(all_collected) >= effective_max_results
+                    if "relevance_query" in sig.parameters:
+                        kwargs["relevance_query"] = parsed_loc.role_query
                     t = asyncio.create_task(
                         _bounded_task(
                             self._search_ats_serper(
                                 platform,
                                 query_str,
-                                params,
+                                live_params,
                                 http_client,
                                 **kwargs,
                             ),
@@ -1140,7 +1043,7 @@ class SearchOrchestrator:
                 mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
                 t_mon = asyncio.create_task(
                     _bounded_task(
-                        self._search_monitored_store(params, platforms, **mon_kwargs),
+                        self._search_monitored_store(monitored_params, platforms, **mon_kwargs),
                         settings.provider_timeout_monitored_store_seconds,
                     )
                 )
@@ -1153,6 +1056,12 @@ class SearchOrchestrator:
             # Create Nigerian scraper tasks
             if params.include_nigerian_sites:
                 platforms_lower = set(platforms) if platforms is not None else None
+                ng_sig = inspect.signature(self._search_nigerian_scraper)
+                ng_kwargs = (
+                    {"relevance_query": parsed_loc.role_query}
+                    if "relevance_query" in ng_sig.parameters
+                    else {}
+                )
                 for scraper in NIGERIAN_SCRAPERS:
                     if platforms_lower is not None:
                         s_low = scraper.site_name.lower()
@@ -1161,19 +1070,19 @@ class SearchOrchestrator:
                     started_at = time.monotonic()
                     t = asyncio.create_task(
                         _bounded_task(
-                            self._search_nigerian_scraper(scraper, params, http_client),
+                            self._search_nigerian_scraper(scraper, live_params, http_client, **ng_kwargs),
                             settings.provider_timeout_nigerian_seconds,
                         )
                     )
                     tasks[t] = (scraper.site_name, SourceKind.NIGERIAN_BOARD, started_at)
 
             # Probe candidate ATS company boards directly if company name detected in query
-            company_slugs = extract_company_slug_candidates(params.job_title)
+            company_slugs = extract_company_slug_candidates(parsed_loc.role_query)
             if company_slugs and (platforms is None or len(platforms) > 0):
                 started_at = time.monotonic()
                 t = asyncio.create_task(
                     _bounded_task(
-                        self._search_direct_boards(company_slugs, params, platforms, http_client),
+                        self._search_direct_boards(company_slugs, monitored_params, platforms, http_client),
                         settings.provider_timeout_direct_boards_seconds,
                     )
                 )
@@ -1240,7 +1149,7 @@ class SearchOrchestrator:
                             _, listings, query_used = task.result()
                             listings = [
                                 sanitize_listing_urls(j)
-                                for j in apply_search_filters(listings, params)
+                                for j in apply_search_filters(listings, live_params)
                             ]
 
                             if provider_name not in ("direct_board_routing", "monitored_store"):
@@ -1297,7 +1206,7 @@ class SearchOrchestrator:
 
                                 batch_to_emit = _sort_by_posted_at(
                                     upgraded_items + new_items_to_add,
-                                    query=params.job_title,
+                                    query=parsed_loc.role_query,
                                 )
                                 if batch_to_emit:
                                     projected_batch = (
@@ -1414,7 +1323,7 @@ class SearchOrchestrator:
                     )
 
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
-            final_sorted = _sort_by_posted_at(all_collected, query=params.job_title)
+            final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query)
             provider_outcomes_summary = self._build_provider_outcomes_summary()
             unavailable_source_count = len(
                 stats.unavailable_sources
