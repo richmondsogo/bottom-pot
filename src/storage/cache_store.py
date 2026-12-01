@@ -29,6 +29,12 @@ from src.storage.sqlite_conn import managed_sqlite_connection
 from src.storage.subscriptions import ensure_subscriptions_table
 
 URL_CACHE_VERSION: str = "v3"
+BOARD_PROBE_NEGATIVE_CACHE_PREFIX: str = "board-neg-v1:"
+BOARD_PROBE_NEGATIVE_CACHE_TTL_SECONDS: float = 7.0 * 86400.0
+
+
+def _board_probe_neg_key(provider: str, slug: str) -> str:
+    return f"{BOARD_PROBE_NEGATIVE_CACHE_PREFIX}{provider.strip().lower()}:{slug.strip().lower()}"
 
 
 def _serialize_url_cache_listing(listing: JobListing) -> str:
@@ -595,6 +601,165 @@ class CacheStore:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"Batch URL cache set failed: {exc}")
+
+    # ── Direct-Board Negative Probe Cache ───────────────────────────────────
+
+    def get_board_probe_negative_cache(
+        self,
+        provider: str,
+        slug: str,
+        *,
+        now: float | None = None,
+    ) -> str | None:
+        """Return cached deterministic absence reason for ``(provider, slug)`` if unexpired."""
+        clean_p = (provider or "").strip().lower()
+        clean_s = (slug or "").strip().lower()
+        if not clean_p or not clean_s:
+            return None
+        key = _board_probe_neg_key(clean_p, clean_s)
+        ts = time.time() if now is None else float(now)
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT response_json FROM serper_cache WHERE key = ? AND expires_at > ?",
+                    (key, ts),
+                ).fetchone()
+                if row:
+                    data = json.loads(row[0])
+                    if isinstance(data, dict):
+                        return str(data.get("reason") or "") or "miss"
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Board probe negative cache get failed for {key}: {exc}")
+        return None
+
+    def get_board_probe_negative_cache_batch(
+        self,
+        pairs: list[tuple[str, str]] | tuple[tuple[str, str], ...],
+        *,
+        now: float | None = None,
+    ) -> set[tuple[str, str]]:
+        """Batch lookup of unexpired negative-cached ``(provider, slug)`` board probes."""
+        norm_pairs: list[tuple[str, str]] = []
+        key_to_pair: dict[str, tuple[str, str]] = {}
+        for provider, slug in pairs:
+            clean_p = (provider or "").strip().lower()
+            clean_s = (slug or "").strip().lower()
+            if not clean_p or not clean_s:
+                continue
+            pair = (clean_p, clean_s)
+            key = _board_probe_neg_key(clean_p, clean_s)
+            if key not in key_to_pair:
+                key_to_pair[key] = pair
+                norm_pairs.append(pair)
+        if not key_to_pair:
+            return set()
+
+        ts = time.time() if now is None else float(now)
+        hits: set[tuple[str, str]] = set()
+        keys = list(key_to_pair.keys())
+        try:
+            with self._get_connection() as conn:
+                for start in range(0, len(keys), 200):
+                    chunk = keys[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT key FROM serper_cache WHERE key IN ({placeholders}) AND expires_at > ?",
+                        tuple(chunk + [ts]),
+                    ).fetchall()
+                    for (stored_key,) in rows:
+                        pair = key_to_pair.get(str(stored_key))
+                        if pair is not None:
+                            hits.add(pair)
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch board probe negative cache lookup failed: {exc}")
+        return hits
+
+    def set_board_probe_negative_cache(
+        self,
+        provider: str,
+        slug: str,
+        reason: str,
+        *,
+        ttl_seconds: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        self.set_board_probe_negative_cache_batch(
+            [(provider, slug, reason)],
+            ttl_seconds=ttl_seconds,
+            now=now,
+        )
+
+    def set_board_probe_negative_cache_batch(
+        self,
+        entries: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...],
+        *,
+        ttl_seconds: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Persist deterministic board probe misses (404 / NXDOMAIN only) with TTL."""
+        deduped: dict[str, tuple[str, str, str]] = {}
+        for provider, slug, reason in entries:
+            clean_p = (provider or "").strip().lower()
+            clean_s = (slug or "").strip().lower()
+            if not clean_p or not clean_s or not reason:
+                continue
+            deduped[_board_probe_neg_key(clean_p, clean_s)] = (clean_p, clean_s, reason)
+        if not deduped:
+            return
+
+        ttl = (
+            float(ttl_seconds)
+            if ttl_seconds is not None
+            else float(settings.direct_board_negative_cache_ttl_days) * 86400.0
+        )
+        if ttl <= 0:
+            return
+        ts = time.time() if now is None else float(now)
+        expires_at = ts + ttl
+        rows = [
+            (
+                key,
+                json.dumps({"provider": prov, "slug": slg, "reason": rsn}),
+                ts,
+                expires_at,
+            )
+            for key, (prov, slg, rsn) in deduped.items()
+        ]
+        try:
+            with self._get_connection() as conn:
+                if getattr(conn, "is_postgres", False):
+                    conn.execute_values(  # type: ignore[attr-defined]
+                        """
+                        INSERT INTO serper_cache (key, response_json, created_at, expires_at)
+                        VALUES %s
+                        ON CONFLICT(key) DO UPDATE SET
+                            response_json=excluded.response_json,
+                            created_at=excluded.created_at,
+                            expires_at=excluded.expires_at
+                        """,
+                        rows,
+                    )
+                else:
+                    conn.executemany(
+                        """
+                        INSERT INTO serper_cache (key, response_json, created_at, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            response_json=excluded.response_json,
+                            created_at=excluded.created_at,
+                            expires_at=excluded.expires_at
+                        """,
+                        rows,
+                    )
+                conn.commit()
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch board probe negative cache set failed: {exc}")
 
     # ── Maintenance / Testing ───────────────────────────────────────────────
 

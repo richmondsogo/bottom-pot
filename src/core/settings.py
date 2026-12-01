@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     nigerian_detail_enrichment_cap: int = 10
     max_serper_queries_per_search: int = 60
     serper_max_pages: int = 5
+    direct_board_max_probes_per_request: int = 9
+    direct_board_negative_cache_ttl_days: int = 7
     relevance_mode: str = "filter"  # "filter" | "off"
 
     # Monitoring & Registry

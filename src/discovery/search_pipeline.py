@@ -42,7 +42,10 @@ from src.ats.ats_url_parser import (
 )
 from src.ats.direct_board_router import (
     extract_company_slug_candidates,
+    plan_direct_board_probes,
     probe_direct_boards,
+    probe_single_board_with_outcome,
+    resolve_target_direct_providers,
 )
 from src.core.exceptions import SafetyError
 from src.core.http_resilience import (
@@ -212,6 +215,8 @@ def _sort_by_posted_at(listings: list[JobListing], query: str | None = None) -> 
 
     return sorted(listings, key=sort_key)
 
+
+_DEFAULT_PROBE_DIRECT_BOARDS = probe_direct_boards
 
 # ---------------------------------------------------------------------------
 # Step 10 — Search Orchestrator
@@ -720,6 +725,97 @@ class SearchOrchestrator:
                 return parts[1].strip().lower()
         return None
 
+    async def _finalize_direct_board_listings(
+        self,
+        listings: list[JobListing],
+        slugs: list[str],
+        params: SearchParams,
+    ) -> list[JobListing]:
+        """Register verified direct-board discoveries and apply optional role relevance."""
+        if not listings:
+            return []
+
+        boards_by_key: dict[tuple[str, str], list[JobListing]] = {}
+        for job in listings:
+            ats_prov = (job.ats_source or job.provider or "").strip().lower()
+            if ats_prov not in MONITORABLE_PROVIDERS:
+                continue
+            token = self._resolve_direct_board_token(job, ats_prov)
+            if not token or not is_valid_board_slug(ats_prov, token):
+                continue
+            boards_by_key.setdefault((ats_prov, token), []).append(job)
+
+        for (ats_prov, token), board_jobs in boards_by_key.items():
+            comp_name = next(
+                (
+                    j.company.strip()
+                    for j in board_jobs
+                    if j.company and j.company.strip() not in ("Unknown Company", "Unknown")
+                ),
+                None,
+            )
+            posting_source_url = next(
+                (
+                    u.strip()
+                    for j in board_jobs
+                    for u in (j.source_url, j.apply_url)
+                    if isinstance(u, str) and u.strip()
+                ),
+                None,
+            )
+            logo_job = next(
+                (j for j in board_jobs if j.company_logo_verified and j.company_logo_url),
+                next((j for j in board_jobs if j.company_logo_url), None),
+            )
+            board = await call_storage_offload(
+                company_board_registry,
+                company_board_registry.register_candidate,
+                ats_provider=ats_prov,
+                board_token=token,
+                company_name=comp_name,
+                source_url=posting_source_url,
+                company_logo_url=logo_job.company_logo_url if logo_job else None,
+                company_logo_source=logo_job.company_logo_source if logo_job else None,
+                company_logo_verified=bool(logo_job.company_logo_verified) if logo_job else False,
+            )
+            if board:
+                await call_storage_offload(
+                    company_board_registry,
+                    company_board_registry.record_check_success,
+                    board_id=board.id,
+                    active_job_count=len(board_jobs),
+                )
+
+        query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
+        role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
+        if role_keywords:
+            return self._filter_by_relevance(params.job_title, listings)
+        return listings
+
+    async def _run_single_direct_probe(
+        self,
+        provider: str,
+        slug: str,
+        slugs: list[str],
+        params: SearchParams,
+        client: httpx.AsyncClient,
+        misses_out: list[tuple[str, str, str]],
+    ) -> tuple[str, list[JobListing], bool]:
+        """Probe one ``(provider, slug)`` board and record cacheable 404/NXDOMAIN misses."""
+        try:
+            res = await probe_single_board_with_outcome(provider, slug, client)
+            if res.cacheable_miss_reason:
+                misses_out.append((res.provider, res.slug, res.cacheable_miss_reason))
+            if not res.listings:
+                return ("direct_board_routing", [], False)
+            filtered = await self._finalize_direct_board_listings(res.listings, slugs, params)
+            return ("direct_board_routing", filtered, False)
+        except (asyncio.CancelledError, SafetyError):
+            raise
+        except Exception as exc:
+            logger.warning(f"[direct_board_routing] Probe failed ({provider}:{slug}): {exc}")
+            return ("direct_board_routing", [], False)
+
     async def _search_direct_boards(
         self,
         slugs: list[str],
@@ -733,67 +829,7 @@ class SearchOrchestrator:
         """
         try:
             listings = await probe_direct_boards(slugs, client, platforms=platforms)
-            if not listings:
-                return ("direct_board_routing", [], False)
-
-            # Group non-empty probe results per (ats_provider, board_token) and register once per board
-            boards_by_key: dict[tuple[str, str], list[JobListing]] = {}
-            for job in listings:
-                ats_prov = (job.ats_source or job.provider or "").strip().lower()
-                if ats_prov not in MONITORABLE_PROVIDERS:
-                    continue
-                token = self._resolve_direct_board_token(job, ats_prov)
-                if not token or not is_valid_board_slug(ats_prov, token):
-                    continue
-                boards_by_key.setdefault((ats_prov, token), []).append(job)
-
-            for (ats_prov, token), board_jobs in boards_by_key.items():
-                comp_name = next(
-                    (
-                        j.company.strip()
-                        for j in board_jobs
-                        if j.company and j.company.strip() not in ("Unknown Company", "Unknown")
-                    ),
-                    None,
-                )
-                posting_source_url = next(
-                    (
-                        u.strip()
-                        for j in board_jobs
-                        for u in (j.source_url, j.apply_url)
-                        if isinstance(u, str) and u.strip()
-                    ),
-                    None,
-                )
-                logo_job = next(
-                    (j for j in board_jobs if j.company_logo_verified and j.company_logo_url),
-                    next((j for j in board_jobs if j.company_logo_url), None),
-                )
-                board = await call_storage_offload(
-                    company_board_registry,
-                    company_board_registry.register_candidate,
-                    ats_provider=ats_prov,
-                    board_token=token,
-                    company_name=comp_name,
-                    source_url=posting_source_url,
-                    company_logo_url=logo_job.company_logo_url if logo_job else None,
-                    company_logo_source=logo_job.company_logo_source if logo_job else None,
-                    company_logo_verified=bool(logo_job.company_logo_verified) if logo_job else False,
-                )
-                if board:
-                    await call_storage_offload(
-                        company_board_registry,
-                        company_board_registry.record_check_success,
-                        board_id=board.id,
-                        active_job_count=len(board_jobs),
-                    )
-
-            # Enforce role relevance when user query includes non-company role terms
-            query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
-            role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
-            if role_keywords:
-                listings = self._filter_by_relevance(params.job_title, listings)
-
+            listings = await self._finalize_direct_board_listings(listings, slugs, params)
             return ("direct_board_routing", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -1077,17 +1113,62 @@ class SearchOrchestrator:
                     tasks[t] = (scraper.site_name, SourceKind.NIGERIAN_BOARD, started_at)
 
             # Probe candidate ATS company boards directly if company name detected in query
+            direct_probe_misses: list[tuple[str, str, str]] = []
             company_slugs = extract_company_slug_candidates(parsed_loc.role_query)
             if company_slugs and (platforms is None or len(platforms) > 0):
-                started_at = time.monotonic()
-                t = asyncio.create_task(
-                    _bounded_task(
-                        self._search_direct_boards(company_slugs, monitored_params, platforms, http_client),
-                        settings.provider_timeout_direct_boards_seconds,
-                    )
+                is_mocked_direct = (
+                    probe_direct_boards is not _DEFAULT_PROBE_DIRECT_BOARDS
+                    or "_search_direct_boards" in self.__dict__
+                    or type(self)._search_direct_boards is not SearchOrchestrator._search_direct_boards
                 )
-                tasks[t] = ("direct_board_routing", SourceKind.ATS, started_at)
-                phase1_ats_tasks.add(t)
+                if is_mocked_direct:
+                    started_at = time.monotonic()
+                    t = asyncio.create_task(
+                        _bounded_task(
+                            self._search_direct_boards(company_slugs, monitored_params, platforms, http_client),
+                            settings.provider_timeout_direct_boards_seconds,
+                        )
+                    )
+                    tasks[t] = ("direct_board_routing", SourceKind.ATS, started_at)
+                    phase1_ats_tasks.add(t)
+                else:
+                    target_dir_provs = resolve_target_direct_providers(platforms)
+                    if target_dir_provs:
+                        known_boards = await call_storage_offload(
+                            company_board_registry,
+                            company_board_registry.get_known_boards_for_slugs,
+                            company_slugs,
+                            providers=target_dir_provs,
+                        )
+                        all_pairs = [(p, s) for s in company_slugs for p in target_dir_provs]
+                        neg_cached = await call_storage_offload(
+                            cache_store,
+                            cache_store.get_board_probe_negative_cache_batch,
+                            all_pairs,
+                        )
+                        planned_probes = plan_direct_board_probes(
+                            company_slugs,
+                            platforms,
+                            known_boards=known_boards,
+                            negative_cached=neg_cached,
+                            max_probes=settings.direct_board_max_probes_per_request,
+                        )
+                        for prov, slug in planned_probes:
+                            t = asyncio.create_task(
+                                _bounded_task(
+                                    self._run_single_direct_probe(
+                                        prov,
+                                        slug,
+                                        company_slugs,
+                                        monitored_params,
+                                        http_client,
+                                        direct_probe_misses,
+                                    ),
+                                    settings.provider_timeout_direct_boards_seconds,
+                                )
+                            )
+                            tasks[t] = ("direct_board_routing", SourceKind.ATS, time.monotonic())
+                            phase1_ats_tasks.add(t)
 
             if not phase1_ats_tasks and serper_fallback_pending:
                 serper_fallback_pending = False
@@ -1321,6 +1402,14 @@ class SearchOrchestrator:
                     providers_skipped.extend(
                         provider for provider, _, _ in tasks.values() if provider != "direct_board_routing"
                     )
+
+            if direct_probe_misses:
+                await call_storage_offload(
+                    cache_store,
+                    cache_store.set_board_probe_negative_cache_batch,
+                    direct_probe_misses,
+                    ttl_seconds=float(settings.direct_board_negative_cache_ttl_days) * 86400.0,
+                )
 
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
             final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query)

@@ -822,6 +822,48 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] Lookup failed: {exc}")
         return None
 
+    def get_known_boards_for_slugs(
+        self,
+        slugs: list[str] | tuple[str, ...],
+        *,
+        providers: list[str] | tuple[str, ...] | None = None,
+    ) -> set[tuple[str, str]]:
+        """Return known non-rejected ``(ats_provider, board_token)`` pairs for *slugs* in one query."""
+        clean_slugs = list(dict.fromkeys(s.strip().lower() for s in slugs if s and s.strip()))
+        if not clean_slugs:
+            return set()
+        clean_providers = (
+            list(dict.fromkeys(p.strip().lower() for p in providers if p and p.strip()))
+            if providers is not None
+            else None
+        )
+        if clean_providers is not None and not clean_providers:
+            return set()
+
+        known: set[tuple[str, str]] = set()
+        try:
+            with self._get_connection() as conn:
+                for start in range(0, len(clean_slugs), 100):
+                    s_chunk = clean_slugs[start : start + 100]
+                    s_ph = ",".join("?" for _ in s_chunk)
+                    sql = (
+                        "SELECT ats_provider, board_token FROM company_boards "
+                        f"WHERE board_token IN ({s_ph}) AND verification_status != 'rejected'"
+                    )
+                    q_params: list[Any] = list(s_chunk)
+                    if clean_providers is not None:
+                        p_ph = ",".join("?" for _ in clean_providers)
+                        sql += f" AND ats_provider IN ({p_ph})"
+                        q_params.extend(clean_providers)
+                    for prov_raw, tok_raw in conn.execute(sql, tuple(q_params)).fetchall():
+                        if prov_raw and tok_raw:
+                            known.add((str(prov_raw).strip().lower(), str(tok_raw).strip().lower()))
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"[registry] Known-board batch lookup failed: {exc}")
+        return known
+
     def list_boards(
         self,
         *,
