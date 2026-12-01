@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     serper_max_pages: int = 5
     direct_board_max_probes_per_request: int = 9
     direct_board_negative_cache_ttl_days: int = 7
+    max_board_registrations_per_search: int = 25
     relevance_mode: str = "filter"  # "filter" | "off"
 
     # Monitoring & Registry

@@ -33,7 +33,9 @@ from src.safety.db_safety import assert_safe_sqlite_db_path
 from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_database_url
 from src.storage.monitored_search import execute_monitored_jobs_search
 from src.storage.registry_schema import (
+    BoardCandidateInput,
     ensure_postgres_registry_schema,
+    execute_company_boards_batch_upsert,
     execute_monitored_jobs_batch_upsert,
 )
 from src.storage.sqlite_conn import managed_sqlite_connection
@@ -674,6 +676,42 @@ class CompanyBoardRegistry:
         except DB_ERRORS as exc:
             logger.error(f"[registry] Failed to register candidate ({clean_provider}:{clean_token}): {exc}")
             return None
+
+    def register_candidates_batch(
+        self,
+        candidates: list[BoardCandidateInput | dict[str, Any]] | tuple[BoardCandidateInput | dict[str, Any], ...],
+        *,
+        max_per_request: int | None = None,
+    ) -> int:
+        """
+        Validate, dedupe in memory, bound to *max_per_request*, and persist discovered
+        employer boards in a single database transaction and single batched statement.
+        """
+        if not candidates:
+            return 0
+        cap = (
+            max(0, int(max_per_request))
+            if max_per_request is not None
+            else int(settings.max_board_registrations_per_search)
+        )
+        if cap == 0:
+            return 0
+        try:
+            with self._get_connection() as conn:
+                return execute_company_boards_batch_upsert(
+                    conn,
+                    candidates,
+                    monitorable_providers=MONITORABLE_PROVIDERS,
+                    provisional_providers=PROVISIONAL_PROVIDERS,
+                    board_url_builder=build_canonical_board_url,
+                    board_interval_seconds=settings.monitoring_board_interval_seconds,
+                    max_per_request=cap,
+                )
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.error(f"[registry] Failed batched board registration ({len(candidates)} candidates): {exc}")
+            return 0
 
     def upsert_company_logo(
         self,

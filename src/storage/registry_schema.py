@@ -4,10 +4,30 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from src.ats.ats_url_parser import is_valid_board_slug
 from src.core.models import JobListing
 from src.extraction.field_normalizer import humanize_slug
+
+
+@dataclass
+class BoardCandidateInput:
+    """Candidate employer ATS board discovered during a search or scraper run."""
+
+    ats_provider: str
+    board_token: str
+    company_name: str | None = None
+    source_url: str | None = None
+    board_url: str | None = None
+    discovery_source: str = "search"
+    company_logo_url: str | None = None
+    company_logo_source: str | None = None
+    company_logo_verified: bool = False
+    verified_active_job_count: int | None = None
 
 _MONITORED_JOB_COLS = (
     "job_id, board_id, ats_provider, company_slug, company_name, "
@@ -394,6 +414,234 @@ def execute_monitored_jobs_batch_upsert(
     conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
     conn.commit()
     return len(deduped_jobs)
+
+
+_COMPANY_BOARD_BATCH_COLS = (
+    "company_name, company_slug, ats_provider, board_token, board_url, "
+    "discovery_source, source_posting_url, first_discovered_at, last_discovered_at, "
+    "verification_status, monitoring_capability, last_successful_check, next_scheduled_check, "
+    "failure_count, polling_priority, active_job_count, company_logo_url, "
+    "company_logo_source, company_logo_verified, company_logo_updated_at"
+)
+
+_COMPANY_BOARD_BATCH_UPDATE = (
+    "last_discovered_at = excluded.last_discovered_at, "
+    "company_name = CASE "
+    "    WHEN company_boards.company_name = '' "
+    "      OR LOWER(REPLACE(company_boards.company_name, '-', ' ')) = LOWER(REPLACE(excluded.company_slug, '-', ' ')) "
+    "        THEN excluded.company_name "
+    "    ELSE company_boards.company_name "
+    "END, "
+    "source_posting_url = COALESCE(company_boards.source_posting_url, excluded.source_posting_url), "
+    "monitoring_capability = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 'supported' "
+    "    WHEN company_boards.monitoring_capability = 'unsupported' AND excluded.monitoring_capability = 'supported' "
+    "        THEN 'supported' "
+    "    ELSE company_boards.monitoring_capability "
+    "END, "
+    "verification_status = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 'verified' "
+    "    ELSE company_boards.verification_status "
+    "END, "
+    "last_successful_check = COALESCE(excluded.last_successful_check, company_boards.last_successful_check), "
+    "next_scheduled_check = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN excluded.next_scheduled_check "
+    "    ELSE company_boards.next_scheduled_check "
+    "END, "
+    "failure_count = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 0 "
+    "    ELSE company_boards.failure_count "
+    "END, "
+    "active_job_count = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN excluded.active_job_count "
+    "    ELSE company_boards.active_job_count "
+    "END, "
+    "company_logo_url = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_url "
+    "    ELSE COALESCE(excluded.company_logo_url, company_boards.company_logo_url) "
+    "END, "
+    "company_logo_source = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_source "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_source "
+    "    ELSE company_boards.company_logo_source "
+    "END, "
+    "company_logo_verified = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 THEN 1 "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_verified "
+    "    ELSE company_boards.company_logo_verified "
+    "END, "
+    "company_logo_updated_at = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_updated_at "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_updated_at "
+    "    ELSE company_boards.company_logo_updated_at "
+    "END"
+)
+
+
+def _merge_board_candidate(existing: BoardCandidateInput, incoming: BoardCandidateInput) -> None:
+    """Merge duplicate in-memory candidate attributes for the same ``(provider, token)``."""
+    default_name = humanize_slug(existing.board_token)
+    if (
+        incoming.company_name
+        and (not existing.company_name or existing.company_name == default_name)
+    ):
+        existing.company_name = incoming.company_name
+    if not existing.source_url and incoming.source_url:
+        existing.source_url = incoming.source_url
+    if not existing.board_url and incoming.board_url:
+        existing.board_url = incoming.board_url
+    if incoming.company_logo_url and (
+        not existing.company_logo_url
+        or (not existing.company_logo_verified and incoming.company_logo_verified)
+    ):
+        existing.company_logo_url = incoming.company_logo_url
+        existing.company_logo_source = incoming.company_logo_source
+        existing.company_logo_verified = incoming.company_logo_verified
+    if incoming.verified_active_job_count is not None:
+        if (
+            existing.verified_active_job_count is None
+            or incoming.verified_active_job_count > existing.verified_active_job_count
+        ):
+            existing.verified_active_job_count = incoming.verified_active_job_count
+
+
+def execute_company_boards_batch_upsert(
+    conn: Any,
+    candidates: Sequence[BoardCandidateInput | dict[str, Any]],
+    *,
+    monitorable_providers: frozenset[str],
+    provisional_providers: frozenset[str],
+    board_url_builder: Callable[[str, str], str | None],
+    board_interval_seconds: int = 1800,
+    now: float | None = None,
+    max_per_request: int = 25,
+) -> int:
+    """
+    Validate slugs, dedupe in memory, enforce *max_per_request*, and execute one batched
+    ``company_boards`` upsert against SQLite or PostgreSQL.
+    """
+    cap = max(0, int(max_per_request))
+    if not candidates or cap == 0:
+        return 0
+
+    deduped: dict[tuple[str, str], BoardCandidateInput] = {}
+    for item in candidates:
+        cand = item if isinstance(item, BoardCandidateInput) else BoardCandidateInput(**item)
+        if not cand.ats_provider or not cand.board_token:
+            continue
+        clean_provider = cand.ats_provider.strip().lower()
+        clean_token = cand.board_token.strip().lower()
+        if not is_valid_board_slug(clean_provider, clean_token):
+            continue
+
+        explicit_board_url = (
+            cand.board_url.strip()
+            if isinstance(cand.board_url, str) and cand.board_url.strip().startswith("https://")
+            else None
+        )
+        resolved_board_url = explicit_board_url or board_url_builder(clean_provider, clean_token)
+        if not resolved_board_url:
+            continue
+
+        clean_logo_url = (
+            cand.company_logo_url.strip()
+            if isinstance(cand.company_logo_url, str) and cand.company_logo_url.strip()
+            else None
+        )
+        normalized = BoardCandidateInput(
+            ats_provider=clean_provider,
+            board_token=clean_token,
+            company_name=(
+                cand.company_name.strip()
+                if isinstance(cand.company_name, str) and cand.company_name.strip()
+                else humanize_slug(clean_token)
+            ),
+            source_url=(
+                cand.source_url.strip()
+                if isinstance(cand.source_url, str) and cand.source_url.strip()
+                else None
+            ),
+            board_url=resolved_board_url,
+            discovery_source=(cand.discovery_source or "search").strip() or "search",
+            company_logo_url=clean_logo_url,
+            company_logo_source=cand.company_logo_source if clean_logo_url else None,
+            company_logo_verified=bool(cand.company_logo_verified) if clean_logo_url else False,
+            verified_active_job_count=(
+                int(cand.verified_active_job_count)
+                if cand.verified_active_job_count is not None
+                else None
+            ),
+        )
+        key = (clean_provider, clean_token)
+        if key in deduped:
+            _merge_board_candidate(deduped[key], normalized)
+        else:
+            if len(deduped) >= cap:
+                continue
+            deduped[key] = normalized
+
+    if not deduped:
+        return 0
+
+    ts = time.time() if now is None else float(now)
+    rows: list[tuple[Any, ...]] = []
+    for cand in deduped.values():
+        if cand.ats_provider in monitorable_providers or cand.verified_active_job_count is not None:
+            monitoring_capability = "supported"
+        elif cand.ats_provider in provisional_providers:
+            monitoring_capability = "provisional"
+        else:
+            monitoring_capability = "unsupported"
+
+        is_verified = cand.verified_active_job_count is not None
+        ver_status = "verified" if is_verified else "candidate"
+        last_check = ts if is_verified else None
+        next_check = (ts + max(300, int(board_interval_seconds))) if is_verified else ts
+        active_cnt = int(cand.verified_active_job_count or 0)
+
+        rows.append(
+            (
+                cand.company_name or humanize_slug(cand.board_token),
+                cand.board_token,
+                cand.ats_provider,
+                cand.board_token,
+                cand.board_url,
+                cand.discovery_source,
+                cand.source_url,
+                ts,
+                ts,
+                ver_status,
+                monitoring_capability,
+                last_check,
+                next_check,
+                0,
+                1,
+                active_cnt,
+                cand.company_logo_url,
+                cand.company_logo_source,
+                1 if cand.company_logo_verified else 0,
+                ts if cand.company_logo_url else None,
+            )
+        )
+
+    if getattr(conn, "is_postgres", False):
+        conn.execute_values(
+            f"INSERT INTO company_boards ({_COMPANY_BOARD_BATCH_COLS}) VALUES %s "
+            f"ON CONFLICT(ats_provider, board_token) DO UPDATE SET {_COMPANY_BOARD_BATCH_UPDATE}",
+            rows,
+        )
+    else:
+        q_marks = ", ".join("?" for _ in range(20))
+        conn.executemany(
+            f"INSERT INTO company_boards ({_COMPANY_BOARD_BATCH_COLS}) VALUES ({q_marks}) "
+            f"ON CONFLICT(ats_provider, board_token) DO UPDATE SET {_COMPANY_BOARD_BATCH_UPDATE}",
+            rows,
+        )
+    conn.commit()
+    return len(rows)
 
 
 def _esc_fts_token(tok: str) -> str:

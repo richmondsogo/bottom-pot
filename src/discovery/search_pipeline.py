@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncGenerator, Awaitable, Callable
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import httpx
 from loguru import logger
@@ -28,7 +28,6 @@ from src.ats.ats_url_parser import (
     SUPPORTED_ATS_PATTERNS,
     ParsedATSUrl,
     canonicalize_recognized_greenhouse_url,
-    is_valid_board_slug,
     parse_ashby_board_root_url,
     parse_ats_url,
     parse_greenhouse_board_root_url,
@@ -67,6 +66,13 @@ from src.core.observability import (
     source_telemetry,
 )
 from src.core.settings import SERPER_ENDPOINT, settings
+from src.discovery.board_registration import (
+    begin_board_candidate_batch,
+    candidates_from_direct_board_listings,
+    candidates_from_enriched_listings,
+    end_board_candidate_batch,
+    record_board_candidate_async,
+)
 from src.discovery.nigerian_scrapers import NIGERIAN_SCRAPERS, BaseScraper
 from src.discovery.pipeline_helpers import (
     is_google_redirect_url,
@@ -345,14 +351,17 @@ class SearchOrchestrator:
                 root_parser, url_tmpl = spec
                 slug = root_parser(url)
                 if slug:
-                    await call_storage_offload(
-                        company_board_registry,
-                        company_board_registry.register_candidate,
-                        ats_provider=platform,
-                        board_token=slug,
-                        company_name=humanize_slug(slug) or slug,
-                        source_url=url,
-                        board_url=url_tmpl.format(slug=slug, q=quote(slug, safe="-_.~")),
+                    from src.storage.registry_schema import BoardCandidateInput
+
+                    await record_board_candidate_async(
+                        BoardCandidateInput(
+                            ats_provider=platform,
+                            board_token=slug,
+                            company_name=humanize_slug(slug) or slug,
+                            source_url=url,
+                            board_url=url_tmpl.format(slug=slug, q=quote(slug, safe="-_.~")),
+                        ),
+                        registry=company_board_registry,
                     )
             if platform in SUPPORTED_ATS_PATTERNS:
                 logger.debug(f"[{platform}] Dropping non-job URL: {url}")
@@ -640,31 +649,8 @@ class SearchOrchestrator:
 
         effective_rel_query = params.job_title if relevance_query is None else relevance_query
         listings = self._filter_by_relevance(effective_rel_query, listings)
-        for job in listings:
-            if job.data_source not in ("api", "scrape"):
-                continue
-            parsed_job = parse_ats_url(job.source_url or "") if job.source_url else None
-            board_provider = parsed_job.ats if parsed_job else job.provider
-            board_slug = (parsed_job.company_slug if parsed_job else None) or job.company_slug
-            if board_provider and board_slug and is_valid_board_slug(board_provider, board_slug):
-                comp_name = job.company if (job.company and job.company != "Unknown Company") else None
-                custom_board_url = None
-                if board_provider == "teamtailor" and parsed_job is None and job.source_url:
-                    u_parsed = urlparse(job.source_url)
-                    if u_parsed.scheme.lower() == "https" and u_parsed.netloc:
-                        custom_board_url = f"https://{u_parsed.netloc.lower()}"
-                await call_storage_offload(
-                    company_board_registry,
-                    company_board_registry.register_candidate,
-                    ats_provider=board_provider,
-                    board_token=board_slug,
-                    company_name=comp_name,
-                    source_url=job.source_url,
-                    board_url=custom_board_url,
-                    company_logo_url=job.company_logo_url,
-                    company_logo_source=job.company_logo_source,
-                    company_logo_verified=job.company_logo_verified,
-                )
+        for cand in candidates_from_enriched_listings(listings):
+            await record_board_candidate_async(cand, registry=company_board_registry)
         return (platform, listings, serper_used)
 
     def _filter_by_relevance(self, query: str, listings: list[JobListing]) -> list[JobListing]:
@@ -735,56 +721,10 @@ class SearchOrchestrator:
         if not listings:
             return []
 
-        boards_by_key: dict[tuple[str, str], list[JobListing]] = {}
-        for job in listings:
-            ats_prov = (job.ats_source or job.provider or "").strip().lower()
-            if ats_prov not in MONITORABLE_PROVIDERS:
-                continue
-            token = self._resolve_direct_board_token(job, ats_prov)
-            if not token or not is_valid_board_slug(ats_prov, token):
-                continue
-            boards_by_key.setdefault((ats_prov, token), []).append(job)
-
-        for (ats_prov, token), board_jobs in boards_by_key.items():
-            comp_name = next(
-                (
-                    j.company.strip()
-                    for j in board_jobs
-                    if j.company and j.company.strip() not in ("Unknown Company", "Unknown")
-                ),
-                None,
-            )
-            posting_source_url = next(
-                (
-                    u.strip()
-                    for j in board_jobs
-                    for u in (j.source_url, j.apply_url)
-                    if isinstance(u, str) and u.strip()
-                ),
-                None,
-            )
-            logo_job = next(
-                (j for j in board_jobs if j.company_logo_verified and j.company_logo_url),
-                next((j for j in board_jobs if j.company_logo_url), None),
-            )
-            board = await call_storage_offload(
-                company_board_registry,
-                company_board_registry.register_candidate,
-                ats_provider=ats_prov,
-                board_token=token,
-                company_name=comp_name,
-                source_url=posting_source_url,
-                company_logo_url=logo_job.company_logo_url if logo_job else None,
-                company_logo_source=logo_job.company_logo_source if logo_job else None,
-                company_logo_verified=bool(logo_job.company_logo_verified) if logo_job else False,
-            )
-            if board:
-                await call_storage_offload(
-                    company_board_registry,
-                    company_board_registry.record_check_success,
-                    board_id=board.id,
-                    active_job_count=len(board_jobs),
-                )
+        for cand in candidates_from_direct_board_listings(
+            listings, self._resolve_direct_board_token, MONITORABLE_PROVIDERS
+        ):
+            await record_board_candidate_async(cand, registry=company_board_registry)
 
         query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
         role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
@@ -1018,6 +958,7 @@ class SearchOrchestrator:
         tok_outcomes = _CURRENT_RUN_OUTCOMES.set({})
         tok_dropped = _CURRENT_DROPPED.set({})
         tok_total_dropped = _CURRENT_TOTAL_DROPPED.set({})
+        pending_boards, tok_boards = begin_board_candidate_batch()
 
         deduplicator = GlobalDeduplicator()
         all_collected: list[JobListing] = []
@@ -1411,6 +1352,14 @@ class SearchOrchestrator:
                     ttl_seconds=float(settings.direct_board_negative_cache_ttl_days) * 86400.0,
                 )
 
+            if pending_boards:
+                await call_storage_offload(
+                    company_board_registry,
+                    company_board_registry.register_candidates_batch,
+                    pending_boards,
+                    max_per_request=settings.max_board_registrations_per_search,
+                )
+
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
             final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query)
             provider_outcomes_summary = self._build_provider_outcomes_summary()
@@ -1490,6 +1439,7 @@ class SearchOrchestrator:
                 ),
             )
         finally:
+            end_board_candidate_batch(tok_boards)
             _CURRENT_RUN_OUTCOMES.reset(tok_outcomes)
             _CURRENT_DROPPED.reset(tok_dropped)
             _CURRENT_TOTAL_DROPPED.reset(tok_total_dropped)

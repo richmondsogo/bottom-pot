@@ -22,6 +22,7 @@ from src.core.exceptions import BotBlockError, RateLimitError, SafetyError
 from src.core.http_resilience import HostRateLimitedError, resilience_manager
 from src.core.models import JobListing, SearchParams
 from src.core.settings import settings
+from src.discovery.board_registration import record_board_candidate
 from src.discovery.search_resilience import gather_with_budget
 from src.extraction.canonical_job_adapter import CanonicalJobAdapter
 from src.extraction.domain_extractor import refresh_listing_identity_from_apply_url
@@ -44,6 +45,7 @@ from src.extraction.logo_extractor import (
     extract_jobposting_jsonld_from_soup,
 )
 from src.storage.company_board_registry import company_board_registry
+from src.storage.registry_schema import BoardCandidateInput
 
 
 def _extract_jobposting_jsonld(container) -> dict | None:
@@ -372,12 +374,7 @@ class JobbermanScraper(BaseScraper):
                         parsed = parse_ats_url(apply_link)
                         if parsed and parsed.company_slug and is_valid_board_slug(parsed.ats, parsed.company_slug):
                             listing.apply_url = apply_link
-                            company_board_registry.register_candidate(
-                                ats_provider=parsed.ats,
-                                board_token=parsed.company_slug,
-                                company_name=listing.company if listing.company != "Unknown Company" else None,
-                                source_url=apply_link,
-                            )
+                            record_board_candidate(BoardCandidateInput(parsed.ats, parsed.company_slug, listing.company if listing.company != "Unknown Company" else None, apply_link), registry=company_board_registry)
                         elif apply_link.startswith("http"):
                             listing.apply_url = apply_link
                         refresh_listing_identity_from_apply_url(listing)
@@ -644,12 +641,7 @@ class MyJobMagScraper(BaseScraper):
                     parsed = parse_ats_url(apply_link)
                     if parsed and parsed.company_slug and is_valid_board_slug(parsed.ats, parsed.company_slug):
                         listing.apply_url = apply_link
-                        company_board_registry.register_candidate(
-                            ats_provider=parsed.ats,
-                            board_token=parsed.company_slug,
-                            company_name=listing.company if listing.company != "Unknown Company" else None,
-                            source_url=apply_link,
-                        )
+                        record_board_candidate(BoardCandidateInput(parsed.ats, parsed.company_slug, listing.company if listing.company != "Unknown Company" else None, apply_link), registry=company_board_registry)
                     elif apply_link.startswith("http"):
                         listing.apply_url = apply_link
                     refresh_listing_identity_from_apply_url(listing)
@@ -1652,12 +1644,7 @@ class HotNigerianJobsScraper(BaseScraper):
                 if role_app_method.startswith("http"):
                     parsed = parse_ats_url(role_app_method)
                     if parsed and parsed.company_slug and is_valid_board_slug(parsed.ats, parsed.company_slug):
-                        company_board_registry.register_candidate(
-                            ats_provider=parsed.ats,
-                            board_token=parsed.company_slug,
-                            company_name=listing.company if listing.company != "Unknown Company" else None,
-                            source_url=role_app_method,
-                        )
+                        record_board_candidate(BoardCandidateInput(parsed.ats, parsed.company_slug, listing.company if listing.company != "Unknown Company" else None, role_app_method), registry=company_board_registry)
                 refresh_listing_identity_from_apply_url(listing)
 
             # Register any other candidate boards scoped strictly to matching sub-role or shared tags
@@ -1668,12 +1655,7 @@ class HotNigerianJobsScraper(BaseScraper):
                     if href.startswith("http") and "hotnigerianjobs.com" not in href.lower():
                         p = parse_ats_url(href)
                         if p and p.company_slug and is_valid_board_slug(p.ats, p.company_slug):
-                            company_board_registry.register_candidate(
-                                ats_provider=p.ats,
-                                board_token=p.company_slug,
-                                company_name=listing.company if listing.company != "Unknown Company" else None,
-                                source_url=href,
-                            )
+                            record_board_candidate(BoardCandidateInput(p.ats, p.company_slug, listing.company if listing.company != "Unknown Company" else None, href), registry=company_board_registry)
 
             # Enrich authentic description scoped strictly to this sub-role
             if matching_role_tags:
@@ -1710,12 +1692,7 @@ class HotNigerianJobsScraper(BaseScraper):
             if apply_method.startswith("http"):
                 parsed = parse_ats_url(apply_method)
                 if parsed and parsed.company_slug and is_valid_board_slug(parsed.ats, parsed.company_slug):
-                    company_board_registry.register_candidate(
-                        ats_provider=parsed.ats,
-                        board_token=parsed.company_slug,
-                        company_name=listing.company if listing.company != "Unknown Company" else None,
-                        source_url=apply_method,
-                    )
+                    record_board_candidate(BoardCandidateInput(parsed.ats, parsed.company_slug, listing.company if listing.company != "Unknown Company" else None, apply_method), registry=company_board_registry)
             refresh_listing_identity_from_apply_url(listing)
 
         # Scan body for any ATS application links
@@ -1724,12 +1701,7 @@ class HotNigerianJobsScraper(BaseScraper):
             if href.startswith("http") and "hotnigerianjobs.com" not in href.lower():
                 p = parse_ats_url(href)
                 if p and p.company_slug and is_valid_board_slug(p.ats, p.company_slug):
-                    company_board_registry.register_candidate(
-                        ats_provider=p.ats,
-                        board_token=p.company_slug,
-                        company_name=listing.company if listing.company != "Unknown Company" else None,
-                        source_url=href,
-                    )
+                    record_board_candidate(BoardCandidateInput(p.ats, p.company_slug, listing.company if listing.company != "Unknown Company" else None, href), registry=company_board_registry)
 
         detail_md = _extract_hnj_body_markdown(body_node)
         if not detail_md:
