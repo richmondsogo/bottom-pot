@@ -42,7 +42,12 @@ class Settings(BaseSettings):
     # Timeouts
     ats_request_timeout_seconds: int = 5
     scraper_request_timeout_seconds: int = 10
-    search_hard_timeout_seconds: int = 90
+    search_hard_timeout_seconds: int = 28
+    provider_timeout_ats_seconds: float = 12.0
+    provider_timeout_nigerian_seconds: float = 10.0
+    provider_timeout_direct_boards_seconds: float = 10.0
+    provider_timeout_monitored_store_seconds: float = 6.0
+    board_poll_timeout_seconds: float = 20.0
     pinpoint_board_request_timeout_seconds: float = 25.0  # Pinpoint /postings.json feeds observed at ~16-20s
 
     # Nigerian scraper politeness

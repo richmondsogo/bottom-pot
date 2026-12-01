@@ -171,6 +171,8 @@ class SingleFlightResult:
     provider_outcomes: dict[str, ProviderOutcomeSummary]
     partial: bool
     was_cached: bool
+    timed_out: bool = False
+    unavailable_source_count: int = 0
 
 
 @dataclass

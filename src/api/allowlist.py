@@ -35,6 +35,7 @@ USER_JOB_FIELDS: Set[str] = {
     "last_verified_at",
     "freshness",
     "apply_url",
+    "listing_url",
     "ats_source",
     "field_evidence",
     "eligibility",
@@ -69,6 +70,8 @@ ADMIN_RESULTS_BATCH_FIELDS: Set[str] = set()
 USER_DONE_FIELDS: Set[str] = {
     "total",
     "partial",
+    "timed_out",
+    "unavailable_source_count",
 }
 
 ADMIN_DONE_FIELDS: Set[str] = {
@@ -122,12 +125,22 @@ def serialize_event_for_user(event_name: str, event_data: BaseModel) -> Optional
     if event_name == "done":
         total = getattr(event_data, "total", 0)
         budget_exhausted = bool(getattr(event_data, "budget_exhausted", False))
-        partial = bool(getattr(event_data, "partial", False))
+        timed_out = bool(getattr(event_data, "timed_out", False))
+        unavailable_source_count = max(
+            0, int(getattr(event_data, "unavailable_source_count", 0) or 0)
+        )
+        partial = bool(
+            getattr(event_data, "partial", False)
+            or timed_out
+            or unavailable_source_count > 0
+        )
         return json.dumps(
             {
                 "total": total,
                 "incomplete": budget_exhausted,
                 "partial": partial,
+                "timed_out": timed_out,
+                "unavailable_source_count": unavailable_source_count,
             },
             separators=(",", ":"),
         )

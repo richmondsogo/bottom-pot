@@ -22,6 +22,7 @@ from src.core.exceptions import BotBlockError, RateLimitError, SafetyError
 from src.core.http_resilience import HostRateLimitedError, resilience_manager
 from src.core.models import JobListing, SearchParams
 from src.core.settings import settings
+from src.discovery.search_resilience import gather_with_budget
 from src.extraction.canonical_job_adapter import CanonicalJobAdapter
 from src.extraction.domain_extractor import refresh_listing_identity_from_apply_url
 from src.extraction.extraction_outcome import (
@@ -570,7 +571,10 @@ class JobbermanScraper(BaseScraper):
             if listings:
                 sem = asyncio.Semaphore(5)
                 enrich_targets = list(zip(listings, raw_postings))[: min(len(listings), params.max_results, settings.nigerian_detail_enrichment_cap)]
-                await asyncio.gather(*(self._enrich_detail(client, item[0], item[1], sem) for item in enrich_targets))
+                await gather_with_budget(
+                    (self._enrich_detail(client, item[0], item[1], sem) for item in enrich_targets),
+                    timeout=max(2.0, settings.provider_timeout_nigerian_seconds * 0.6),
+                )
             return listings, ExtractionResult(
                 outcome=ExtractionOutcome.SUCCESS,
                 status_code=200,
@@ -846,7 +850,10 @@ class MyJobMagScraper(BaseScraper):
             if listings:
                 sem = asyncio.Semaphore(3)
                 enrich_targets = list(zip(listings, raw_postings))[: min(len(listings), params.max_results, settings.nigerian_detail_enrichment_cap)]
-                await asyncio.gather(*(self._enrich_detail(client, item[0], item[1], sem) for item in enrich_targets))
+                await gather_with_budget(
+                    (self._enrich_detail(client, item[0], item[1], sem) for item in enrich_targets),
+                    timeout=max(2.0, settings.provider_timeout_nigerian_seconds * 0.6),
+                )
 
             return listings, ExtractionResult(
                 outcome=ExtractionOutcome.SUCCESS,
@@ -2169,7 +2176,10 @@ class HotNigerianJobsScraper(BaseScraper):
                 listings = await self._resolve_roundup_placeholders(client, listings, params, seen_ids)
                 sem = asyncio.Semaphore(5)
                 enrich_targets = listings[: min(len(listings), params.max_results, settings.nigerian_detail_enrichment_cap)]
-                await asyncio.gather(*(self._enrich_detail_item(client, item, sem) for item in enrich_targets))
+                await gather_with_budget(
+                    (self._enrich_detail_item(client, item, sem) for item in enrich_targets),
+                    timeout=max(2.0, settings.provider_timeout_nigerian_seconds * 0.6),
+                )
             return listings, ExtractionResult(
                 outcome=ExtractionOutcome.SUCCESS,
                 status_code=200,

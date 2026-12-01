@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -63,6 +64,7 @@ class CacheStore:
         self._explicit_db_path = db_path is not None
         self._database_url = database_url
         self.db_path = db_path or settings.sqlite_db_path
+        self._budget_lock = threading.Lock()
         self._initialized = False
         if not _defer_init:
             self._ensure_db()
@@ -245,28 +247,29 @@ class CacheStore:
         limit = budget_limit if budget_limit is not None else settings.serper_daily_budget
         day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
         try:
-            with self._get_connection() as conn:
-                cursor = conn.execute(
-                    "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
-                    (day,),
-                )
-                row = cursor.fetchone()
-                current = int(row[0]) if row else 0
+            with self._budget_lock:
+                with self._get_connection() as conn:
+                    cursor = conn.execute(
+                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
+                        (day,),
+                    )
+                    row = cursor.fetchone()
+                    current = int(row[0]) if row else 0
 
-                if current >= limit:
-                    return (False, current)
+                    if current >= limit:
+                        return (False, current)
 
-                new_count = current + 1
-                conn.execute(
-                    """
-                    INSERT INTO serper_daily_budget (day_utc, call_count)
-                    VALUES (?, ?)
-                    ON CONFLICT(day_utc) DO UPDATE SET call_count = excluded.call_count
-                    """,
-                    (day, new_count),
-                )
-                conn.commit()
-                return (True, new_count)
+                    new_count = current + 1
+                    conn.execute(
+                        """
+                        INSERT INTO serper_daily_budget (day_utc, call_count)
+                        VALUES (?, 1)
+                        ON CONFLICT(day_utc) DO UPDATE SET call_count = serper_daily_budget.call_count + 1
+                        """,
+                        (day,),
+                    )
+                    conn.commit()
+                    return (True, new_count)
         except SafetyError:
             raise
         except DB_ERRORS as exc:

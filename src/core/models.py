@@ -135,6 +135,7 @@ class JobListing(BaseModel):
     # ── Links ─────────────────────────────────────────────────────────
     apply_url: str
     source_url: str  # original Serper URL — keep for debugging
+    listing_url: Optional[str] = None
 
     # ── Search context ────────────────────────────────────────────────
     query_used: str
@@ -270,6 +271,8 @@ class DoneEvent(BaseModel):
     message: str | None = None
     provider_outcomes: Optional[dict[str, ProviderOutcomeSummary]] = None
     partial: bool = False
+    timed_out: bool = False
+    unavailable_source_count: int = 0
 
 
 class ErrorEvent(BaseModel):
