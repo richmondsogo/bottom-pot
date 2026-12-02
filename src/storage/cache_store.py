@@ -38,10 +38,10 @@ def _board_probe_neg_key(provider: str, slug: str) -> str:
 
 
 def _serialize_url_cache_listing(listing: JobListing) -> str:
-    """Serialize a JobListing for url_cache with explicit schema version marker."""
-    data = json.loads(listing.model_dump_json())
+    """Serialize a JobListing for url_cache with explicit schema version marker (omitting bulky field_evidence)."""
+    data = listing.model_dump(mode="json", exclude={"field_evidence"}, exclude_none=True)
     data["_url_cache_version"] = URL_CACHE_VERSION
-    return json.dumps(data)
+    return json.dumps(data, separators=(",", ":"))
 
 
 def _deserialize_url_cache_listing(raw_json: str) -> JobListing | None:
@@ -136,6 +136,12 @@ class CacheStore:
                         )
                         """
                     )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_url_cache_expires_at ON url_cache(expires_at)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache(expires_at)"
+                    )
                     ensure_subscriptions_table(conn)
                     conn.commit()
                 self._initialized = True
@@ -175,6 +181,12 @@ class CacheStore:
                         expires_at REAL NOT NULL
                     )
                     """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_url_cache_expires_at ON url_cache(expires_at)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache(expires_at)"
                 )
                 conn.commit()
             self._initialized = True
@@ -764,6 +776,22 @@ class CacheStore:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"Batch URL cache set failed: {exc}")
+
+    def prune_expired_url_cache(self, *, now: float | None = None) -> int:
+        """Delete expired rows from ``url_cache`` and ``serper_cache`` and return deleted ``url_cache`` count."""
+        cutoff = float(now) if now is not None else time.time()
+        try:
+            with self._get_connection() as conn:
+                url_cur = conn.execute("DELETE FROM url_cache WHERE expires_at <= ?", (cutoff,))
+                deleted_urls = max(0, int(url_cur.rowcount or 0))
+                conn.execute("DELETE FROM serper_cache WHERE expires_at <= ?", (cutoff,))
+                conn.commit()
+                return deleted_urls
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Failed to prune expired url_cache rows: {exc}")
+            return 0
 
     # ── Direct-Board Negative Probe Cache ───────────────────────────────────
 

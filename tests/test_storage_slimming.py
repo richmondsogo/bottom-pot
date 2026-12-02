@@ -303,3 +303,102 @@ def test_changed_and_reactivated_jobs_still_trigger_full_upsert(tmp_path: Path):
         ).fetchone()
     assert (st, mc) == ("active", 0)
 
+
+def test_url_cache_omits_field_evidence_and_prunes_expired_rows(tmp_path: Path):
+    import time
+    from src.storage.cache_store import CacheStore
+
+    cache = CacheStore(db_path=str(tmp_path / "url_cache_slim.sqlite"))
+    job = _rich_job()
+    cache.set_url_cache(job.source_url, job, ttl_hours=24)
+
+    with cache._get_connection() as conn:
+        raw = conn.execute("SELECT listing_json FROM url_cache WHERE url = ?", (job.source_url,)).fetchone()[0]
+    parsed = json.loads(raw)
+    assert "field_evidence" not in parsed
+
+    loaded = cache.get_url_cache(job.source_url)
+    assert loaded is not None
+    assert loaded.title == job.title
+    assert loaded.description == job.description
+    assert loaded.field_evidence is None
+
+    # Seed two expired rows alongside the live row
+    past = time.time() - 120.0
+    with cache._get_connection() as conn:
+        conn.execute(
+            "INSERT INTO url_cache (url, listing_json, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("https://expired.example/1", raw, past - 3600, past),
+        )
+        conn.execute(
+            "INSERT INTO url_cache (url, listing_json, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("https://expired.example/2", raw, past - 3600, past),
+        )
+        conn.commit()
+
+    deleted = cache.prune_expired_url_cache()
+    assert deleted == 2
+
+    with cache._get_connection() as conn:
+        remaining = [r[0] for r in conn.execute("SELECT url FROM url_cache").fetchall()]
+    assert remaining == [job.source_url]
+
+
+def test_board_monitor_does_not_mirror_monitored_jobs_into_url_cache_and_prunes_expired(tmp_path: Path):
+    import asyncio
+    import time
+    import httpx
+    from src.monitoring.board_monitor import BoardMonitor
+    from src.storage.cache_store import CacheStore
+
+    db_file = str(tmp_path / "monitor_no_mirror.sqlite")
+    reg = CompanyBoardRegistry(db_path=db_file)
+    cache = CacheStore(db_path=db_file)
+    monitor = BoardMonitor(registry=reg, cache=cache)
+
+    board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+
+    # Seed one expired and one live unrelated url_cache row
+    live_job = _rich_job(job_id="serper:other:1", title="Live Cached Job")
+    live_url = "https://other.example/jobs/1"
+    cache.set_url_cache(live_url, live_job, ttl_hours=24)
+    past = time.time() - 300.0
+    with cache._get_connection() as conn:
+        conn.execute(
+            "INSERT INTO url_cache (url, listing_json, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("https://expired.example/old", "{}", past - 3600, past),
+        )
+        conn.commit()
+
+    gh_payload = {
+        "jobs": [
+            {
+                "id": 555,
+                "title": "Platform Engineer",
+                "absolute_url": "https://boards.greenhouse.io/acme/jobs/555",
+                "location": {"name": "Remote"},
+                "updated_at": "2026-12-01T10:00:00Z",
+                "content": "<p>Build fast systems in Python and Go.</p>",
+            }
+        ]
+    }
+
+    async def _run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json=gh_payload))
+        ) as client:
+            return await monitor.poll_due_boards(max_boards=5, client=client, cache_store=cache)
+
+    polled = asyncio.run(_run())
+    assert len(polled) == 1
+    assert reg.get_monitored_job(polled[0].id) is not None
+    # Monitored job must NOT be mirrored into url_cache
+    assert cache.get_url_cache(polled[0].source_url) is None
+
+    # Expired url_cache row must be pruned while live unrelated row stays
+    with cache._get_connection() as conn:
+        remaining = [r[0] for r in conn.execute("SELECT url FROM url_cache").fetchall()]
+    assert remaining == [live_url]
+
+

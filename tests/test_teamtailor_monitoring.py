@@ -642,11 +642,11 @@ async def test_19_and_20_other_providers_retain_behavior_and_teamtailor_e2e_and_
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        # Monitor poll due boards -> populates monitored_jobs & url_cache
+        # Monitor poll due boards -> populates monitored_jobs without mirroring into url_cache
         monitored = await monitor.poll_due_boards(client=client, cache_store=cache)
         assert len(monitored) == 7
-        cached_first = cache.get_url_cache(monitored[0].source_url)
-        assert cached_first is not None
+        assert reg.get_monitored_job(monitored[0].id) is not None
+        assert cache.get_url_cache(monitored[0].source_url) is None
 
         # Direct board router probe
         probed = await probe_teamtailor_board("dotworld", client)

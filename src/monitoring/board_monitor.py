@@ -134,7 +134,8 @@ class BoardMonitor:
 
             target_cache = cache_store or self._cache_store
             if result.success:
-                # Board updated with jobs: load cached URLs & persist in single batch transaction
+                # Board updated with jobs: merge any richer pre-existing url_cache entries
+                # without mirroring monitored ATS jobs back into url_cache.
                 from src.extraction.url_normalizer import normalize_job_url
 
                 existing_cached_map = await call_storage_offload(
@@ -143,7 +144,6 @@ class BoardMonitor:
                     [job.source_url for job in result.listings if job.source_url],
                 )
                 persisted_listings: list[JobListing] = []
-                cache_items: list[tuple[str, JobListing]] = []
                 for job in result.listings:
                     norm_url = (
                         normalize_job_url(job.source_url, getattr(job, "provider", None))
@@ -159,10 +159,6 @@ class BoardMonitor:
                             existing_cached,
                             preserve_omitted_optional_fields=True,
                         )
-                    if job.source_url:
-                        existing_cached_map[job.source_url] = job
-                        existing_cached_map[norm_url] = job
-                        cache_items.append((job.source_url, job))
                     persisted_listings.append(job)
 
                 if persisted_listings:
@@ -174,12 +170,6 @@ class BoardMonitor:
                         content_fingerprint=result.content_fingerprint,
                         refreshed_job_ids=result.refreshed_job_ids,
                         detail_states=result.detail_states,
-                    )
-                if cache_items:
-                    await call_storage_offload(
-                        target_cache,
-                        target_cache.set_url_cache_batch,
-                        cache_items,
                     )
                 result.listings = persisted_listings
 
@@ -266,10 +256,13 @@ class BoardMonitor:
         self.last_run_summary = summary
 
         effective_limit = max_boards if max_boards is not None else settings.monitoring_batch_size
+        target_cache = cache_store or self._cache_store
         due_boards = await call_storage_offload(
             self.registry, self.registry.get_due_monitoring_boards, limit=effective_limit
         )
         if not due_boards:
+            if target_cache is not None and hasattr(target_cache, "prune_expired_url_cache"):
+                await call_storage_offload(target_cache, target_cache.prune_expired_url_cache)
             summary.duration_ms = int((time.monotonic() - started) * 1000)
             return []
 
@@ -341,6 +334,8 @@ class BoardMonitor:
                     logger.warning(
                         f"[monitor] Unexpected error polling {board.ats_provider}:{board.board_token}: {outcome}"
                     )
+            if target_cache is not None and hasattr(target_cache, "prune_expired_url_cache"):
+                await call_storage_offload(target_cache, target_cache.prune_expired_url_cache)
             return collected_jobs
         finally:
             summary.duration_ms = int((time.monotonic() - started) * 1000)
