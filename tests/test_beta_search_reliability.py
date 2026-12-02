@@ -514,17 +514,20 @@ def test_monitored_store_streams_immediately_while_live_lane_blocks_10s(monkeypa
         emitted_jobs: list[JobListing] = []
         done_ev: DoneEvent | None = None
 
-        async for ev_name, ev_data in pipeline.run(
-            SearchParams(job_title="Nurse", include_nigerian_sites=False),
-            platforms=["greenhouse", "lever"],
-        ):
-            if ev_name == "results" and isinstance(ev_data, ResultsBatch):
-                if ev_data.batch and first_result_elapsed is None:
-                    first_result_elapsed = time.monotonic() - t0
-                emitted_jobs.extend(ev_data.batch)
-            elif ev_name == "done" and isinstance(ev_data, DoneEvent):
-                done_elapsed = time.monotonic() - t0
-                done_ev = ev_data
+        async with httpx.AsyncClient() as shared_client:
+            t0 = time.monotonic()
+            async for ev_name, ev_data in pipeline.run(
+                SearchParams(job_title="Nurse", include_nigerian_sites=False),
+                platforms=["greenhouse", "lever"],
+                client=shared_client,
+            ):
+                if ev_name == "results" and isinstance(ev_data, ResultsBatch):
+                    if ev_data.batch and first_result_elapsed is None:
+                        first_result_elapsed = time.monotonic() - t0
+                    emitted_jobs.extend(ev_data.batch)
+                elif ev_name == "done" and isinstance(ev_data, DoneEvent):
+                    done_elapsed = time.monotonic() - t0
+                    done_ev = ev_data
 
         assert first_result_elapsed is not None
         assert first_result_elapsed < 0.25, f"Expected immediate index emission, took {first_result_elapsed:.3f}s"

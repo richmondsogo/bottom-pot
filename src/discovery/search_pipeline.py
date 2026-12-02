@@ -1121,7 +1121,7 @@ class SearchOrchestrator:
 
             if not phase1_ats_tasks and serper_fallback_pending:
                 serper_fallback_pending = False
-                _enqueue_ats_serper_tasks()
+                await _enqueue_ats_serper_tasks()
 
             deadline = time.monotonic() + settings.search_hard_timeout_seconds
             nigerian_collected_count = 0
