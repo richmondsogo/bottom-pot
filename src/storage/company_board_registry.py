@@ -1030,15 +1030,20 @@ class CompanyBoardRegistry:
         except DB_ERRORS as exc:
             logger.warning(f"[registry] Failed to record check success for board {board_id}: {exc}")
 
+    _PERMANENT_FAILURE_KINDS: frozenset[str] = frozenset({"not_found", "gone", "unsafe_url"})
+
     def record_check_failure(
         self,
         board_id: int,
         *,
         error: str,
+        failure_kind: str | None = None,
         base_backoff_seconds: int = 900,  # 15 mins base
     ) -> None:
-        """Records a failed check, applies exponential backoff, and marks rejected after 5 consecutive failures."""
+        """Records a failed check, applies exponential backoff, and rejects fast on permanent errors."""
         now = time.time()
+        norm_kind = (failure_kind or "").strip().lower()
+        reject_threshold = 2 if norm_kind in self._PERMANENT_FAILURE_KINDS else 5
         try:
             with self._get_connection() as conn:
                 cursor = conn.execute("SELECT failure_count FROM company_boards WHERE id = ?", (board_id,))
@@ -1049,7 +1054,7 @@ class CompanyBoardRegistry:
                 # Backoff: 15m * (2 ^ failures), capped at 24 hours (86400s)
                 backoff = min(86400, base_backoff_seconds * (2 ** min(new_failures, 6)))
                 next_check = now + backoff
-                new_status = "rejected" if new_failures >= 5 else "candidate"
+                new_status = "rejected" if new_failures >= reject_threshold else "candidate"
 
                 conn.execute(
                     """

@@ -86,7 +86,7 @@ class AshbyBoardAdapter:
         self,
         board: CompanyBoard,
         client: httpx.AsyncClient,
-        timeout: float = 8.0,
+        timeout: float = 15.0,
         clock: Clock | None = None,
         resolver: DnsResolver | None = None,
         max_response_bytes: int | None = None,
@@ -115,7 +115,7 @@ class AshbyBoardAdapter:
         eff_max_bytes = (
             int(max_response_bytes)
             if max_response_bytes is not None
-            else int(kwargs.get("max_response_bytes") or settings.max_response_bytes)
+            else int(kwargs.get("max_response_bytes") or settings.monitored_board_max_response_bytes)
         )
 
         with use_clock(clock):

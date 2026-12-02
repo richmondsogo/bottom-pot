@@ -38,9 +38,12 @@ class Settings(BaseSettings):
     # Monitoring & Registry
     monitoring_enabled: bool = False
     monitoring_interval_seconds: int = 300
-    monitoring_board_interval_seconds: int = 1800  # 30 min per board default
+    monitoring_board_interval_seconds: int = 7200  # 2h per board default
     monitoring_concurrency_limit: int = 5
     monitoring_batch_size: int = 25
+    cron_run_budget_seconds: float = 180.0
+    cron_lease_ttl_seconds: float = 330.0
+    greenhouse_max_detail_fetches_per_poll: int = 25
 
     # Timeouts
     ats_request_timeout_seconds: int = 5
@@ -50,7 +53,7 @@ class Settings(BaseSettings):
     provider_timeout_nigerian_seconds: float = 10.0
     provider_timeout_direct_boards_seconds: float = 10.0
     provider_timeout_monitored_store_seconds: float = 6.0
-    board_poll_timeout_seconds: float = 20.0
+    board_poll_timeout_seconds: float = 25.0
     pinpoint_board_request_timeout_seconds: float = 25.0  # Pinpoint /postings.json feeds observed at ~16-20s
 
     # Nigerian scraper politeness
@@ -77,6 +80,7 @@ class Settings(BaseSettings):
     circuit_breaker_failure_threshold: int = 5
     circuit_breaker_cooldown_seconds: int = 600  # 10 minutes
     max_response_bytes: int = 3 * 1024 * 1024  # 3 MB
+    monitored_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board ATS API snapshots
     recruitee_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board JSON listings
     pinpoint_board_max_response_bytes: int = 3 * 1024 * 1024  # 3 MiB cap for Pinpoint /postings.json
 
