@@ -184,10 +184,12 @@ async def _fetch_smartrecruiters_snapshot_with_kind(
     collected: list[dict] = []
     eff_max_bytes = max_bytes if max_bytes is not None else settings.max_response_bytes
 
-    while True:
+    async def _fetch_page(
+        page_offset: int,
+    ) -> tuple[int, int, bytes, tuple[None, str, FailureKind] | None]:
         url = (
             f"https://api.smartrecruiters.com/v1/companies/{encoded_slug}/postings"
-            f"?limit={_SMARTREC_PAGE_SIZE}&offset={offset}&destination=PUBLIC"
+            f"?limit={_SMARTREC_PAGE_SIZE}&offset={page_offset}&destination=PUBLIC"
         )
         headers = build_conditional_headers(url, "application/json")
         try:
@@ -199,29 +201,37 @@ async def _fetch_smartrecruiters_snapshot_with_kind(
                 max_bytes=eff_max_bytes,
                 resolver=resolver,
             )
+            return page_offset, status, body_bytes, None
         except asyncio.CancelledError:
             raise
         except UnsafeRedirectError as exc:
-            return None, str(exc), FailureKind.UNSAFE_URL
+            return page_offset, 0, b"", (None, str(exc), FailureKind.UNSAFE_URL)
         except SafetyError:
             raise
         except Exception as exc:  # broad-except-ok: pagination fetch converts transport errors into FailureKind  # noqa: BLE001
             kind = classify_exception(exc)
             if kind in (FailureKind.CIRCUIT_OPEN, FailureKind.RATE_LIMITED, FailureKind.RESPONSE_TOO_LARGE, FailureKind.UNSAFE_URL):
-                return None, str(exc), kind
-            return None, f"SmartRecruiters pagination error at offset {offset}: {exc}", kind
+                return page_offset, 0, b"", (None, str(exc), kind)
+            return page_offset, 0, b"", (None, f"SmartRecruiters pagination error at offset {page_offset}: {exc}", kind)
 
+    def _validate_and_append(
+        page_offset: int,
+        status: int,
+        body_bytes: bytes,
+        err_tuple: tuple[None, str, FailureKind] | None,
+    ) -> tuple[list[dict] | None, tuple[None, str, FailureKind] | None]:
+        nonlocal expected_total
+        if err_tuple is not None:
+            return None, err_tuple
         if status != 200:
-            return None, f"HTTP {status} at offset {offset}", classify_http_status(status)
-
+            return None, (None, f"HTTP {status} at offset {page_offset}", classify_http_status(status))
         try:
             data = json.loads(body_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
-            return None, f"Invalid JSON payload at offset {offset}", FailureKind.PARSE_ERROR
-
+            return None, (None, f"Invalid JSON payload at offset {page_offset}", FailureKind.PARSE_ERROR)
         page_items, _, total_found, err = validate_smartrecruiters_page(
             data,
-            requested_offset=offset,
+            requested_offset=page_offset,
             expected_total=expected_total,
             seen_ids=seen_ids,
             collected_count=len(collected),
@@ -230,19 +240,46 @@ async def _fetch_smartrecruiters_snapshot_with_kind(
         if err or page_items is None or total_found is None:
             kind = (
                 FailureKind.INCOMPLETE_SNAPSHOT
-                if offset > 0 or (err and ("drift" in err.lower() or "duplicate" in err.lower() or "incomplete" in err.lower() or "premature" in err.lower()))
+                if page_offset > 0 or (err and ("drift" in err.lower() or "duplicate" in err.lower() or "incomplete" in err.lower() or "premature" in err.lower()))
                 else FailureKind.PARSE_ERROR
             )
-            return None, err or "Invalid SmartRecruiters listing page", kind
-
+            return None, (None, err or "Invalid SmartRecruiters listing page", kind)
         if expected_total is None:
             expected_total = total_found
+        return page_items, None
 
-        if total_found == 0:
+    while True:
+        page_offset, status, body_bytes, err_tuple = await _fetch_page(offset)
+        page_items, fail = _validate_and_append(page_offset, status, body_bytes, err_tuple)
+        if fail is not None:
+            return fail
+        assert page_items is not None
+        if expected_total == 0:
             return [], None, None
 
         collected.extend(page_items)
         if len(collected) >= expected_total:
+            break
+
+        if (
+            offset == 0
+            and len(page_items) == _SMARTREC_PAGE_SIZE
+            and expected_total > _SMARTREC_PAGE_SIZE
+        ):
+            remaining_offsets = list(range(_SMARTREC_PAGE_SIZE, expected_total, _SMARTREC_PAGE_SIZE))
+            page_sem = asyncio.Semaphore(4)
+
+            async def _fetch_bounded(off: int):
+                async with page_sem:
+                    return await _fetch_page(off)
+
+            batch_pages = await asyncio.gather(*(_fetch_bounded(off) for off in remaining_offsets))
+            for rem_offset, rem_status, rem_bytes, rem_err in batch_pages:
+                rem_items, rem_fail = _validate_and_append(rem_offset, rem_status, rem_bytes, rem_err)
+                if rem_fail is not None:
+                    return rem_fail
+                assert rem_items is not None
+                collected.extend(rem_items)
             break
 
         next_offset = offset + len(page_items)

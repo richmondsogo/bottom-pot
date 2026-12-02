@@ -524,15 +524,17 @@ class WorkableBoardAdapter:
         self,
         detail_revalidate_ttl_seconds: float = 21600.0,
         max_revalidations_per_poll: int = 5,
+        max_detail_fetches: int | None = 25,
     ) -> None:
         self.detail_revalidate_ttl_seconds = float(detail_revalidate_ttl_seconds)
         self.max_revalidations_per_poll = int(max_revalidations_per_poll)
+        self.max_detail_fetches = max_detail_fetches
 
     async def check_board(
         self,
         board: CompanyBoard,
         client: httpx.AsyncClient,
-        timeout: float = 8.0,
+        timeout: float = 12.0,
         clock: Clock | None = None,
         resolver: DnsResolver | None = None,
         max_response_bytes: int | None = None,
@@ -707,6 +709,7 @@ class WorkableBoardAdapter:
                     detail_states_out=detail_states_out,
                     detail_revalidate_ttl_seconds=self.detail_revalidate_ttl_seconds,
                     max_revalidations_per_poll=self.max_revalidations_per_poll,
+                    max_detail_fetches=kwargs.get("max_detail_fetches", self.max_detail_fetches),
                     timeout=timeout,
                     is_board_monitor=True,
                     board_fingerprint_changed=fingerprint_changed,

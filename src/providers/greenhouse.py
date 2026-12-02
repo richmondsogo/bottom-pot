@@ -176,7 +176,7 @@ class GreenhouseBoardAdapter:
                         client,
                         url,
                         headers=headers,
-                        timeout=timeout,
+                        timeout=min(timeout, 10.0),
                         max_bytes=eff_max_bytes,
                         resolver=resolver,
                     )

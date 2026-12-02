@@ -493,7 +493,7 @@ class JobExtractionService:
                 if cleaned_description:
                     extra_parts.append(cleaned_description)
                 if raw.raw_requirements and isinstance(raw.raw_requirements, str):
-                    req_plain = to_markdown(strip_li_tags(raw.raw_requirements)).strip()
+                    req_plain = (to_markdown(strip_li_tags(raw.raw_requirements)) or "").strip()
                     if req_plain:
                         extra_parts.append(req_plain)
                 locs_raw = elig_raw_fields.get("locations")
@@ -891,7 +891,7 @@ class JobExtractionService:
         extracted_reqs: Optional[str] = None
         raw_req = raw.raw_requirements or (raw.raw_fields.get("qualifications") if raw.raw_fields else None)
         if raw_req and isinstance(raw_req, str):
-            req_md = to_markdown(strip_li_tags(raw_req)).strip()
+            req_md = (to_markdown(strip_li_tags(raw_req)) or "").strip()
             extracted_reqs = req_md or raw_req.strip()
         elif (
             (raw.provider in ("workday", "teamtailor", "lever", "greenhouse", "ashby", "workable", "recruitee", "smartrecruiters", "pinpointhq") or (raw.raw_fields and raw.raw_fields.get("is_board_monitor")))
