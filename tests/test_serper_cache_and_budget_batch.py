@@ -73,6 +73,40 @@ def test_get_serper_cache_batch_honors_get_serper_cache_monkeypatch(tmp_path):
     assert hits == {"patched": {"organic": [{"title": "patched"}]}}
 
 
+def test_get_serper_cache_batch_stays_batched_after_monkeypatch_undo(tmp_path):
+    store = _make_sqlite_store(tmp_path)
+    store.set_serper_cache("k1", {"organic": [{"title": "One"}]}, ttl_hours=12)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(store, "get_serper_cache", lambda _k: {"organic": [{"title": "Patched"}]})
+    assert store.get_serper_cache_batch(["k1"]) == {"k1": {"organic": [{"title": "Patched"}]}}
+    mp.undo()
+    # pytest.MonkeyPatch.undo() stores the restored bound method in store.__dict__
+    assert "get_serper_cache" in store.__dict__
+
+    sql_seen: list[str] = []
+    orig_get_conn = store._get_connection
+
+    @contextmanager
+    def _spy_conn(*args, **kwargs):
+        with orig_get_conn(*args, **kwargs) as conn:
+            class _Proxy:
+                def execute(self, sql, params=()):
+                    sql_seen.append(" ".join(sql.split()))
+                    return conn.execute(sql, params)
+
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+            yield _Proxy()
+
+    store._get_connection = _spy_conn  # type: ignore[method-assign]
+    hits = store.get_serper_cache_batch(["k1", "k2"])
+    assert hits == {"k1": {"organic": [{"title": "One"}]}}
+    assert any("SELECT key, response_json FROM serper_cache WHERE key IN" in s for s in sql_seen)
+    assert not any("SELECT response_json FROM serper_cache WHERE key =" in s for s in sql_seen)
+
+
 def test_reserve_daily_budget_partial_grant_release_and_rollover(tmp_path):
     store = _make_sqlite_store(tmp_path)
     day1 = "2026-12-01"
