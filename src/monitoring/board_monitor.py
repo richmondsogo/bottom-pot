@@ -25,6 +25,7 @@ from src.core.clock import Clock, use_clock
 from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.core.settings import settings
+from src.discovery.search_resilience import call_storage_offload
 from src.providers.board_adapters import BOARD_ADAPTERS, BoardCheckResult
 from src.providers.contract import (
     FailureKind,
@@ -51,6 +52,9 @@ class BoardMonitorRunSummary:
     boards_succeeded: int = 0
     boards_failed: int = 0
     boards_timed_out: int = 0
+    boards_deferred: int = 0
+    budget_exhausted: bool = False
+    duration_ms: int = 0
     failed_boards: list[str] = field(default_factory=list)
 
 
@@ -93,9 +97,15 @@ class BoardMonitor:
             )
 
         try:
-            known_dates = self.registry.get_known_publication_dates(board.id)
-            known_monitored_jobs = self.registry.get_monitored_jobs_for_board(board.id)
-            known_detail_states = self.registry.get_monitored_job_detail_states(board.id)
+            known_dates = await call_storage_offload(
+                self.registry, self.registry.get_known_publication_dates, board.id
+            )
+            known_monitored_jobs = await call_storage_offload(
+                self.registry, self.registry.get_monitored_jobs_for_board, board.id
+            )
+            known_detail_states = await call_storage_offload(
+                self.registry, self.registry.get_monitored_job_detail_states, board.id
+            )
             with use_clock(self.clock):
                 result = await adapter.check_board(
                     board,
@@ -109,12 +119,15 @@ class BoardMonitor:
                 )
             if result.not_modified:
                 # Board has not changed: update check timestamp and schedule next without reparsing
-                self.registry.record_check_success(
+                await call_storage_offload(
+                    self.registry,
+                    self.registry.record_check_success,
                     board.id,
                     active_job_count=board.active_job_count,
                     content_fingerprint=result.content_fingerprint or board.content_fingerprint,
                     etag=result.etag,
                     last_modified=result.last_modified,
+                    interval_seconds=settings.monitoring_board_interval_seconds,
                 )
                 logger.debug(f"[monitor] Board {board.ats_provider}:{board.board_token} unchanged (304/fingerprint)")
                 return result
@@ -124,8 +137,10 @@ class BoardMonitor:
                 # Board updated with jobs: load cached URLs & persist in single batch transaction
                 from src.extraction.url_normalizer import normalize_job_url
 
-                existing_cached_map = target_cache.get_url_cache_batch(
-                    [job.source_url for job in result.listings if job.source_url]
+                existing_cached_map = await call_storage_offload(
+                    target_cache,
+                    target_cache.get_url_cache_batch,
+                    [job.source_url for job in result.listings if job.source_url],
                 )
                 persisted_listings: list[JobListing] = []
                 cache_items: list[tuple[str, JobListing]] = []
@@ -151,7 +166,9 @@ class BoardMonitor:
                     persisted_listings.append(job)
 
                 if persisted_listings:
-                    self.registry.upsert_monitored_jobs_batch(
+                    await call_storage_offload(
+                        self.registry,
+                        self.registry.upsert_monitored_jobs_batch,
                         persisted_listings,
                         board_id=board.id,
                         content_fingerprint=result.content_fingerprint,
@@ -159,7 +176,11 @@ class BoardMonitor:
                         detail_states=result.detail_states,
                     )
                 if cache_items:
-                    target_cache.set_url_cache_batch(cache_items)
+                    await call_storage_offload(
+                        target_cache,
+                        target_cache.set_url_cache_batch,
+                        cache_items,
+                    )
                 result.listings = persisted_listings
 
                 drift_events = detect_id_drift(
@@ -182,7 +203,9 @@ class BoardMonitor:
                     or result.reconciliation_policy
                     or get_reconciliation_policy(board.ats_provider)
                 )
-                effective_policy.reconcile(
+                await call_storage_offload(
+                    self.registry,
+                    effective_policy.reconcile,
                     self.registry,
                     board.id,
                     result,
@@ -190,7 +213,9 @@ class BoardMonitor:
                     board_token=board.board_token,
                 )
 
-                self.registry.record_check_success(
+                await call_storage_offload(
+                    self.registry,
+                    self.registry.record_check_success,
                     board.id,
                     active_job_count=len(result.listings),
                     content_fingerprint=result.content_fingerprint,
@@ -204,7 +229,13 @@ class BoardMonitor:
                 return result
 
             # Check failed (e.g. 404, 500, network error)
-            self.registry.record_check_failure(board.id, error=result.error or "Unknown failure")
+            await call_storage_offload(
+                self.registry,
+                self.registry.record_check_failure,
+                board.id,
+                error=result.error or "Unknown failure",
+                failure_kind=result.failure_kind.value if result.failure_kind else None,
+            )
             return result
         except asyncio.CancelledError:
             raise
@@ -212,7 +243,12 @@ class BoardMonitor:
             raise
         except Exception as exc:  # broad-except-ok: board-check boundary isolates per-board failure  # noqa: BLE001
             err_msg = str(exc)
-            self.registry.record_check_failure(board.id, error=err_msg)
+            await call_storage_offload(
+                self.registry,
+                self.registry.record_check_failure,
+                board.id,
+                error=err_msg,
+            )
             return BoardCheckResult(success=False, snapshot_complete=False, error=err_msg)
 
     async def poll_due_boards(
@@ -220,14 +256,21 @@ class BoardMonitor:
         max_boards: int | None = None,
         client: httpx.AsyncClient | None = None,
         cache_store: CacheStore | None = None,
+        *,
+        run_budget_seconds: float | None = None,
     ) -> list[JobListing]:
         """Fetch and check due boards concurrently with bounded semaphore and timeout limits."""
+        started = time.monotonic()
+        deadline = (started + float(run_budget_seconds)) if run_budget_seconds is not None else None
         summary = BoardMonitorRunSummary()
         self.last_run_summary = summary
 
         effective_limit = max_boards if max_boards is not None else settings.monitoring_batch_size
-        due_boards = self.registry.get_due_monitoring_boards(limit=effective_limit)
+        due_boards = await call_storage_offload(
+            self.registry, self.registry.get_due_monitoring_boards, limit=effective_limit
+        )
         if not due_boards:
+            summary.duration_ms = int((time.monotonic() - started) * 1000)
             return []
 
         logger.debug(f"[monitor] Found {len(due_boards)} boards due for check")
@@ -244,20 +287,36 @@ class BoardMonitor:
 
         async def _bounded_check(board: CompanyBoard):
             async with sem:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining < min(10.0, per_board_timeout * 0.5):
+                        summary.boards_deferred += 1
+                        summary.budget_exhausted = True
+                        return
+                    eff_timeout = min(per_board_timeout, max(0.05, remaining))
+                else:
+                    eff_timeout = per_board_timeout
+
                 summary.boards_attempted += 1
                 try:
                     res = await asyncio.wait_for(
                         self.check_single_board(board, http_client, cache_store=cache_store),
-                        timeout=per_board_timeout,
+                        timeout=eff_timeout,
                     )
                 except asyncio.TimeoutError:
                     summary.boards_timed_out += 1
                     _record_failed_label(board)
-                    timeout_msg = f"Board poll timed out after {per_board_timeout:.2f}s"
+                    timeout_msg = f"Board poll timed out after {eff_timeout:.2f}s"
                     logger.warning(
                         f"[monitor] {board.ats_provider}:{board.board_token} {timeout_msg}"
                     )
-                    self.registry.record_check_failure(board.id, error=timeout_msg)
+                    await call_storage_offload(
+                        self.registry,
+                        self.registry.record_check_failure,
+                        board.id,
+                        error=timeout_msg,
+                        failure_kind=FailureKind.TIMEOUT.value,
+                    )
                     return
 
                 if res.success:
@@ -284,6 +343,7 @@ class BoardMonitor:
                     )
             return collected_jobs
         finally:
+            summary.duration_ms = int((time.monotonic() - started) * 1000)
             if should_close:
                 await http_client.aclose()
 

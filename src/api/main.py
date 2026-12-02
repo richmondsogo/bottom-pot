@@ -40,7 +40,10 @@ from src.core.models import (
 )
 from src.core.settings import settings
 from src.discovery.search_pipeline import SearchOrchestrator
-from src.discovery.search_resilience import build_search_query_validation_error
+from src.discovery.search_resilience import (
+    build_search_query_validation_error,
+    call_storage_offload,
+)
 from src.extraction.eligibility_extractor import evaluate_eligibility_for_country
 from src.extraction.extraction_outcome import sanitize_error_text
 from src.providers.board_adapters import BOARD_ADAPTERS
@@ -504,7 +507,7 @@ async def subscribe(request: Request, body: SubscribeRequest):
 @app.api_route("/api/cron/monitor", methods=["GET", "POST"])
 async def cron_monitor(
     request: Request,
-    max_boards: int = Query(10, ge=1, le=28),
+    max_boards: int = Query(20, ge=1, le=50),
     seed: bool = Query(True),
 ):
     """Trigger one lease-coordinated BoardMonitor pass (secured by CRON_SECRET)."""
@@ -525,7 +528,7 @@ async def cron_monitor(
     has_lease = monitor.registry.acquire_lease(
         "board_monitor",
         holder_id,
-        ttl_seconds=240.0,
+        ttl_seconds=settings.cron_lease_ttl_seconds,
     )
     backend = "postgres" if is_postgres_enabled() else "sqlite"
     if not has_lease:
@@ -539,9 +542,17 @@ async def cron_monitor(
     polled_jobs = []
     try:
         if seed:
-            seeded_count = len(monitor.seed_curated_boards())
-        polled_jobs = await monitor.poll_due_boards(max_boards=max_boards)
-        status = monitor.registry.get_monitoring_status()
+            seeded_boards = await call_storage_offload(
+                monitor.registry, monitor.seed_curated_boards
+            )
+            seeded_count = len(seeded_boards)
+        polled_jobs = await monitor.poll_due_boards(
+            max_boards=max_boards,
+            run_budget_seconds=settings.cron_run_budget_seconds,
+        )
+        status = await call_storage_offload(
+            monitor.registry, monitor.registry.get_monitoring_status
+        )
     finally:
         monitor.registry.release_lease("board_monitor", holder_id)
 
@@ -557,6 +568,9 @@ async def cron_monitor(
         "boards_succeeded": summary.boards_succeeded if summary else 0,
         "boards_failed": summary.boards_failed if summary else 0,
         "boards_timed_out": summary.boards_timed_out if summary else 0,
+        "boards_deferred": summary.boards_deferred if summary else 0,
+        "run_budget_exhausted": bool(summary.budget_exhausted) if summary else False,
+        "duration_ms": summary.duration_ms if summary else 0,
         "failed_boards": list(summary.failed_boards) if summary else [],
         "storage_backend": backend,
     }

@@ -122,8 +122,9 @@ The 28 direct employer boards catalogued across Steps 54–56 (`VERIFIED_EMPLOYE
 
 ### Cloud Cron Behavior (`/api/cron/monitor`)
 
-- **Auto-seeding is intended on `/api/cron/monitor` (`src/api/main.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `10`, bounded **`1..28`**), acquires a `"board_monitor"` lease (`240s` TTL; returns `skipped: "lease_busy"` if held), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
-- Both [`vercel.json`](../../vercel.json) (`0 6 * * *`) and [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) call `/api/cron/monitor?max_boards=10` (so cloud deployments seed all 28 curated boards by default; pass `seed=false` to skip seeding on a cron invocation).
+- **Auto-seeding is intended on `/api/cron/monitor` (`src/api/main.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `20`, bounded **`1..50`**), acquires a `"board_monitor"` lease (`330s` TTL — strictly longer than the `300s` Vercel function `maxDuration` so a lease cannot expire mid-run), enforces a `180s` per-invocation run budget (`run_budget_seconds`), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
+- **2-hour refresh & large-board policy:** Default board refresh interval is `7200s` (2 hours), ATS monitored board payloads allow up to `16 MiB` (`monitored_board_max_response_bytes`), and Greenhouse oversized/slow boards fall back automatically to `?pay_transparency=true` metadata with progressive detail hydration (`greenhouse_max_detail_fetches_per_poll=25`). Permanent board failures (`not_found`, `gone`, `unsafe_url`) reject after `2` consecutive failures; transient errors keep `5`.
+- [`vercel.json`](../../vercel.json) runs a daily safety cron at `0 6 * * *` (`max_boards=20`), while [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) runs on `17 */2 * * *` and loops sequentially up to `10` batches (`seed=true` on batch 1, `seed=false` thereafter) until `due_boards_remaining <= 0`. Any external scheduler (Cloudflare Worker, cron-job.org) can also trigger `POST /api/cron/monitor?max_boards=20&seed=false` with `Authorization: Bearer <CRON_SECRET>`.
 
 ### Local Non-Cron SQLite Behavior & Manual Seed Sequence
 
