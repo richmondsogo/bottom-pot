@@ -33,6 +33,19 @@ BOARD_PROBE_NEGATIVE_CACHE_PREFIX: str = "board-neg-v1:"
 BOARD_PROBE_NEGATIVE_CACHE_TTL_SECONDS: float = 7.0 * 86400.0
 
 
+def _is_method_overridden(instance: object, method_name: str, base_func: object) -> bool:
+    """Return True only when ``instance.<method_name>`` is actively patched or overridden.
+
+    Unlike ``method_name in instance.__dict__``, this does not false-positive after
+    ``pytest.monkeypatch.undo()`` restores the original bound method into ``__dict__``.
+    """
+    current = getattr(instance, method_name, None)
+    return not (
+        getattr(current, "__func__", None) is base_func
+        and getattr(current, "__self__", None) is instance
+    )
+
+
 def _board_probe_neg_key(provider: str, slug: str) -> str:
     return f"{BOARD_PROBE_NEGATIVE_CACHE_PREFIX}{provider.strip().lower()}:{slug.strip().lower()}"
 
@@ -220,10 +233,7 @@ class CacheStore:
         if not ordered_keys:
             return {}
 
-        if (
-            "get_serper_cache" in self.__dict__
-            or type(self).get_serper_cache is not CacheStore.get_serper_cache
-        ):
+        if _is_method_overridden(self, "get_serper_cache", CacheStore.get_serper_cache):
             hits: dict[str, dict] = {}
             for key in ordered_keys:
                 cached = self.get_serper_cache(key)
@@ -379,10 +389,10 @@ class CacheStore:
         """Atomically reserve up to ``requested`` Serper slots for ``day_utc``."""
         if requested <= 0:
             return (0, 0)
-        if (
-            "check_and_increment_daily_budget" in self.__dict__
-            or type(self).check_and_increment_daily_budget
-            is not CacheStore.check_and_increment_daily_budget
+        if _is_method_overridden(
+            self,
+            "check_and_increment_daily_budget",
+            CacheStore.check_and_increment_daily_budget,
         ):
             granted = 0
             last_count = 0
@@ -406,10 +416,10 @@ class CacheStore:
         """Refund unused reserved Serper slots, clamping call_count at 0."""
         if count <= 0:
             return 0
-        if (
-            "check_and_increment_daily_budget" in self.__dict__
-            or type(self).check_and_increment_daily_budget
-            is not CacheStore.check_and_increment_daily_budget
+        if _is_method_overridden(
+            self,
+            "check_and_increment_daily_budget",
+            CacheStore.check_and_increment_daily_budget,
         ):
             return 0
         day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")

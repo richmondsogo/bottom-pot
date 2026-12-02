@@ -1058,8 +1058,11 @@ class SearchOrchestrator:
             if company_slugs and (platforms is None or len(platforms) > 0):
                 is_mocked_direct = (
                     probe_direct_boards is not _DEFAULT_PROBE_DIRECT_BOARDS
-                    or "_search_direct_boards" in self.__dict__
-                    or type(self)._search_direct_boards is not SearchOrchestrator._search_direct_boards
+                    or not (
+                        getattr(self._search_direct_boards, "__func__", None)
+                        is SearchOrchestrator._search_direct_boards
+                        and getattr(self._search_direct_boards, "__self__", None) is self
+                    )
                 )
                 if is_mocked_direct:
                     direct_board_started_at = time.monotonic()
