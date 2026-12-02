@@ -60,6 +60,7 @@ from src.core.models import (
     SearchParams,
 )
 from src.core.observability import (
+    LaneTelemetryEvent,
     SourceKind,
     SourceOutcome,
     SourceTelemetryEvent,
@@ -75,6 +76,7 @@ from src.discovery.board_registration import (
 )
 from src.discovery.nigerian_scrapers import NIGERIAN_SCRAPERS, BaseScraper
 from src.discovery.pipeline_helpers import (
+    build_provider_outcomes_summary,
     is_google_redirect_url,
     is_teamtailor_custom_job_candidate,
     resolve_teamtailor_candidate,
@@ -130,6 +132,9 @@ class CacheEntry:
     providers_searched: list[str]
     serper_queries_used: int
     stored_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    monitored_store_duration_ms: int | None = None
+    direct_board_routing_duration_ms: int | None = None
+    index_only: bool = False
 
 
 @dataclass
@@ -259,20 +264,7 @@ class SearchOrchestrator:
 
     def _build_provider_outcomes_summary(self) -> dict[str, ProviderOutcomeSummary]:
         scoped = _CURRENT_RUN_OUTCOMES.get()
-        source = scoped if scoped is not None else self._provider_outcomes
-        summary: dict[str, ProviderOutcomeSummary] = {}
-        for provider, counts in source.items():
-            is_partial = (
-                counts.get(ExtractionOutcome.RETRYABLE_ERROR.value, 0) > 0
-                or counts.get(ExtractionOutcome.RATE_LIMITED.value, 0) > 0
-                or counts.get(ExtractionOutcome.PERMANENT_ERROR.value, 0) > 0
-                or counts.get(ExtractionOutcome.PARSE_ERROR.value, 0) > 0
-            )
-            summary[provider] = ProviderOutcomeSummary(
-                counts=dict(counts),
-                partial=is_partial,
-            )
-        return summary
+        return build_provider_outcomes_summary(scoped if scoped is not None else self._provider_outcomes)
 
     @classmethod
     def _record_source_telemetry(
@@ -878,6 +870,9 @@ class SearchOrchestrator:
                             for p in cached_entry.providers_searched
                         },
                         partial=False,
+                        monitored_store_duration_ms=cached_entry.monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=cached_entry.direct_board_routing_duration_ms,
+                        index_only=cached_entry.index_only,
                     ),
                 )
                 return
@@ -917,6 +912,9 @@ class SearchOrchestrator:
                         partial=res.partial,
                         timed_out=res.timed_out,
                         unavailable_source_count=res.unavailable_source_count,
+                        monitored_store_duration_ms=res.monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=res.direct_board_routing_duration_ms,
+                        index_only=res.index_only,
                     ),
                 )
                 return
@@ -975,6 +973,15 @@ class SearchOrchestrator:
             tasks: dict[asyncio.Task, tuple[str, SourceKind, float]] = {}
             phase1_ats_tasks: set[asyncio.Task] = set()
             halted_by_cap = False
+            monitored_store_started_at: float | None = None
+            monitored_store_duration_ms: int | None = None
+            monitored_keys: set[str] = set()
+            live_item_keys: list[set[str]] = []
+            live_lanes_ran = False
+            direct_board_started_at: float | None = None
+            direct_board_last_finished_at: float | None = None
+            direct_board_result_count = 0
+            direct_board_outcome = SourceOutcome.SUCCESS
 
             async def _bounded_task(coro: Awaitable, timeout_s: float):
                 return await asyncio.wait_for(coro, timeout=max(0.05, float(timeout_s)))
@@ -989,8 +996,10 @@ class SearchOrchestrator:
             )
 
             def _enqueue_ats_serper_tasks() -> None:
+                nonlocal live_lanes_ran
                 sig = inspect.signature(self._search_ats_serper)
                 for platform, query_str in ats_queries.items():
+                    live_lanes_ran = True
                     started_at = time.monotonic()
                     kwargs: dict[str, object] = {}
                     if "stats" in sig.parameters:
@@ -1015,7 +1024,7 @@ class SearchOrchestrator:
 
             # Query persistent monitored jobs store first so index hits start and stream immediately
             if platforms is None or len(platforms) > 0:
-                mon_started_at = time.monotonic()
+                monitored_store_started_at = time.monotonic()
                 mon_sig = inspect.signature(self._search_monitored_store)
                 mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
                 t_mon = asyncio.create_task(
@@ -1024,7 +1033,7 @@ class SearchOrchestrator:
                         settings.provider_timeout_monitored_store_seconds,
                     )
                 )
-                tasks[t_mon] = ("monitored_store", SourceKind.ATS, mon_started_at)
+                tasks[t_mon] = ("monitored_store", SourceKind.ATS, monitored_store_started_at)
                 phase1_ats_tasks.add(t_mon)
 
             if not serper_fallback_pending:
@@ -1045,6 +1054,7 @@ class SearchOrchestrator:
                         if s_low not in platforms_lower:
                             continue
                     started_at = time.monotonic()
+                    live_lanes_ran = True
                     t = asyncio.create_task(
                         _bounded_task(
                             self._search_nigerian_scraper(scraper, live_params, http_client, **ng_kwargs),
@@ -1063,14 +1073,15 @@ class SearchOrchestrator:
                     or type(self)._search_direct_boards is not SearchOrchestrator._search_direct_boards
                 )
                 if is_mocked_direct:
-                    started_at = time.monotonic()
+                    direct_board_started_at = time.monotonic()
+                    live_lanes_ran = True
                     t = asyncio.create_task(
                         _bounded_task(
                             self._search_direct_boards(company_slugs, monitored_params, platforms, http_client),
                             settings.provider_timeout_direct_boards_seconds,
                         )
                     )
-                    tasks[t] = ("direct_board_routing", SourceKind.ATS, started_at)
+                    tasks[t] = ("direct_board_routing", SourceKind.ATS, direct_board_started_at)
                     phase1_ats_tasks.add(t)
                 else:
                     target_dir_provs = resolve_target_direct_providers(platforms)
@@ -1094,6 +1105,9 @@ class SearchOrchestrator:
                             negative_cached=neg_cached,
                             max_probes=settings.direct_board_max_probes_per_request,
                         )
+                        if planned_probes:
+                            direct_board_started_at = time.monotonic()
+                            live_lanes_ran = True
                         for prov, slug in planned_probes:
                             t = asyncio.create_task(
                                 _bounded_task(
@@ -1193,11 +1207,21 @@ class SearchOrchestrator:
                                     dropped_count=dropped_count,
                                 )
                             else:
+                                if provider_name == "monitored_store":
+                                    monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                    source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.SUCCESS, monitored_store_duration_ms, len(listings)))
+                                elif provider_name == "direct_board_routing":
+                                    direct_board_last_finished_at = time.monotonic()
+                                    direct_board_result_count += len(listings)
                                 for job in listings:
                                     prov = job.ats_source or job.provider
                                     if prov and prov not in providers_searched:
                                         providers_searched.append(prov)
 
+                            if provider_name == "monitored_store":
+                                for m_job in listings:
+                                    monitored_keys.add(m_job.id)
+                                    monitored_keys.update(m_job.aliases or ())
                             emissions = deduplicator.filter(listings)
                             if emissions:
                                 upgraded_items: list[JobListing] = []
@@ -1225,6 +1249,9 @@ class SearchOrchestrator:
                                         remaining_slots = max(0, effective_max_results - len(all_collected))
                                         new_items_to_add = new_items_to_add[:remaining_slots]
                                     all_collected.extend(new_items_to_add)
+                                if provider_name != "monitored_store":
+                                    for emitted in upgraded_items + new_items_to_add:
+                                        live_item_keys.append({emitted.id, *(emitted.aliases or ())})
 
                                 batch_to_emit = _sort_by_posted_at(
                                     upgraded_items + new_items_to_add,
@@ -1277,30 +1304,29 @@ class SearchOrchestrator:
                             stats.unavailable_sources.add(provider_name)
                             if provider_name != "direct_board_routing" and provider_name not in providers_skipped:
                                 providers_skipped.append(provider_name)
-                            if provider_name not in ("direct_board_routing", "monitored_store"):
-                                self._record_source_telemetry(
-                                    provider_name,
-                                    source_kind,
-                                    SourceOutcome.FAILURE,
-                                    source_started_at,
-                                )
-                                self._record_provider_outcome(
-                                    provider_name,
-                                    ExtractionOutcome.RETRYABLE_ERROR,
-                                )
+                            if provider_name == "monitored_store":
+                                monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.FAILURE, monitored_store_duration_ms, 0))
+                            elif provider_name == "direct_board_routing":
+                                direct_board_last_finished_at = time.monotonic()
+                                direct_board_outcome = SourceOutcome.FAILURE
+                            else:
+                                self._record_source_telemetry(provider_name, source_kind, SourceOutcome.FAILURE, source_started_at)
+                                self._record_provider_outcome(provider_name, ExtractionOutcome.RETRYABLE_ERROR)
                             logger.warning(f"Task for provider {provider_name} timed out")
                         except Exception as exc:
                             stats.had_failure = True
                             stats.unavailable_sources.add(provider_name)
                             if provider_name != "direct_board_routing" and provider_name not in providers_skipped:
                                 providers_skipped.append(provider_name)
-                            if provider_name not in ("direct_board_routing", "monitored_store"):
-                                self._record_source_telemetry(
-                                    provider_name,
-                                    source_kind,
-                                    SourceOutcome.FAILURE,
-                                    source_started_at,
-                                )
+                            if provider_name == "monitored_store":
+                                monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.FAILURE, monitored_store_duration_ms, 0))
+                            elif provider_name == "direct_board_routing":
+                                direct_board_last_finished_at = time.monotonic()
+                                direct_board_outcome = SourceOutcome.FAILURE
+                            else:
+                                self._record_source_telemetry(provider_name, source_kind, SourceOutcome.FAILURE, source_started_at)
                             logger.warning(
                                 f"Task for provider {provider_name} raised: {sanitize_error_text(str(exc))}"
                             )
@@ -1360,6 +1386,20 @@ class SearchOrchestrator:
                     max_per_request=settings.max_board_registrations_per_search,
                 )
 
+            if monitored_store_started_at is not None and monitored_store_duration_ms is None:
+                monitored_store_duration_ms = int((time.monotonic() - monitored_store_started_at) * 1000)
+                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.CANCELLED, monitored_store_duration_ms, 0))
+            direct_board_duration_ms = int(((direct_board_last_finished_at or time.monotonic()) - direct_board_started_at) * 1000) if direct_board_started_at is not None else None
+            if direct_board_duration_ms is not None:
+                source_telemetry.record_lane(LaneTelemetryEvent("direct_board_routing", direct_board_outcome, direct_board_duration_ms, direct_board_result_count))
+            live_added_beyond_index = any(not (k & monitored_keys) for k in live_item_keys)
+            index_only = bool(not live_added_beyond_index and (bool(monitored_keys) or not live_lanes_ran))
+            source_telemetry.record_search_run(
+                monitored_store_duration_ms=monitored_store_duration_ms,
+                direct_board_routing_duration_ms=direct_board_duration_ms,
+                index_only=index_only,
+            )
+
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
             final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query)
             provider_outcomes_summary = self._build_provider_outcomes_summary()
@@ -1384,6 +1424,9 @@ class SearchOrchestrator:
                         results=final_sorted,
                         providers_searched=providers_searched,
                         serper_queries_used=stats.serper_calls,
+                        monitored_store_duration_ms=monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=direct_board_duration_ms,
+                        index_only=index_only,
                     ),
                 )
 
@@ -1414,6 +1457,9 @@ class SearchOrchestrator:
                         was_cached=can_cache,
                         timed_out=stats.timed_out,
                         unavailable_source_count=unavailable_source_count,
+                        monitored_store_duration_ms=monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=direct_board_duration_ms,
+                        index_only=index_only,
                     ),
                 )
 
@@ -1436,6 +1482,9 @@ class SearchOrchestrator:
                     partial=is_partial,
                     timed_out=stats.timed_out,
                     unavailable_source_count=unavailable_source_count,
+                    monitored_store_duration_ms=monitored_store_duration_ms,
+                    direct_board_routing_duration_ms=direct_board_duration_ms,
+                    index_only=index_only,
                 ),
             )
         finally:

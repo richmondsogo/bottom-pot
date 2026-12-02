@@ -87,6 +87,9 @@ ADMIN_DONE_FIELDS: Set[str] = {
     "budget_exhausted",
     "message",
     "provider_outcomes",
+    "monitored_store_duration_ms",
+    "direct_board_routing_duration_ms",
+    "index_only",
 }
 
 USER_ALLOWED_EVENTS: Set[str] = {

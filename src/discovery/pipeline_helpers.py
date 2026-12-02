@@ -18,8 +18,9 @@ from src.ats.ats_url_parser import (
 )
 from src.core.exceptions import SafetyError
 from src.core.http_resilience import fetch_public_https_with_validated_redirects
-from src.core.models import ExtractionMethod, JobListing
+from src.core.models import ExtractionMethod, JobListing, ProviderOutcomeSummary
 from src.extraction.canonical_job_adapter import CanonicalJobAdapter
+from src.extraction.extraction_outcome import ExtractionOutcome
 from src.extraction.field_normalizer import clean_title
 from src.extraction.job_extraction_service import JobExtractionService, RawJobPosting
 from src.safety.url_safety import UnsafeRedirectError
@@ -146,3 +147,22 @@ async def resolve_teamtailor_candidate(
         return None
 
     return None
+
+
+def build_provider_outcomes_summary(
+    source: dict[str, dict[str, int]],
+) -> dict[str, ProviderOutcomeSummary]:
+    """Summarize per-provider extraction outcomes and partial status for ``DoneEvent``."""
+    partial_outcomes = (
+        ExtractionOutcome.RETRYABLE_ERROR.value,
+        ExtractionOutcome.RATE_LIMITED.value,
+        ExtractionOutcome.PERMANENT_ERROR.value,
+        ExtractionOutcome.PARSE_ERROR.value,
+    )
+    return {
+        provider: ProviderOutcomeSummary(
+            counts=dict(counts),
+            partial=any(counts.get(k, 0) > 0 for k in partial_outcomes),
+        )
+        for provider, counts in source.items()
+    }

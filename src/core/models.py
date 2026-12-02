@@ -273,6 +273,9 @@ class DoneEvent(BaseModel):
     partial: bool = False
     timed_out: bool = False
     unavailable_source_count: int = 0
+    monitored_store_duration_ms: Optional[int] = None
+    direct_board_routing_duration_ms: Optional[int] = None
+    index_only: bool = False
 
 
 class ErrorEvent(BaseModel):
