@@ -72,8 +72,10 @@ def _gh_job(
 
 
 @pytest.mark.anyio
-async def test_adapters_default_to_monitored_board_16mb_cap_and_honor_override():
+async def test_adapters_default_to_monitored_board_caps_and_honor_override():
     assert settings.monitored_board_max_response_bytes == 16 * 1024 * 1024
+    assert settings.greenhouse_full_content_max_bytes == 8 * 1024 * 1024
+    assert settings.greenhouse_metadata_fallback_max_bytes == 28 * 1024 * 1024
     seen_max_bytes: list[int | None] = []
 
     async def fake_fetch(client, url, **kwargs):
@@ -105,13 +107,12 @@ async def test_adapters_default_to_monitored_board_16mb_cap_and_honor_override()
                 _make_board("lever", "acme"), client, max_response_bytes=34567
             )
 
-    expected_default = 16 * 1024 * 1024
     assert seen_max_bytes == [
-        expected_default,
+        8 * 1024 * 1024,
         12345,
-        expected_default,
+        16 * 1024 * 1024,
         23456,
-        expected_default,
+        16 * 1024 * 1024,
         34567,
     ]
 
@@ -148,7 +149,7 @@ async def test_greenhouse_metadata_fallback_and_bounded_hydration(monkeypatch, t
                     json={"jobs": [_gh_job(i, with_content=True) for i in range(40)]},
                 )
             raise httpx.ReadTimeout("timed out reading full board")
-        if url.endswith("/jobs?pay_transparency=true"):
+        if url.endswith("/jobs"):
             return httpx.Response(200, json={"jobs": meta_jobs}, headers={"etag": '"meta-etag-1"'})
         if "/jobs/" in url:
             jid = int(url.split("/jobs/")[1].split("?")[0])
@@ -159,6 +160,7 @@ async def test_greenhouse_metadata_fallback_and_bounded_hydration(monkeypatch, t
         return httpx.Response(404)
 
     max_bytes = 512 if trigger_mode == "too_large" else 16 * 1024 * 1024
+    fallback_seen_max_bytes: list[int | None] = []
     # In too_large mode use smaller per-endpoint check: patch ResponseTooLargeError on content=true
     adapter = GreenhouseBoardAdapter()
     if trigger_mode == "too_large":
@@ -171,7 +173,8 @@ async def test_greenhouse_metadata_fallback_and_bounded_hydration(monkeypatch, t
             request_headers.append({k.lower(): v for k, v in (kwargs.get("headers") or {}).items()})
             if "content=true" in url:
                 raise ResponseTooLargeError(url=url, limit_bytes=512)
-            if url.endswith("/jobs?pay_transparency=true"):
+            if url.endswith("/jobs"):
+                fallback_seen_max_bytes.append(kwargs.get("max_bytes"))
                 return 200, json.dumps({"jobs": meta_jobs}).encode("utf-8"), httpx.Headers({"etag": '"meta-etag-1"'})
             jid = int(url.split("/jobs/")[1].split("?")[0])
             return 200, json.dumps(_gh_job(jid, with_content=True)).encode("utf-8"), httpx.Headers({})
@@ -191,9 +194,11 @@ async def test_greenhouse_metadata_fallback_and_bounded_hydration(monkeypatch, t
     assert res.success is True
     assert res.snapshot_complete is True
     assert len(res.listings) == 4
+    if trigger_mode == "too_large":
+        assert fallback_seen_max_bytes == [512]
 
     # Fallback endpoint omitted content=true and stripped stale content=true conditional headers
-    meta_idx = next(i for i, u in enumerate(requested_urls) if u.endswith("/jobs?pay_transparency=true"))
+    meta_idx = next(i for i, u in enumerate(requested_urls) if u.endswith("/jobs"))
     assert "if-none-match" not in request_headers[meta_idx]
     assert "if-modified-since" not in request_headers[meta_idx]
 
@@ -244,7 +249,8 @@ async def test_greenhouse_metadata_fallback_preserves_known_descriptions_and_pro
     async def mock_fetch(client, url, **kwargs):
         if "content=true" in url:
             raise httpx.ReadTimeout("timeout")
-        if url.endswith("/jobs?pay_transparency=true"):
+        if url.endswith("/jobs"):
+            assert kwargs.get("max_bytes") == 28 * 1024 * 1024
             return 200, json.dumps({"jobs": meta_jobs}).encode("utf-8"), httpx.Headers({})
         detail_fetched.append(url)
         return 200, json.dumps(_gh_job(103, with_content=True)).encode("utf-8"), httpx.Headers({})

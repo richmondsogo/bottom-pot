@@ -152,10 +152,17 @@ class GreenhouseBoardAdapter:
             etag=board.etag,
             last_modified=board.last_modified,
         )
-        eff_max_bytes = (
+        primary_max_bytes = (
             int(max_response_bytes)
             if max_response_bytes is not None
-            else int(kwargs.get("max_response_bytes") or settings.monitored_board_max_response_bytes)
+            else int(kwargs.get("max_response_bytes") or settings.greenhouse_full_content_max_bytes)
+        )
+        fallback_max_bytes = (
+            int(max_response_bytes)
+            if max_response_bytes is not None
+            else int(
+                kwargs.get("max_response_bytes") or settings.greenhouse_metadata_fallback_max_bytes
+            )
         )
         raw_max_detail = kwargs.get("max_detail_fetches")
         max_detail_fetches = max(
@@ -177,14 +184,13 @@ class GreenhouseBoardAdapter:
                         url,
                         headers=headers,
                         timeout=min(timeout, 10.0),
-                        max_bytes=eff_max_bytes,
+                        max_bytes=primary_max_bytes,
                         resolver=resolver,
                     )
                 except (ResponseTooLargeError, httpx.TimeoutException, TimeoutError):
                     metadata_only = True
                     fallback_url = (
                         f"https://boards-api.greenhouse.io/v1/boards/{encoded_token}/jobs"
-                        "?pay_transparency=true"
                     )
                     fallback_headers = build_conditional_headers(
                         fallback_url,
@@ -195,7 +201,7 @@ class GreenhouseBoardAdapter:
                         fallback_url,
                         headers=fallback_headers,
                         timeout=timeout,
-                        max_bytes=eff_max_bytes,
+                        max_bytes=fallback_max_bytes,
                         resolver=resolver,
                     )
 
@@ -337,7 +343,7 @@ class GreenhouseBoardAdapter:
                                 client,
                                 timeout=min(timeout, 4.0),
                                 resolver=resolver,
-                                max_response_bytes=eff_max_bytes,
+                                max_response_bytes=fallback_max_bytes,
                             )
                             return jid, detail
 

@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     circuit_breaker_cooldown_seconds: int = 600  # 10 minutes
     max_response_bytes: int = 3 * 1024 * 1024  # 3 MB
     monitored_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board ATS API snapshots
+    greenhouse_full_content_max_bytes: int = 8 * 1024 * 1024  # 8 MiB before switching Greenhouse to metadata fallback
+    greenhouse_metadata_fallback_max_bytes: int = 28 * 1024 * 1024  # 28 MiB for bare Greenhouse /jobs fallback
     recruitee_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board JSON listings
     pinpoint_board_max_response_bytes: int = 3 * 1024 * 1024  # 3 MiB cap for Pinpoint /postings.json
 
