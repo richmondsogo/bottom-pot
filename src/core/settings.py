@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     provider_timeout_nigerian_seconds: float = 10.0
     provider_timeout_direct_boards_seconds: float = 10.0
     provider_timeout_monitored_store_seconds: float = 6.0
-    board_poll_timeout_seconds: float = 40.0
+    board_poll_timeout_seconds: float = 55.0
     pinpoint_board_request_timeout_seconds: float = 25.0  # Pinpoint /postings.json feeds observed at ~16-20s
 
     # Nigerian scraper politeness

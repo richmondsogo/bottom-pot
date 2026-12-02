@@ -233,8 +233,8 @@ async def test_smartrecruiters_fetches_remaining_pages_concurrently_and_validate
 
 
 @pytest.mark.anyio
-async def test_greenhouse_primary_timeout_capped_at_10s_while_fallback_gets_full_timeout_and_poll_40s():
-    assert settings.board_poll_timeout_seconds == 40.0
+async def test_greenhouse_primary_timeout_capped_at_10s_while_fallback_gets_full_timeout_and_poll_55s():
+    assert settings.board_poll_timeout_seconds == 55.0
 
     timeouts_seen: list[tuple[str, float | None]] = []
 
