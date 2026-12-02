@@ -95,6 +95,12 @@ from src.discovery.search_resilience import (
     gather_with_budget,
     sanitize_serper_organic_items,
 )
+from src.discovery.serper_batch import (
+    SerperRequestBatch,
+    build_serper_page_payload,
+    prepare_serper_request_batch,
+    release_serper_batches_async,
+)
 from src.extraction.deduplicator import GlobalDeduplicator
 from src.extraction.eligibility_extractor import apply_applicant_country_assessment
 from src.extraction.extraction_outcome import (
@@ -387,6 +393,7 @@ class SearchOrchestrator:
         is_halted: Callable[[], bool] | None = None,
         relevance_query: str | None = None,
         parsed_loc: ParsedQueryLocation | None = None,
+        serper_batch: SerperRequestBatch | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Executes Serper search for one ATS platform, parses URLs,
@@ -402,45 +409,32 @@ class SearchOrchestrator:
                 logger.debug(f"[{platform}] Halting Serper pagination: max results reached")
                 break
 
-            payload = {
-                "q": query_str,
-                "page": page,
-                "num": 10,
-                "hl": "en",
-                "tbs": f"qdr:d{params.days_back}" if params.days_back and params.days_back > 0 else "qdr:d7",
-            }
-            if params.country_code:
-                payload["gl"] = params.country_code.strip().lower()
-
+            payload = build_serper_page_payload(query_str, page, params)
             cache_key = build_serper_cache_key(payload)
 
-            cached_data = await call_storage_offload(
-                cache_store, cache_store.get_serper_cache, cache_key
-            )
+            if serper_batch is not None and serper_batch.was_page1_checked(platform, page):
+                cached_data = serper_batch.get_page1_cached(platform, page)
+            else:
+                cached_data = await call_storage_offload(
+                    cache_store, cache_store.get_serper_cache, cache_key
+                )
             if cached_data is not None:
                 data = cached_data
                 if stats:
                     stats.serper_cache_hits += 1
                 logger.debug(f"[{platform}] Serper cache hit for page {page}")
             else:
+                current_calls = stats.serper_calls if stats is not None else local_serper_calls
+                if current_calls >= settings.max_serper_queries_per_search:
+                    logger.warning(
+                        f"[{platform}] Per-search Serper query limit ({settings.max_serper_queries_per_search}) reached."
+                    )
+                    break
+                # Reserve slot atomically before yielding across thread offload
+                local_serper_calls += 1
+                reserved_global = stats is not None
                 if stats is not None:
-                    if stats.serper_calls >= settings.max_serper_queries_per_search:
-                        logger.warning(
-                            f"[{platform}] Per-search Serper query limit ({settings.max_serper_queries_per_search}) reached."
-                        )
-                        break
-                    # Reserve slot atomically before yielding across thread offload
                     stats.serper_calls += 1
-                    local_serper_calls += 1
-                    reserved_global = True
-                else:
-                    if local_serper_calls >= settings.max_serper_queries_per_search:
-                        logger.warning(
-                            f"[{platform}] Per-search Serper query limit ({settings.max_serper_queries_per_search}) reached."
-                        )
-                        break
-                    local_serper_calls += 1
-                    reserved_global = False
 
                 if not settings.serper_api_key:
                     if reserved_global and stats is not None:
@@ -454,11 +448,19 @@ class SearchOrchestrator:
                     logger.info(f"[{platform}] Serper cache miss in cache_only mode; skipping call.")
                     break
 
-                allowed, count = await call_storage_offload(
-                    cache_store,
-                    cache_store.check_and_increment_daily_budget,
-                    settings.serper_daily_budget,
-                )
+                async def _reserve_single_fallback() -> tuple[bool, int]:
+                    return await call_storage_offload(
+                        cache_store,
+                        cache_store.check_and_increment_daily_budget,
+                        settings.serper_daily_budget,
+                    )
+
+                if serper_batch is not None:
+                    allowed, count = await serper_batch.try_claim_slot(
+                        page, _reserve_single_fallback
+                    )
+                else:
+                    allowed, count = await _reserve_single_fallback()
                 if not allowed:
                     if reserved_global and stats is not None:
                         stats.serper_calls = max(0, stats.serper_calls - 1)
@@ -972,34 +974,38 @@ class SearchOrchestrator:
                 and bool(ats_queries)
             )
 
-            def _enqueue_ats_serper_tasks() -> None:
+            active_serper_batches: list[SerperRequestBatch] = []
+
+            async def _enqueue_ats_serper_tasks() -> None:
                 nonlocal live_lanes_ran
                 sig = inspect.signature(self._search_ats_serper)
+                serper_batch: SerperRequestBatch | None = None
+                if "serper_batch" in sig.parameters:
+                    serper_batch = await prepare_serper_request_batch(
+                        ats_queries=ats_queries,
+                        params=live_params,
+                        cache_store=cache_store,
+                        call_offload=call_storage_offload,
+                        has_api_key=bool(settings.serper_api_key),
+                        is_cache_only=(settings.serper_mode == "cache_only"),
+                        max_per_search=settings.max_serper_queries_per_search,
+                        current_serper_calls=stats.serper_calls,
+                        daily_budget=settings.serper_daily_budget,
+                    )
+                    active_serper_batches.append(serper_batch)
+                optional_args = {
+                    "stats": stats,
+                    "is_halted": lambda: len(all_collected) >= effective_max_results,
+                    "relevance_query": parsed_loc.role_query,
+                    "parsed_loc": parsed_loc,
+                    "serper_batch": serper_batch,
+                }
+                kwargs = {k: v for k, v in optional_args.items() if k in sig.parameters}
                 for platform, query_str in ats_queries.items():
                     live_lanes_ran = True
-                    started_at = time.monotonic()
-                    kwargs: dict[str, object] = {}
-                    if "stats" in sig.parameters:
-                        kwargs["stats"] = stats
-                    if "is_halted" in sig.parameters:
-                        kwargs["is_halted"] = lambda: len(all_collected) >= effective_max_results
-                    if "relevance_query" in sig.parameters:
-                        kwargs["relevance_query"] = parsed_loc.role_query
-                    if "parsed_loc" in sig.parameters:
-                        kwargs["parsed_loc"] = parsed_loc
-                    t = asyncio.create_task(
-                        _bounded_task(
-                            self._search_ats_serper(
-                                platform,
-                                query_str,
-                                live_params,
-                                http_client,
-                                **kwargs,
-                            ),
-                            settings.provider_timeout_ats_seconds,
-                        )
-                    )
-                    tasks[t] = (platform, SourceKind.ATS, started_at)
+                    coro = self._search_ats_serper(platform, query_str, live_params, http_client, **kwargs)
+                    t = asyncio.create_task(_bounded_task(coro, settings.provider_timeout_ats_seconds))
+                    tasks[t] = (platform, SourceKind.ATS, time.monotonic())
 
             # Query persistent monitored jobs store first so index hits start and stream immediately
             if platforms is None or len(platforms) > 0:
@@ -1020,7 +1026,7 @@ class SearchOrchestrator:
                 phase1_ats_tasks.add(t_mon)
 
             if not serper_fallback_pending:
-                _enqueue_ats_serper_tasks()
+                await _enqueue_ats_serper_tasks()
 
             # Create Nigerian scraper tasks
             if params.include_nigerian_sites:
@@ -1332,7 +1338,7 @@ class SearchOrchestrator:
                                 f"Phase 1 ATS results ({ats_collected}) below fallback threshold "
                                 f"({settings.serper_fallback_min_results}); launching Serper discovery."
                             )
-                            _enqueue_ats_serper_tasks()
+                            await _enqueue_ats_serper_tasks()
 
             finally:
                 for pending_task, (
@@ -1477,6 +1483,12 @@ class SearchOrchestrator:
                 ),
             )
         finally:
+            await release_serper_batches_async(
+                active_serper_batches,
+                lambda count, day: call_storage_offload(
+                    cache_store, cache_store.release_daily_budget, count, day
+                ),
+            )
             end_board_candidate_batch(tok_boards)
             _CURRENT_RUN_OUTCOMES.reset(tok_outcomes)
             _CURRENT_DROPPED.reset(tok_dropped)

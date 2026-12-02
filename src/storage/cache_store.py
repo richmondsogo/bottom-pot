@@ -202,6 +202,45 @@ class CacheStore:
             logger.debug(f"Serper cache lookup failed for {key}: {exc}")
         return None
 
+    def get_serper_cache_batch(self, keys: list[str] | tuple[str, ...]) -> dict[str, dict]:
+        """Fetch unexpired Serper cache payloads for multiple keys in one DB checkout."""
+        ordered_keys = list(dict.fromkeys(k for k in keys if k))
+        if not ordered_keys:
+            return {}
+
+        if (
+            "get_serper_cache" in self.__dict__
+            or type(self).get_serper_cache is not CacheStore.get_serper_cache
+        ):
+            hits: dict[str, dict] = {}
+            for key in ordered_keys:
+                cached = self.get_serper_cache(key)
+                if cached is not None:
+                    hits[key] = cached
+            return hits
+
+        hits = {}
+        try:
+            now = time.time()
+            with self._get_connection() as conn:
+                for start in range(0, len(ordered_keys), 200):
+                    chunk = ordered_keys[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT key, response_json FROM serper_cache WHERE key IN ({placeholders}) AND expires_at > ?",
+                        tuple(chunk + [now]),
+                    ).fetchall()
+                    for stored_key, raw_json in rows:
+                        try:
+                            hits[str(stored_key)] = json.loads(raw_json)
+                        except (ValueError, TypeError):
+                            continue
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch Serper cache lookup failed: {exc}")
+        return hits
+
     def set_serper_cache(
         self,
         key: str,
@@ -249,6 +288,157 @@ class CacheStore:
             logger.debug(f"Failed to get daily budget count: {exc}")
             return 0
 
+    def _reserve_daily_budget_impl(
+        self,
+        requested: int,
+        budget_limit: int | None = None,
+        day_utc: str | None = None,
+    ) -> tuple[int, int]:
+        if requested <= 0:
+            return (0, 0)
+        limit = budget_limit if budget_limit is not None else settings.serper_daily_budget
+        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        try:
+            with self._budget_lock:
+                with self._get_connection() as conn:
+                    if getattr(conn, "is_postgres", False):
+                        conn.execute(
+                            """
+                            INSERT INTO serper_daily_budget (day_utc, call_count)
+                            VALUES (?, 0)
+                            ON CONFLICT(day_utc) DO NOTHING
+                            """,
+                            (day,),
+                        )
+                        row = conn.execute(
+                            """
+                            UPDATE serper_daily_budget AS b
+                            SET call_count = b.call_count + LEAST(?, GREATEST(0, ? - b.call_count))
+                            FROM (
+                                SELECT day_utc, call_count AS prev_count
+                                FROM serper_daily_budget
+                                WHERE day_utc = ?
+                                FOR UPDATE
+                            ) AS old
+                            WHERE b.day_utc = old.day_utc
+                            RETURNING (b.call_count - old.prev_count) AS granted, b.call_count AS new_count
+                            """,
+                            (requested, limit, day),
+                        ).fetchone()
+                        conn.commit()
+                        if row:
+                            return (int(row[0]), int(row[1]))
+                        return (0, 0)
+
+                    if not getattr(conn, "in_transaction", False):
+                        conn.execute("BEGIN IMMEDIATE")
+                    cursor = conn.execute(
+                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
+                        (day,),
+                    )
+                    row = cursor.fetchone()
+                    current = int(row[0]) if row else 0
+                    granted = min(requested, max(0, limit - current))
+                    if granted <= 0:
+                        return (0, current)
+                    new_count = current + granted
+                    conn.execute(
+                        """
+                        INSERT INTO serper_daily_budget (day_utc, call_count)
+                        VALUES (?, ?)
+                        ON CONFLICT(day_utc) DO UPDATE SET call_count = serper_daily_budget.call_count + ?
+                        """,
+                        (day, granted, granted),
+                    )
+                    conn.commit()
+                    return (granted, new_count)
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.warning(f"Failed to reserve daily budget: {exc}")
+            return (requested, 0)
+
+    def reserve_daily_budget(
+        self,
+        requested: int = 1,
+        budget_limit: int | None = None,
+        day_utc: str | None = None,
+    ) -> tuple[int, int]:
+        """Atomically reserve up to ``requested`` Serper slots for ``day_utc``."""
+        if requested <= 0:
+            return (0, 0)
+        if (
+            "check_and_increment_daily_budget" in self.__dict__
+            or type(self).check_and_increment_daily_budget
+            is not CacheStore.check_and_increment_daily_budget
+        ):
+            granted = 0
+            last_count = 0
+            for _ in range(requested):
+                allowed, last_count = self.check_and_increment_daily_budget(
+                    budget_limit=budget_limit, day_utc=day_utc
+                )
+                if not allowed:
+                    break
+                granted += 1
+            return (granted, last_count)
+        return self._reserve_daily_budget_impl(
+            requested, budget_limit=budget_limit, day_utc=day_utc
+        )
+
+    def release_daily_budget(
+        self,
+        count: int,
+        day_utc: str | None = None,
+    ) -> int:
+        """Refund unused reserved Serper slots, clamping call_count at 0."""
+        if count <= 0:
+            return 0
+        if (
+            "check_and_increment_daily_budget" in self.__dict__
+            or type(self).check_and_increment_daily_budget
+            is not CacheStore.check_and_increment_daily_budget
+        ):
+            return 0
+        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        try:
+            with self._budget_lock:
+                with self._get_connection() as conn:
+                    if getattr(conn, "is_postgres", False):
+                        row = conn.execute(
+                            """
+                            UPDATE serper_daily_budget
+                            SET call_count = GREATEST(0, call_count - ?)
+                            WHERE day_utc = ?
+                            RETURNING call_count
+                            """,
+                            (count, day),
+                        ).fetchone()
+                        conn.commit()
+                        return int(row[0]) if row else 0
+
+                    if not getattr(conn, "in_transaction", False):
+                        conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        """
+                        UPDATE serper_daily_budget
+                        SET call_count = MAX(0, call_count - ?)
+                        WHERE day_utc = ?
+                        """,
+                        (count, day),
+                    )
+                    row = conn.execute(
+                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()
+                    conn.commit()
+                    return int(row[0]) if row else 0
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.warning(f"Failed to release daily budget: {exc}")
+            return 0
+
     def check_and_increment_daily_budget(
         self,
         budget_limit: int | None = None,
@@ -259,37 +449,10 @@ class CacheStore:
         Returns (allowed, current_count).
         If allowed is False, current_count has reached or exceeded budget_limit.
         """
-        limit = budget_limit if budget_limit is not None else settings.serper_daily_budget
-        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        try:
-            with self._budget_lock:
-                with self._get_connection() as conn:
-                    cursor = conn.execute(
-                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
-                        (day,),
-                    )
-                    row = cursor.fetchone()
-                    current = int(row[0]) if row else 0
-
-                    if current >= limit:
-                        return (False, current)
-
-                    new_count = current + 1
-                    conn.execute(
-                        """
-                        INSERT INTO serper_daily_budget (day_utc, call_count)
-                        VALUES (?, 1)
-                        ON CONFLICT(day_utc) DO UPDATE SET call_count = serper_daily_budget.call_count + 1
-                        """,
-                        (day,),
-                    )
-                    conn.commit()
-                    return (True, new_count)
-        except SafetyError:
-            raise
-        except DB_ERRORS as exc:
-            logger.warning(f"Failed to check/increment daily budget: {exc}")
-            return (True, 0)
+        granted, count = self._reserve_daily_budget_impl(
+            1, budget_limit=budget_limit, day_utc=day_utc
+        )
+        return (granted > 0, count)
 
     # ── Per-URL Cache ───────────────────────────────────────────────────────
 
