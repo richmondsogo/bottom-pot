@@ -161,3 +161,145 @@ def test_legacy_full_canonical_json_rows_still_deserialize(tmp_path: Path):
     assert loaded is not None
     assert loaded.description == job.description
     assert loaded.requirements == job.requirements
+
+
+def test_unchanged_monitored_job_skips_full_upsert_and_store_version_bump(tmp_path: Path):
+    from contextlib import contextmanager
+
+    reg = CompanyBoardRegistry(db_path=str(tmp_path / "noop.sqlite"))
+    board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+
+    j1 = _rich_job(job_id="greenhouse:acme:1", title="Backend Engineer")
+    j2 = _rich_job(job_id="greenhouse:acme:2", title="Data Engineer")
+    assert reg.upsert_monitored_jobs_batch([j1, j2], board_id=board.id) == 2
+    v_after_insert = reg.get_monitored_store_version()
+
+    # Re-poll 2 hours later with newer scraped_at but identical job content
+    later = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+    j1_same = _rich_job(job_id="greenhouse:acme:1", title="Backend Engineer", scraped_at=later)
+    j2_same = _rich_job(job_id="greenhouse:acme:2", title="Data Engineer", scraped_at=later)
+
+    recorded_sqls: list[tuple[str, int]] = []
+    orig_get_conn = reg._get_connection
+
+    @contextmanager
+    def _spy_conn(*args, **kwargs):
+        with orig_get_conn(*args, **kwargs) as real_conn:
+            class _Spy:
+                def __getattr__(self, name):
+                    return getattr(real_conn, name)
+
+                def execute(self, sql, params=()):
+                    recorded_sqls.append((" ".join(sql.split()), 1))
+                    return real_conn.execute(sql, params)
+
+                def executemany(self, sql, seq):
+                    rows = list(seq)
+                    recorded_sqls.append((" ".join(sql.split()), len(rows)))
+                    return real_conn.executemany(sql, rows)
+
+            yield _Spy()
+
+    reg._get_connection = _spy_conn  # type: ignore[method-assign]
+    assert reg.upsert_monitored_jobs_batch([j1_same, j2_same], board_id=board.id) == 2
+
+    # Zero full INSERT/ON CONFLICT rewrites and zero store_version bumps on unchanged jobs
+    assert not any("INSERT INTO monitored_jobs" in s for s, _ in recorded_sqls)
+    assert any("UPDATE monitored_jobs SET last_checked_at" in s for s, _ in recorded_sqls)
+    assert reg.get_monitored_store_version() == v_after_insert
+
+
+def test_unchanged_preserved_job_executes_zero_writes(tmp_path: Path):
+    from contextlib import contextmanager
+
+    reg = CompanyBoardRegistry(db_path=str(tmp_path / "noop_preserve.sqlite"))
+    board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+
+    j1 = _rich_job(job_id="greenhouse:acme:10", title="Backend Engineer")
+    assert reg.upsert_monitored_jobs_batch([j1], board_id=board.id) == 1
+
+    writes: list[str] = []
+    orig_get_conn = reg._get_connection
+
+    @contextmanager
+    def _spy_conn(*args, **kwargs):
+        with orig_get_conn(*args, **kwargs) as real_conn:
+            class _Spy:
+                def __getattr__(self, name):
+                    return getattr(real_conn, name)
+
+                def execute(self, sql, params=()):
+                    norm = " ".join(sql.split())
+                    if norm.upper().startswith(("INSERT", "UPDATE", "DELETE")):
+                        writes.append(norm)
+                    return real_conn.execute(sql, params)
+
+                def executemany(self, sql, seq):
+                    rows = list(seq)
+                    if rows:
+                        writes.append(" ".join(sql.split()))
+                    return real_conn.executemany(sql, rows)
+
+            yield _Spy()
+
+    reg._get_connection = _spy_conn  # type: ignore[method-assign]
+    assert reg.upsert_monitored_jobs_batch([j1], board_id=board.id, refreshed_job_ids=set()) == 1
+    assert writes == []
+
+
+def test_changed_and_reactivated_jobs_still_trigger_full_upsert(tmp_path: Path):
+    from contextlib import contextmanager
+
+    reg = CompanyBoardRegistry(db_path=str(tmp_path / "partial_change.sqlite"))
+    board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+
+    j1 = _rich_job(job_id="greenhouse:acme:21", title="Unchanged Role")
+    j2 = _rich_job(job_id="greenhouse:acme:22", title="Old Role Title")
+    j3 = _rich_job(job_id="greenhouse:acme:23", title="Closed Role")
+    assert reg.upsert_monitored_jobs_batch([j1, j2, j3], board_id=board.id) == 3
+
+    with reg._get_connection() as conn:
+        conn.execute("UPDATE monitored_jobs SET status = 'closed', missing_confirmation_count = 2 WHERE job_id = ?", (j3.id,))
+        conn.commit()
+
+    v_before = reg.get_monitored_store_version()
+    j2_updated = _rich_job(job_id="greenhouse:acme:22", title="New Role Title")
+    j4_new = _rich_job(job_id="greenhouse:acme:24", title="Brand New Role")
+
+    full_upsert_row_counts: list[int] = []
+    orig_get_conn = reg._get_connection
+
+    @contextmanager
+    def _spy_conn(*args, **kwargs):
+        with orig_get_conn(*args, **kwargs) as real_conn:
+            class _Spy:
+                def __getattr__(self, name):
+                    return getattr(real_conn, name)
+
+                def executemany(self, sql, seq):
+                    rows = list(seq)
+                    if "INSERT INTO monitored_jobs" in sql:
+                        full_upsert_row_counts.append(len(rows))
+                    return real_conn.executemany(sql, rows)
+
+            yield _Spy()
+
+    reg._get_connection = _spy_conn  # type: ignore[method-assign]
+    assert reg.upsert_monitored_jobs_batch([j1, j2_updated, j3, j4_new], board_id=board.id) == 4
+    reg._get_connection = orig_get_conn  # type: ignore[method-assign]
+
+    # Only j2_updated, j3 (reactivated), and j4_new should be full-upserted (3 rows, NOT j1)
+    assert sum(full_upsert_row_counts) == 3
+    assert reg.get_monitored_store_version() == v_before + 1
+    assert reg.get_monitored_job(j2.id).title == "New Role Title"  # type: ignore[union-attr]
+    assert reg.get_monitored_job(j4_new.id) is not None
+    with reg._get_connection() as conn:
+        st, mc = conn.execute(
+            "SELECT status, missing_confirmation_count FROM monitored_jobs WHERE job_id = ?",
+            (j3.id,),
+        ).fetchone()
+    assert (st, mc) == ("active", 0)
+

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -345,6 +346,84 @@ def extract_monitored_job_fields(job: JobListing) -> dict[str, Any]:
     }
 
 
+def _optional_text_md5(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return hashlib.md5(value.encode("utf-8")).hexdigest()  # noqa: S324
+
+
+@dataclass(frozen=True)
+class _ExistingMonitoredRow:
+    first_discovered_at: float
+    last_checked_at: float
+    status: str
+    missing_confirmation_count: int
+    board_id: int | None
+    posted_at: str | None
+    detail_status: str | None
+    detail_last_hydrated_at: float | None
+    detail_retry_count: int
+    detail_next_retry_at: float | None
+    detail_last_error: str | None
+    widget_location_signature: str | None
+    listing_item_hash: str | None
+    canonical_json_md5: str | None
+    desc_md5: str | None
+    req_md5: str | None
+
+
+def _is_monitored_row_unchanged(
+    existing: _ExistingMonitoredRow,
+    fields: dict[str, Any],
+    *,
+    board_id: int | None,
+    ds: Any | None,
+) -> bool:
+    if existing.status != "active" or existing.missing_confirmation_count != 0:
+        return False
+    effective_board_id = board_id if board_id is not None else existing.board_id
+    if effective_board_id != existing.board_id:
+        return False
+    effective_posted_at = (
+        fields["posted_at_iso"] if fields["posted_at_iso"] is not None else existing.posted_at
+    )
+    if effective_posted_at != existing.posted_at:
+        return False
+    if _optional_text_md5(fields["canonical_json"]) != existing.canonical_json_md5:
+        return False
+    if _optional_text_md5(fields["desc"]) != existing.desc_md5:
+        return False
+    if _optional_text_md5(fields["reqs_str"]) != existing.req_md5:
+        return False
+    if ds is not None:
+        eff_hydrated = (
+            ds.detail_last_hydrated_at
+            if ds.detail_last_hydrated_at is not None
+            else existing.detail_last_hydrated_at
+        )
+        eff_widget_sig = (
+            ds.widget_location_signature
+            if ds.widget_location_signature is not None
+            else existing.widget_location_signature
+        )
+        eff_item_hash = (
+            ds.listing_item_hash
+            if ds.listing_item_hash is not None
+            else existing.listing_item_hash
+        )
+        if (
+            ds.detail_status != existing.detail_status
+            or eff_hydrated != existing.detail_last_hydrated_at
+            or int(ds.detail_retry_count) != existing.detail_retry_count
+            or ds.detail_next_retry_at != existing.detail_next_retry_at
+            or ds.detail_last_error != existing.detail_last_error
+            or eff_widget_sig != existing.widget_location_signature
+            or eff_item_hash != existing.listing_item_hash
+        ):
+            return False
+    return True
+
+
 def execute_monitored_jobs_batch_upsert(
     conn: Any,
     deduped_jobs: dict[str, JobListing],
@@ -356,35 +435,77 @@ def execute_monitored_jobs_batch_upsert(
     now: float,
 ) -> int:
     """Execute one transactional batch upsert against SQLite or PostgreSQL and bump ``store_version``."""
+    is_pg = getattr(conn, "is_postgres", False)
     job_ids = list(deduped_jobs.keys())
-    existing_rows: dict[str, tuple[float, float]] = {}
+    existing_rows: dict[str, _ExistingMonitoredRow] = {}
     for start in range(0, len(job_ids), 200):
         chunk = job_ids[start : start + 200]
         placeholders = ",".join("?" for _ in chunk)
-        for row in conn.execute(
-            f"SELECT job_id, first_discovered_at, last_checked_at FROM monitored_jobs WHERE job_id IN ({placeholders})",
-            tuple(chunk),
-        ).fetchall():
-            existing_rows[str(row[0])] = (
-                float(row[1]) if row[1] is not None else now,
-                float(row[2]) if row[2] is not None else 0.0,
+        if is_pg:
+            select_sql = (
+                "SELECT job_id, first_discovered_at, last_checked_at, "
+                "status, missing_confirmation_count, board_id, posted_at, "
+                "detail_status, detail_last_hydrated_at, detail_retry_count, "
+                "detail_next_retry_at, detail_last_error, "
+                "widget_location_signature, listing_item_hash, "
+                "CASE WHEN canonical_json IS NULL THEN NULL ELSE md5(canonical_json) END, "
+                "CASE WHEN description IS NULL THEN NULL ELSE md5(description) END, "
+                "CASE WHEN requirements IS NULL THEN NULL ELSE md5(requirements) END "
+                f"FROM monitored_jobs WHERE job_id IN ({placeholders})"
+            )
+        else:
+            select_sql = (
+                "SELECT job_id, first_discovered_at, last_checked_at, "
+                "status, missing_confirmation_count, board_id, posted_at, "
+                "detail_status, detail_last_hydrated_at, detail_retry_count, "
+                "detail_next_retry_at, detail_last_error, "
+                "widget_location_signature, listing_item_hash, "
+                "canonical_json, description, requirements "
+                f"FROM monitored_jobs WHERE job_id IN ({placeholders})"
+            )
+        for row in conn.execute(select_sql, tuple(chunk)).fetchall():
+            cj_md5 = row[14] if is_pg else _optional_text_md5(row[14])
+            desc_md5 = row[15] if is_pg else _optional_text_md5(row[15])
+            req_md5 = row[16] if is_pg else _optional_text_md5(row[16])
+            existing_rows[str(row[0])] = _ExistingMonitoredRow(
+                first_discovered_at=float(row[1]) if row[1] is not None else now,
+                last_checked_at=float(row[2]) if row[2] is not None else 0.0,
+                status=str(row[3] or "active"),
+                missing_confirmation_count=int(row[4] or 0),
+                board_id=int(row[5]) if row[5] is not None else None,
+                posted_at=str(row[6]) if row[6] is not None else None,
+                detail_status=str(row[7]) if row[7] is not None else None,
+                detail_last_hydrated_at=float(row[8]) if row[8] is not None else None,
+                detail_retry_count=int(row[9] or 0),
+                detail_next_retry_at=float(row[10]) if row[10] is not None else None,
+                detail_last_error=str(row[11]) if row[11] is not None else None,
+                widget_location_signature=str(row[12]) if row[12] is not None else None,
+                listing_item_hash=str(row[13]) if row[13] is not None else None,
+                canonical_json_md5=str(cj_md5) if cj_md5 is not None else None,
+                desc_md5=str(desc_md5) if desc_md5 is not None else None,
+                req_md5=str(req_md5) if req_md5 is not None else None,
             )
 
     rows_with_detail: list[tuple[Any, ...]] = []
     rows_without_detail: list[tuple[Any, ...]] = []
+    touch_checked_rows: list[tuple[float, str]] = []
 
     for job_id, job in deduped_jobs.items():
         f = extract_monitored_job_fields(job)
         preserve = refreshed_job_ids is not None and job_id not in refreshed_job_ids
         existing = existing_rows.get(job_id)
+        ds = detail_states.get(job_id) if detail_states is not None else None
         if existing is not None:
-            first_ts = existing[0]
-            checked_ts = existing[1] if preserve else now
+            first_ts = existing.first_discovered_at
+            checked_ts = existing.last_checked_at if preserve else now
+            if _is_monitored_row_unchanged(existing, f, board_id=board_id, ds=ds):
+                if checked_ts != existing.last_checked_at:
+                    touch_checked_rows.append((checked_ts, job_id))
+                continue
         else:
             first_ts = now
             checked_ts = 0.0 if preserve else now
 
-        ds = detail_states.get(job_id) if detail_states is not None else None
         base_tuple = (
             f["job_id"],
             board_id,
@@ -429,7 +550,7 @@ def execute_monitored_jobs_batch_upsert(
                 base_tuple + ("hydrated", now, 0, None, None, None, None, 0, None)
             )
 
-    is_pg = getattr(conn, "is_postgres", False)
+    content_mutated = bool(rows_with_detail or rows_without_detail)
     for batch_rows, update_clause in (
         (rows_with_detail, _DETAIL_UPSERT_SET),
         (rows_without_detail, _COMMON_UPSERT_SET),
@@ -448,8 +569,25 @@ def execute_monitored_jobs_batch_upsert(
                 batch_rows,
             )
 
-    conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
-    conn.commit()
+    if touch_checked_rows:
+        if is_pg:
+            conn.execute_values(
+                "UPDATE monitored_jobs AS m "
+                "SET last_checked_at = v.ts::double precision "
+                "FROM (VALUES %s) AS v(ts, jid) "
+                "WHERE m.job_id = v.jid",
+                touch_checked_rows,
+            )
+        else:
+            conn.executemany(
+                "UPDATE monitored_jobs SET last_checked_at = ? WHERE job_id = ?",
+                touch_checked_rows,
+            )
+
+    if content_mutated:
+        conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+    if content_mutated or touch_checked_rows:
+        conn.commit()
     return len(deduped_jobs)
 
 
