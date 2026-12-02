@@ -306,6 +306,7 @@ def test_changed_and_reactivated_jobs_still_trigger_full_upsert(tmp_path: Path):
 
 def test_url_cache_omits_field_evidence_and_prunes_expired_rows(tmp_path: Path):
     import time
+
     from src.storage.cache_store import CacheStore
 
     cache = CacheStore(db_path=str(tmp_path / "url_cache_slim.sqlite"))
@@ -347,7 +348,9 @@ def test_url_cache_omits_field_evidence_and_prunes_expired_rows(tmp_path: Path):
 def test_board_monitor_does_not_mirror_monitored_jobs_into_url_cache_and_prunes_expired(tmp_path: Path):
     import asyncio
     import time
+
     import httpx
+
     from src.monitoring.board_monitor import BoardMonitor
     from src.storage.cache_store import CacheStore
 
@@ -400,5 +403,51 @@ def test_board_monitor_does_not_mirror_monitored_jobs_into_url_cache_and_prunes_
     with cache._get_connection() as conn:
         remaining = [r[0] for r in conn.execute("SELECT url FROM url_cache").fetchall()]
     assert remaining == [live_url]
+
+
+def test_fresh_postgres_ddl_omits_full_body_search_vector():
+    from src.storage.registry_schema import ensure_postgres_registry_schema
+
+    executed: list[str] = []
+
+    class _FakeCursor:
+        def fetchone(self):
+            return (1,)
+
+    class _FakePgConn:
+        is_postgres = True
+
+        def execute(self, sql: str, params=()):
+            executed.append(" ".join(sql.split()))
+            return _FakeCursor()
+
+        def commit(self):
+            pass
+
+    ensure_postgres_registry_schema(_FakePgConn(), frozenset({"greenhouse"}))
+    joined = "\n".join(executed)
+    assert "title_search_vector tsvector GENERATED ALWAYS AS" in joined
+    assert "idx_monitored_jobs_title_search_vec" in joined
+    assert " search_vector tsvector" not in joined
+    assert "idx_monitored_jobs_search_vec" not in joined
+
+
+def test_migration_002_sql_contains_safe_slimming_and_drop_steps():
+    mig_path = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "storage"
+        / "migrations"
+        / "002_slim_storage_and_drop_full_body_search_vector.sql"
+    )
+    assert mig_path.is_file(), f"Missing migration file: {mig_path}"
+    sql = mig_path.read_text(encoding="utf-8")
+    assert "DROP INDEX CONCURRENTLY IF EXISTS idx_monitored_jobs_search_vec" in sql
+    assert "ALTER TABLE monitored_jobs DROP COLUMN IF EXISTS search_vector" in sql
+    assert "source_evidence = NULL" in sql
+    assert "field_evidence" in sql
+    assert "DELETE FROM url_cache WHERE expires_at" in sql
+    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_url_cache_expires_at" in sql
+
 
 

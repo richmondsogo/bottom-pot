@@ -326,3 +326,78 @@ Run each statement individually in autocommit mode (for example via non-transact
    ```
 3. Search queries automatically detect the missing column and fall back to `search_vector` + compound matching.
 
+---
+
+## 11. Migration 002: Slim Storage & Drop Full-Body `search_vector` (Production Apply & Rollback)
+
+Reclaims ~75–80% of PostgreSQL storage on `monitored_jobs` and `url_cache` using [`src/storage/migrations/002_slim_storage_and_drop_full_body_search_vector.sql`](../../src/storage/migrations/002_slim_storage_and_drop_full_body_search_vector.sql):
+
+- Drops the legacy full-body `search_vector` column and `idx_monitored_jobs_search_vec` GIN index (superseded by `title_search_vector` from Migration 001).
+- Clears unused `monitored_jobs.source_evidence` and strips duplicated `description`, `requirements`, `field_evidence`, and volatile timestamps from `monitored_jobs.canonical_json` (reconstructed on read from dedicated SQL columns).
+- Purges expired `url_cache`/`serper_cache` rows and removes monitored-job duplicates from `url_cache`, adding `expires_at` indexes for periodic pruning.
+- Runs `VACUUM FULL` + `ANALYZE` to physically shrink heap and TOAST files on disk.
+
+### Prerequisites (Strict Ordering)
+
+1. Deploy the application release containing the slim `canonical_json` reader and `title_search_vector` support **first**.
+2. Complete **Migration 001** (Section 10) and confirm `idx_monitored_jobs_title_search_vec` is `indisvalid = true`.
+3. Take a pre-migration Neon snapshot or backup branch from `main` before running any statement.
+
+### Production Apply Steps (Autocommit Only — Outside Any Transaction)
+
+Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT`):
+
+1. Drop legacy full-body index and column:
+   ```sql
+   SET lock_timeout = '15s';
+   DROP INDEX CONCURRENTLY IF EXISTS idx_monitored_jobs_search_vec;
+   ALTER TABLE monitored_jobs DROP COLUMN IF EXISTS search_vector;
+   ```
+2. Slim existing `monitored_jobs` rows (keeps `description` and `requirements` intact in their dedicated columns):
+   ```sql
+   UPDATE monitored_jobs
+   SET
+       source_evidence = NULL,
+       canonical_json = (
+           canonical_json::jsonb
+           - 'description'
+           - 'requirements'
+           - 'field_evidence'
+           - 'scraped_at'
+           - 'first_seen_at'
+           - 'last_verified_at'
+           - 'freshness'
+       )::text
+   WHERE source_evidence IS NOT NULL
+      OR (
+          canonical_json IS NOT NULL
+          AND (
+              canonical_json::jsonb ? 'description'
+              OR canonical_json::jsonb ? 'requirements'
+              OR canonical_json::jsonb ? 'field_evidence'
+              OR canonical_json::jsonb ? 'scraped_at'
+          )
+      );
+   ```
+3. Purge expired cache rows and monitored-job duplicates from `url_cache`, then add expiry indexes:
+   ```sql
+   DELETE FROM url_cache WHERE expires_at <= EXTRACT(EPOCH FROM NOW());
+   DELETE FROM url_cache WHERE url IN (SELECT source_url FROM monitored_jobs);
+   DELETE FROM serper_cache WHERE expires_at <= EXTRACT(EPOCH FROM NOW());
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_url_cache_expires_at ON url_cache (expires_at);
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache (expires_at);
+   ```
+4. Reclaim physical disk space and refresh planner stats (brief `AccessExclusiveLock` per table during `VACUUM FULL`; run during low traffic):
+   ```sql
+   VACUUM FULL monitored_jobs;
+   VACUUM FULL url_cache;
+   ANALYZE monitored_jobs;
+   ANALYZE url_cache;
+   ANALYZE serper_cache;
+   ```
+
+### Rollback
+
+- Restore from the pre-migration Neon snapshot/branch, or re-add `search_vector` (`ALTER TABLE monitored_jobs ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (...) STORED` + `CREATE INDEX CONCURRENTLY`) if rolling back to an older application release that predates `title_search_vector`.
+
+

@@ -208,16 +208,6 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
             listing_item_hash TEXT,
             missing_confirmation_count INTEGER NOT NULL DEFAULT 0,
             missing_first_seen_at DOUBLE PRECISION,
-            search_vector tsvector GENERATED ALWAYS AS (
-                to_tsvector(
-                    'simple',
-                    coalesce(title, '') || ' ' ||
-                    coalesce(company_name, '') || ' ' ||
-                    coalesce(location, '') || ' ' ||
-                    coalesce(description, '') || ' ' ||
-                    coalesce(requirements, '')
-                )
-            ) STORED,
             title_search_vector tsvector GENERATED ALWAYS AS (
                 to_tsvector(
                     'simple',
@@ -241,9 +231,6 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_dates ON monitored_jobs(status, first_discovered_at DESC)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_search_vec ON monitored_jobs USING GIN (search_vector)"
     )
     has_title_vec = conn.execute(
         """
