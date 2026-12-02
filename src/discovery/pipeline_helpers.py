@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from datetime import timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -19,11 +20,54 @@ from src.ats.ats_url_parser import (
 from src.core.exceptions import SafetyError
 from src.core.http_resilience import fetch_public_https_with_validated_redirects
 from src.core.models import ExtractionMethod, JobListing, ProviderOutcomeSummary
+from src.core.settings import settings
+from src.discovery.query_location import ParsedQueryLocation, dual_reading_relevance_tier
 from src.extraction.canonical_job_adapter import CanonicalJobAdapter
 from src.extraction.extraction_outcome import ExtractionOutcome
 from src.extraction.field_normalizer import clean_title
+from src.extraction.freshness import compute_freshness, freshness_rank_key
 from src.extraction.job_extraction_service import JobExtractionService, RawJobPosting
+from src.extraction.relevance_classifier import relevance_tier
 from src.safety.url_safety import UnsafeRedirectError
+
+
+def sort_listings_by_relevance_and_freshness(
+    listings: list[JobListing],
+    query: str | None = None,
+    parsed_loc: ParsedQueryLocation | None = None,
+) -> list[JobListing]:
+    """Refresh derived freshness tiers and sort by relevance tier (when filtering) then freshness."""
+    for item in listings:
+        item.freshness = compute_freshness(
+            posted_at=item.posted_at,
+            first_seen_at=item.first_seen_at,
+            evergreen_signal=item.evergreen_signal,
+            explicit_freshness=item.freshness,
+        )
+
+    use_relevance = bool(
+        query
+        and query.strip()
+        and settings.relevance_mode.strip().lower() != "off"
+    )
+    use_dual = bool(parsed_loc is not None and parsed_loc.ambiguous_place_reading is not None)
+
+    def sort_key(item: JobListing) -> tuple[int, int, float]:
+        if use_relevance:
+            if use_dual and parsed_loc is not None:
+                rel_t, _ = dual_reading_relevance_tier(parsed_loc, item)
+            else:
+                rel_t, _ = relevance_tier(query or "", item.title or "", company=item.company)
+            rel_rank = rel_t if rel_t is not None else 3
+        else:
+            rel_rank = 0
+        tier_rank = freshness_rank_key(item)
+        if not item.posted_at:
+            return (rel_rank, tier_rank, float("inf"))
+        dt = item.posted_at if item.posted_at.tzinfo is not None else item.posted_at.replace(tzinfo=timezone.utc)
+        return (rel_rank, tier_rank, -dt.timestamp())
+
+    return sorted(listings, key=sort_key)
 
 
 def build_snippet_listing(

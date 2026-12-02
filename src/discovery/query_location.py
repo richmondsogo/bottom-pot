@@ -10,7 +10,9 @@ with a location preposition alongside remaining role terms.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any, TypeVar
 
 from src.core.countries import (
     COUNTRY_ALIASES,
@@ -19,11 +21,22 @@ from src.core.countries import (
     REGION_ALIASES,
 )
 from src.core.models import SearchParams
+from src.core.settings import settings
 from src.discovery.query_builder import NIGERIAN_LOCATION_KEYWORDS
 from src.extraction.eligibility_extractor import (
     _CANADIAN_PROVINCE_TOKENS,
     _MAJOR_CITY_TO_COUNTRY_CODE,
 )
+from src.extraction.relevance_classifier import (
+    RelevanceLevel,
+    RelevanceResult,
+    _extract_title_terms,
+    _freshness_tiebreak_key,
+    filter_and_rank_by_relevance,
+    relevance_tier,
+)
+
+T = TypeVar("T")
 
 _CONNECTOR_PREPOSITIONS: frozenset[str] = frozenset({"in", "at", "near"})
 _WORK_ARRANGEMENT_IGNORE: frozenset[str] = frozenset({"worldwide", "global", "anywhere", "african", "american"})
@@ -100,6 +113,66 @@ _AMBIGUOUS_LOCATION_TOKENS: frozenset[str] = frozenset({
     "washington",
     "york",
 })
+
+# Subset of _AMBIGUOUS_LOCATION_TOKENS representing genuine geographic places (states,
+# provinces, cities, countries). Excludes pure tech/role/person terms such as java, ruby,
+# swift, lead, mobile, oracle, baker, chase, grant, hunter, mason, parker, taylor, warren.
+_AMBIGUOUS_PLACE_TOKENS: frozenset[str] = frozenset({
+    "alaska",
+    "alberta",
+    "alexandria",
+    "america",
+    "austin",
+    "bath",
+    "brooklyn",
+    "carolina",
+    "chad",
+    "charlotte",
+    "chester",
+    "china",
+    "dakota",
+    "dallas",
+    "darwin",
+    "florence",
+    "georgia",
+    "hamilton",
+    "indiana",
+    "jackson",
+    "jersey",
+    "jordan",
+    "kent",
+    "lincoln",
+    "madison",
+    "mali",
+    "mesa",
+    "montana",
+    "nice",
+    "niger",
+    "oman",
+    "phoenix",
+    "reading",
+    "savannah",
+    "sierra",
+    "togo",
+    "turkey",
+    "victoria",
+    "virginia",
+    "washington",
+    "york",
+})
+
+_US_STATE_TO_ABBR: dict[str, str] = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR",
+    "california": "CA", "colorado": "CO", "connecticut": "CT", "delaware": "DE",
+    "florida": "FL", "georgia": "GA", "hawaii": "HI", "idaho": "ID",
+    "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS",
+    "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
+    "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS",
+    "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
+    "ohio": "OH", "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA",
+    "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT",
+    "virginia": "VA", "washington": "WA", "wisconsin": "WI", "wyoming": "WY",
+}
 
 _EXTRA_MAJOR_CITIES: dict[str, str] = {
     "new york": "New York",
@@ -201,6 +274,16 @@ _SORTED_MULTI_WORD_KEYS: tuple[str, ...] = tuple(
 
 
 @dataclass(frozen=True)
+class AmbiguousPlaceReading:
+    """Alternative geographic reading when bare ambiguous place words appear in a query."""
+
+    role_query: str
+    location: str
+    ambiguous_tokens: tuple[str, ...]
+    is_location_only: bool = False
+
+
+@dataclass(frozen=True)
 class ParsedQueryLocation:
     """Result of separating location constraints from free-text role query strings."""
 
@@ -209,6 +292,7 @@ class ParsedQueryLocation:
     extracted_location: str | None
     effective_location: str | None
     is_location_only: bool = False
+    ambiguous_place_reading: AmbiguousPlaceReading | None = None
 
 
 def extract_query_location(
@@ -223,6 +307,10 @@ def extract_query_location(
     ``"Georgia"``, ``"Jordan"``, ``"Austin"``, ``"Java"``, ``"Reading"``, ``"Bath"``,
     ``"Turkey"`` or 2-letter codes like ``"Go"``, ``"IT"``, ``"AI"``, ``"QA"``):
     - Bare ambiguous words remain in ``role_query`` so role searches are never broken.
+    - When genuine geographic place words (e.g. ``"Georgia"``, ``"Austin"``, ``"Jordan"``)
+      appear bare without an explicit location filter, ``ambiguous_place_reading`` is
+      populated so downstream relevance can accept either the role/company reading or the
+      location reading.
     - Multi-word phrases (``"New York"``, ``"Port Harcourt"``) and unambiguous cities/
       countries (``"Lagos"``, ``"London"``, ``"Nigeria"``) extract cleanly.
     - Ambiguous tokens extract ONLY when immediately preceded by ``in``/``at``/``near``
@@ -326,13 +414,177 @@ def extract_query_location(
     is_location_only = bool(extracted_location and not role_query)
     effective_location = clean_explicit or extracted_location
 
+    ambiguous_place_reading: AmbiguousPlaceReading | None = None
+    if clean_explicit is None and extracted_location is None and role_tokens:
+        ambig_tokens = [tok for tok in role_tokens if tok.lower() in _AMBIGUOUS_PLACE_TOKENS]
+        if ambig_tokens:
+            non_ambig_tokens = [tok for tok in role_tokens if tok.lower() not in _AMBIGUOUS_PLACE_TOKENS]
+            ambig_norm = tuple(dict.fromkeys(tok.lower() for tok in ambig_tokens))
+            ambig_loc = ", ".join(dict.fromkeys(_SINGLE_WORD_LOCATIONS.get(tok.lower(), tok.title()) for tok in ambig_tokens))
+            ambig_role = " ".join(non_ambig_tokens).strip()
+            ambiguous_place_reading = AmbiguousPlaceReading(
+                role_query=ambig_role,
+                location=ambig_loc,
+                ambiguous_tokens=ambig_norm,
+                is_location_only=not bool(ambig_role),
+            )
+
     return ParsedQueryLocation(
         original_query=raw_query,
         role_query=role_query,
         extracted_location=extracted_location,
         effective_location=effective_location,
         is_location_only=is_location_only,
+        ambiguous_place_reading=ambiguous_place_reading,
     )
+
+
+def _split_location_parts(location_query: str) -> list[str]:
+    return [part.strip() for part in (location_query or "").split(",") if part and part.strip()]
+
+
+def matches_ambiguous_place_location(item: Any, location_query: str) -> bool:
+    """
+    Return True when *item* matches *location_query* using structured location fields only.
+
+    Never falls back to description text and never treats global remote eligibility as a
+    wildcard match; supports case-sensitive uppercase US state postal codes (e.g. ``GA``
+    for ``Georgia`` or ``IN`` for ``Indiana``).
+    """
+    parts = _split_location_parts(location_query)
+    if not parts:
+        return False
+
+    raw_loc = str(getattr(item, "location", None) or "")
+    haystacks: list[str] = [raw_loc.lower()] if raw_loc else []
+    elig = getattr(item, "eligibility", None)
+    if elig is not None:
+        phys = getattr(elig, "physical_location_country", None)
+        if phys:
+            haystacks.append(str(phys).lower())
+        for country in getattr(elig, "allowed_residence_countries", None) or []:
+            haystacks.append(str(country).lower())
+        for region in getattr(elig, "allowed_regions", None) or []:
+            haystacks.append(str(region).lower())
+
+    if not haystacks:
+        return False
+    combined_low = " ".join(haystacks)
+
+    for part in parts:
+        part_low = part.lower()
+        name_matched = bool(re.search(rf"(?<!\w){re.escape(part_low)}(?!\w)", combined_low))
+        if name_matched:
+            continue
+        abbr = _US_STATE_TO_ABBR.get(part_low)
+        if abbr and raw_loc and re.search(rf"(?<![A-Za-z]){abbr}(?![A-Za-z])", raw_loc):
+            continue
+        return False
+    return True
+
+
+def ambiguous_place_sql_clause(location_query: str, *, use_pg: bool) -> tuple[str, list[str]]:
+    """Build a structured ``m.location`` pre-filter SQL predicate for Reading B candidate fetch."""
+    parts = _split_location_parts(location_query)
+    like_op = "ILIKE" if use_pg else "LIKE"
+    clauses: list[str] = []
+    params: list[str] = []
+    for part in parts:
+        part_low = part.lower()
+        abbr = _US_STATE_TO_ABBR.get(part_low)
+        sub_clauses = [f"m.location {like_op} ?"]
+        params.append(f"%{part}%")
+        if abbr:
+            if use_pg:
+                sub_clauses.append("m.location ~ ?")
+                params.append(rf"(^|[^A-Za-z]){abbr}([^A-Za-z]|$)")
+            else:
+                sub_clauses.append("m.location LIKE ?")
+                params.append(f"%{abbr}%")
+        clauses.append("(" + " OR ".join(sub_clauses) + ")")
+    if not clauses:
+        return "1=0", []
+    return "(" + " AND ".join(clauses) + ")", params
+
+
+def dual_reading_relevance_tier(
+    parsed_loc: ParsedQueryLocation,
+    item: Any,
+) -> tuple[int | None, RelevanceResult]:
+    """
+    Evaluate *item* under EITHER reading of bare ambiguous place words:
+    - Reading A: all query tokens function as role/company terms in title or company.
+    - Reading B: ambiguous place word(s) match structured location and remaining role tokens
+      pass standard title-first relevance unchanged.
+    """
+    title = getattr(item, "title", "") or ""
+    company = getattr(item, "company", None)
+    alt = parsed_loc.ambiguous_place_reading
+    if alt is None:
+        return relevance_tier(parsed_loc.role_query, title, company=company)
+
+    # Reading A: require ambiguous tokens themselves to appear in title or company terms
+    # so specialization Tier 2d ("software") cannot pass unrelated cities without location match.
+    tier_a, res_a = relevance_tier(parsed_loc.role_query, title, company=company)
+    if tier_a is not None:
+        title_and_company_terms = _extract_title_terms(title) | _extract_title_terms(company or "")
+        if not all(tok in title_and_company_terms for tok in alt.ambiguous_tokens):
+            tier_a = None
+
+    # Reading B: match ambiguous token(s) against structured location, and score remaining role tokens.
+    tier_b: int | None = None
+    res_b: RelevanceResult | None = None
+    if matches_ambiguous_place_location(item, alt.location):
+        if alt.is_location_only:
+            tier_b = 2
+            res_b = RelevanceResult(
+                level=RelevanceLevel.RELATED,
+                score=0.75,
+                matched_tokens=list(alt.ambiguous_tokens),
+                reason=f"Location match for '{alt.location}'",
+            )
+        else:
+            tier_b, res_b = relevance_tier(alt.role_query, title, company=company)
+
+    if tier_a is not None and tier_b is not None:
+        return (tier_a, res_a) if tier_a <= tier_b else (tier_b, res_b)  # type: ignore[return-value]
+    if tier_a is not None:
+        return (tier_a, res_a)
+    if tier_b is not None and res_b is not None:
+        return (tier_b, res_b)
+    return (None, res_a)
+
+
+def filter_and_rank_with_location_reading(
+    parsed_loc: ParsedQueryLocation,
+    listings: Sequence[T],
+    *,
+    mode: str | None = None,
+    on_drop: Callable[[T, RelevanceResult], None] | None = None,
+) -> list[T]:
+    """Filter and rank *listings* supporting dual title-or-location reading for ambiguous places."""
+    effective_mode = (mode if mode is not None else settings.relevance_mode).strip().lower()
+    if effective_mode == "off" or not parsed_loc.role_query.strip():
+        return list(listings)
+    if parsed_loc.ambiguous_place_reading is None:
+        return filter_and_rank_by_relevance(
+            parsed_loc.role_query,
+            listings,
+            mode=effective_mode,
+            on_drop=on_drop,
+        )
+
+    ranked: list[tuple[int, int, float, T]] = []
+    for job in listings:
+        tier, res = dual_reading_relevance_tier(parsed_loc, job)
+        if tier is None:
+            if on_drop is not None:
+                on_drop(job, res)
+            continue
+        f_tier, f_ts = _freshness_tiebreak_key(job)
+        ranked.append((tier, f_tier, f_ts, job))
+    ranked.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    return [entry[3] for entry in ranked]
 
 
 def prepare_search_params_with_location(

@@ -232,3 +232,145 @@ async def test_search_orchestrator_extracts_location_before_relevance_and_handle
     # 4. "Software Engineer London" returns London SW Engineer and excludes Berlin
     london_swe = await _collect("Software Engineer London", include_ng=False)
     assert [j.id for j in london_swe] == ["greenhouse:acme:1"]
+
+
+@pytest.mark.anyio
+async def test_dual_reading_for_ambiguous_place_words_across_index_and_live_lanes(
+    tmp_path, monkeypatch
+):
+    from src.discovery import search_pipeline as sp_mod
+
+    _cache.clear()
+    reg = CompanyBoardRegistry(db_path=str(tmp_path / "dual_reading.sqlite"))
+    monkeypatch.setattr(sp_mod, "company_board_registry", reg)
+    monkeypatch.setattr(settings, "serper_api_key", "")
+
+    now = datetime.now(timezone.utc)
+
+    def _mon(job_id: str, title: str, location: str, *, company: str = "Acme", description: str = "Build things"):
+        return JobListing(
+            id=job_id,
+            provider="greenhouse",
+            data_source="api",
+            ats_source="greenhouse",
+            title=title,
+            company=company,
+            location=location,
+            description=description,
+            work_model="in_person",
+            is_remote=False,
+            apply_url=f"https://boards.greenhouse.io/acme/jobs/{job_id.split(':')[-1]}",
+            source_url=f"https://boards.greenhouse.io/acme/jobs/{job_id.split(':')[-1]}",
+            posted_at=now,
+            scraped_at=now,
+            query_used="acme",
+        )
+
+    reg.upsert_monitored_jobs_batch([
+        # Nurse Georgia cases
+        _mon("greenhouse:acme:101", "Registered Nurse", "Atlanta, Georgia"),
+        _mon("greenhouse:acme:102", "Nurse Practitioner", "Savannah, GA"),
+        _mon("greenhouse:acme:103", "Georgia Nurse Coordinator", "Remote"),
+        _mon("greenhouse:acme:104", "Registered Nurse", "Chicago, IL"),
+        _mon("greenhouse:acme:105", "Registered Nurse", "Remote", description="Hospital system in Georgia"),
+        _mon("greenhouse:acme:106", "Software Engineer", "Atlanta, Georgia"),
+        # Software Engineer Austin + Berlin false-positive check
+        _mon("greenhouse:acme:201", "Software Engineer", "Austin, TX"),
+        _mon("greenhouse:acme:202", "Senior Backend Engineer", "Austin, TX"),
+        _mon("greenhouse:acme:203", "Software Engineer", "Melbourne", company="Austin Health"),
+        _mon("greenhouse:acme:204", "Software Engineer", "Berlin, Germany"),
+        _mon("greenhouse:acme:205", "Accountant", "Austin, TX"),
+        # Pure tech/role ambiguous words must stay role-only (no location leakage)
+        _mon("greenhouse:acme:301", "Senior Java Developer", "London, UK"),
+        _mon("greenhouse:acme:302", "Office Manager", "Java, Indonesia", description="Supports engineering teams"),
+        _mon("greenhouse:acme:303", "Lead Software Engineer", "Berlin, Germany"),
+        _mon("greenhouse:acme:304", "Junior Engineer", "Berlin, Germany", description="Reports to tech lead"),
+        _mon("greenhouse:acme:305", "Accountant", "Lead, SD", description="Uses lead accounting tools"),
+        # Jordan alone + case-sensitive Indiana abbr check
+        _mon("greenhouse:acme:401", "Accountant", "Amman, Jordan"),
+        _mon("greenhouse:acme:402", "Jordan Brand Manager", "Portland, OR"),
+        _mon("greenhouse:acme:403", "Product Manager", "Remote", company="Jordan"),
+        _mon("greenhouse:acme:404", "Accountant", "Lagos, Nigeria"),
+        _mon("greenhouse:acme:501", "Staff Nurse", "Indianapolis, IN"),
+        _mon("greenhouse:acme:502", "Staff Nurse", "Based in Berlin"),
+    ])
+
+    orchestrator = SearchOrchestrator()
+    fake_scraper = MyJobMagScraper()
+    monkeypatch.setattr(sp_mod, "NIGERIAN_SCRAPERS", [fake_scraper])
+
+    live_nurse = _make_listing("mjm:live1", "Registered Nurse", "Atlanta, Georgia")
+    live_nurse_chicago = _make_listing("mjm:live2", "Registered Nurse", "Chicago, IL")
+
+    async def fake_ng_search(scraper, params, client, relevance_query=None, parsed_loc=None):
+        listings = [live_nurse, live_nurse_chicago]
+        if hasattr(orchestrator, "_filter_by_relevance"):
+            rel_q = params.job_title if relevance_query is None else relevance_query
+            sig_params = set(orchestrator._filter_by_relevance.__code__.co_varnames)
+            if "parsed_loc" in sig_params and parsed_loc is not None:
+                listings = orchestrator._filter_by_relevance(rel_q, listings, parsed_loc=parsed_loc)
+            else:
+                listings = orchestrator._filter_by_relevance(rel_q, listings)
+        return scraper.site_name, listings, False
+
+    monkeypatch.setattr(orchestrator, "_search_nigerian_scraper", fake_ng_search)
+    async def _noop_direct(slugs, params, platforms, client):
+        return ("direct_board_routing", [], False)
+
+    monkeypatch.setattr(orchestrator, "_search_direct_boards", _noop_direct)
+
+    async def _collect(q: str, include_ng: bool = False) -> list[JobListing]:
+        _cache.clear()
+        out: list[JobListing] = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(404))) as client:
+            async for ev, payload in orchestrator.run(
+                SearchParams(job_title=q, include_nigerian_sites=include_ng),
+                client=client,
+            ):
+                if ev == "results":
+                    out.extend(payload.batch)
+        return out
+
+    # 1. Nurse Georgia: title reading + location reading (Georgia / GA) + live scraper filtering, no description leakage
+    nurse_ga = await _collect("Nurse Georgia", include_ng=True)
+    assert {j.id for j in nurse_ga} == {
+        "greenhouse:acme:101",
+        "greenhouse:acme:102",
+        "greenhouse:acme:103",
+        "mjm:live1",
+    }
+
+    # 2. Software Engineer Austin: Austin SWE, Tier 2d Austin Backend Engineer, company-qualified Austin Health; no Berlin SWE
+    swe_austin = await _collect("Software Engineer Austin")
+    assert {j.id for j in swe_austin} == {
+        "greenhouse:acme:201",
+        "greenhouse:acme:202",
+        "greenhouse:acme:203",
+    }
+
+    # 3. Java Developer: stays role-only, does not match non-Java roles even when location is "Java, Indonesia"
+    java_dev = await _collect("Java Developer")
+    assert "greenhouse:acme:301" in [j.id for j in java_dev]
+    assert "greenhouse:acme:302" not in [j.id for j in java_dev]
+
+    # 4. Lead Engineer: stays role-only, does not match Junior Engineer or "Lead, SD" accountant
+    lead_eng = await _collect("Lead Engineer")
+    lead_ids = [j.id for j in lead_eng]
+    assert "greenhouse:acme:303" in lead_ids
+    assert "greenhouse:acme:304" not in lead_ids
+    assert "greenhouse:acme:305" not in lead_ids
+
+    # 5. Jordan alone: Jordan Brand Manager + company Jordan (Tier 1) + Amman, Jordan location-only (Tier 2); excludes Lagos
+    jordan = await _collect("Jordan")
+    assert {j.id for j in jordan} == {
+        "greenhouse:acme:401",
+        "greenhouse:acme:402",
+        "greenhouse:acme:403",
+    }
+    jordan_ids = [j.id for j in jordan]
+    assert jordan_ids.index("greenhouse:acme:402") < jordan_ids.index("greenhouse:acme:401")
+    assert jordan_ids.index("greenhouse:acme:403") < jordan_ids.index("greenhouse:acme:401")
+
+    # 6. Case-sensitive US state abbr check: "Nurse Indiana" matches "Indianapolis, IN", NOT "Based in Berlin"
+    nurse_in = await _collect("Nurse Indiana")
+    assert [j.id for j in nurse_in] == ["greenhouse:acme:501"]

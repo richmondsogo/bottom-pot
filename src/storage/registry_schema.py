@@ -775,24 +775,50 @@ def build_monitored_search_plan(
     pg_tsquery = ""
     pg_or_tsquery = ""
     fts_query_str = ""
+    fts_or_query_str = ""
     if relevance_active and query_units:
         pg_clauses: list[str] = []
         pg_unit_clauses: list[str] = []
         fts_clauses: list[str] = []
+        fts_unit_clauses: list[str] = []
         for u_collapsed, u_parts in query_units:
             u_c_pg = _pg_or_variants(u_collapsed)
+            u_c_fts = _fts_or_variants(u_collapsed)
             if len(u_parts) > 1:
                 u_p_pg = [_pg_or_variants(p) for p in u_parts if _pg_or_variants(p)]
+                u_p_fts = [_fts_or_variants(p) for p in u_parts if _fts_or_variants(p)]
                 if u_c_pg and len(u_p_pg) > 1:
                     pg_unit_clauses.append(f"({u_c_pg} | ({' & '.join(u_p_pg)}))")
                 elif u_c_pg:
                     pg_unit_clauses.append(u_c_pg)
-            elif u_c_pg:
-                pg_unit_clauses.append(u_c_pg)
+                if u_c_fts and len(u_p_fts) > 1:
+                    fts_unit_clauses.append(f"({u_c_fts} OR ({' AND '.join(u_p_fts)}))")
+                elif u_c_fts:
+                    fts_unit_clauses.append(u_c_fts)
+            elif u_c_pg or u_c_fts:
+                if u_c_pg:
+                    pg_unit_clauses.append(u_c_pg)
+                if u_c_fts:
+                    fts_unit_clauses.append(u_c_fts)
         if len(pg_unit_clauses) >= 2:
             related_clauses = _related_role_pg_clauses(query)
             combined_or = list(dict.fromkeys([*pg_unit_clauses, *related_clauses]))
             pg_or_tsquery = " | ".join(combined_or)
+        if len(fts_unit_clauses) >= 2:
+            related_fts = [
+                c.replace(":*", "").replace(" & ", " AND ")
+                for c in _related_role_pg_clauses(query)
+            ]
+            # Convert simple pg token form (`word`) to `"word"*` FTS5 prefix terms.
+            formatted_fts: list[str] = []
+            for expr in related_fts:
+                if expr.startswith("(") and " AND " in expr:
+                    inner = expr[1:-1].split(" AND ")
+                    formatted_fts.append("(" + " AND ".join(f'"{t.strip()}"*' for t in inner) + ")")
+                else:
+                    formatted_fts.append(f'"{expr.strip()}"*')
+            combined_fts_or = list(dict.fromkeys([*fts_unit_clauses, *formatted_fts]))
+            fts_or_query_str = " OR ".join(combined_fts_or)
 
         idx_u = 0
         while idx_u < len(query_units):
@@ -899,6 +925,7 @@ def build_monitored_search_plan(
         "pg_tsquery": pg_tsquery,
         "pg_or_tsquery": pg_or_tsquery,
         "fts_query_str": fts_query_str,
+        "fts_or_query_str": fts_or_query_str,
         "like_clauses": like_clauses,
         "like_params": like_params,
         "compound_clauses": compound_clauses,

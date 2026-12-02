@@ -17,7 +17,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncGenerator, Awaitable, Callable
-from urllib.parse import quote
 
 import httpx
 from loguru import logger
@@ -28,16 +27,7 @@ from src.ats.ats_url_parser import (
     SUPPORTED_ATS_PATTERNS,
     ParsedATSUrl,
     canonicalize_recognized_greenhouse_url,
-    parse_ashby_board_root_url,
     parse_ats_url,
-    parse_greenhouse_board_root_url,
-    parse_lever_board_root_url,
-    parse_personio_board_root_url,
-    parse_pinpoint_board_root_url,
-    parse_recruitee_board_root_url,
-    parse_smartrecruiters_board_root_url,
-    parse_teamtailor_board_root_url,
-    parse_workable_board_root_url,
 )
 from src.ats.direct_board_router import (
     extract_company_slug_candidates,
@@ -69,6 +59,7 @@ from src.core.observability import (
 from src.core.settings import SERPER_ENDPOINT, settings
 from src.discovery.board_registration import (
     begin_board_candidate_batch,
+    candidate_from_board_root_url,
     candidates_from_direct_board_listings,
     candidates_from_enriched_listings,
     end_board_candidate_batch,
@@ -80,9 +71,14 @@ from src.discovery.pipeline_helpers import (
     is_google_redirect_url,
     is_teamtailor_custom_job_candidate,
     resolve_teamtailor_candidate,
+    sort_listings_by_relevance_and_freshness,
 )
 from src.discovery.query_builder import build_ats_queries
-from src.discovery.query_location import prepare_search_params_with_location
+from src.discovery.query_location import (
+    ParsedQueryLocation,
+    filter_and_rank_with_location_reading,
+    prepare_search_params_with_location,
+)
 from src.discovery.search_canonicalizer import (
     SingleFlightEntry,
     SingleFlightRegistry,
@@ -107,12 +103,9 @@ from src.extraction.extraction_outcome import (
     map_status_or_exception_to_outcome,
     sanitize_error_text,
 )
-from src.extraction.field_normalizer import humanize_slug
-from src.extraction.freshness import compute_freshness, freshness_rank_key
 from src.extraction.relevance_classifier import (
     RelevanceResult,
     filter_and_rank_by_relevance,
-    relevance_tier,
 )
 from src.extraction.url_selection import sanitize_listing_urls
 from src.safety.url_safety import create_ssrf_safe_async_client
@@ -196,35 +189,13 @@ def _cache_set(key: str, entry: CacheEntry) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _sort_by_posted_at(listings: list[JobListing], query: str | None = None) -> list[JobListing]:
+def _sort_by_posted_at(
+    listings: list[JobListing],
+    query: str | None = None,
+    parsed_loc: ParsedQueryLocation | None = None,
+) -> list[JobListing]:
     """Refresh derived freshness tiers and sort by relevance tier (when filtering) then freshness."""
-    for item in listings:
-        item.freshness = compute_freshness(
-            posted_at=item.posted_at,
-            first_seen_at=item.first_seen_at,
-            evergreen_signal=item.evergreen_signal,
-            explicit_freshness=item.freshness,
-        )
-
-    use_relevance = bool(
-        query
-        and query.strip()
-        and settings.relevance_mode.strip().lower() != "off"
-    )
-
-    def sort_key(item: JobListing) -> tuple[int, int, float]:
-        if use_relevance:
-            rel_t, _ = relevance_tier(query or "", item.title or "", company=item.company)
-            rel_rank = rel_t if rel_t is not None else 3
-        else:
-            rel_rank = 0
-        tier_rank = freshness_rank_key(item)
-        if not item.posted_at:
-            return (rel_rank, tier_rank, float("inf"))
-        dt = item.posted_at if item.posted_at.tzinfo is not None else item.posted_at.replace(tzinfo=timezone.utc)
-        return (rel_rank, tier_rank, -dt.timestamp())
-
-    return sorted(listings, key=sort_key)
+    return sort_listings_by_relevance_and_freshness(listings, query=query, parsed_loc=parsed_loc)
 
 
 _DEFAULT_PROBE_DIRECT_BOARDS = probe_direct_boards
@@ -327,34 +298,9 @@ class SearchOrchestrator:
                 url, parsed, prefetched = resolved
 
         if parsed is None:
-            _root_specs = {
-                "greenhouse": (parse_greenhouse_board_root_url, "https://boards.greenhouse.io/{slug}"),
-                "lever": (parse_lever_board_root_url, "https://jobs.lever.co/{slug}"),
-                "ashby": (parse_ashby_board_root_url, "https://jobs.ashbyhq.com/{q}"),
-                "workable": (parse_workable_board_root_url, "https://apply.workable.com/{q}"),
-                "recruitee": (parse_recruitee_board_root_url, "https://{q}.recruitee.com"),
-                "smartrecruiters": (parse_smartrecruiters_board_root_url, "https://jobs.smartrecruiters.com/{q}"),
-                "teamtailor": (parse_teamtailor_board_root_url, "https://{q}.teamtailor.com"),
-                "personio": (parse_personio_board_root_url, "https://{q}.jobs.personio.com"),
-                "pinpointhq": (parse_pinpoint_board_root_url, "https://{q}.pinpointhq.com"),
-            }
-            spec = _root_specs.get(platform)
-            if spec is not None:
-                root_parser, url_tmpl = spec
-                slug = root_parser(url)
-                if slug:
-                    from src.storage.registry_schema import BoardCandidateInput
-
-                    await record_board_candidate_async(
-                        BoardCandidateInput(
-                            ats_provider=platform,
-                            board_token=slug,
-                            company_name=humanize_slug(slug) or slug,
-                            source_url=url,
-                            board_url=url_tmpl.format(slug=slug, q=quote(slug, safe="-_.~")),
-                        ),
-                        registry=company_board_registry,
-                    )
+            root_cand = candidate_from_board_root_url(platform, url)
+            if root_cand is not None:
+                await record_board_candidate_async(root_cand, registry=company_board_registry)
             if platform in SUPPORTED_ATS_PATTERNS:
                 logger.debug(f"[{platform}] Dropping non-job URL: {url}")
                 dropped = self._active_dropped()
@@ -440,6 +386,7 @@ class SearchOrchestrator:
         stats: SearchRunStats | None = None,
         is_halted: Callable[[], bool] | None = None,
         relevance_query: str | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Executes Serper search for one ATS platform, parses URLs,
@@ -640,12 +587,18 @@ class SearchOrchestrator:
                 break
 
         effective_rel_query = params.job_title if relevance_query is None else relevance_query
-        listings = self._filter_by_relevance(effective_rel_query, listings)
+        listings = self._filter_by_relevance(effective_rel_query, listings, parsed_loc=parsed_loc)
         for cand in candidates_from_enriched_listings(listings):
             await record_board_candidate_async(cand, registry=company_board_registry)
         return (platform, listings, serper_used)
 
-    def _filter_by_relevance(self, query: str, listings: list[JobListing]) -> list[JobListing]:
+    def _filter_by_relevance(
+        self,
+        query: str,
+        listings: list[JobListing],
+        *,
+        parsed_loc: ParsedQueryLocation | None = None,
+    ) -> list[JobListing]:
         """Filters and ranks listings using the shared title-first relevance gate."""
         def _on_drop(job: JobListing, res: RelevanceResult) -> None:
             logger.info(
@@ -653,6 +606,13 @@ class SearchOrchestrator:
             )
             self._record_provider_outcome(job.provider, ExtractionOutcome.NOT_FOUND)
 
+        if parsed_loc is not None and parsed_loc.ambiguous_place_reading is not None:
+            return filter_and_rank_with_location_reading(
+                parsed_loc,
+                listings,
+                mode=settings.relevance_mode,
+                on_drop=_on_drop,
+            )
         return filter_and_rank_by_relevance(
             query,
             listings,
@@ -666,6 +626,7 @@ class SearchOrchestrator:
         params: SearchParams,
         client: httpx.AsyncClient,
         relevance_query: str | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """Execute one Nigerian scraper without failing the whole search."""
         try:
@@ -681,7 +642,7 @@ class SearchOrchestrator:
 
             self._record_provider_outcome(scraper.site_name, result.outcome)
             effective_rel_query = params.job_title if relevance_query is None else relevance_query
-            listings = self._filter_by_relevance(effective_rel_query, listings)
+            listings = self._filter_by_relevance(effective_rel_query, listings, parsed_loc=parsed_loc)
             return (scraper.site_name, listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -708,6 +669,7 @@ class SearchOrchestrator:
         listings: list[JobListing],
         slugs: list[str],
         params: SearchParams,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> list[JobListing]:
         """Register verified direct-board discoveries and apply optional role relevance."""
         if not listings:
@@ -721,7 +683,7 @@ class SearchOrchestrator:
         query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
         role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
         if role_keywords:
-            return self._filter_by_relevance(params.job_title, listings)
+            return self._filter_by_relevance(params.job_title, listings, parsed_loc=parsed_loc)
         return listings
 
     async def _run_single_direct_probe(
@@ -732,6 +694,7 @@ class SearchOrchestrator:
         params: SearchParams,
         client: httpx.AsyncClient,
         misses_out: list[tuple[str, str, str]],
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """Probe one ``(provider, slug)`` board and record cacheable 404/NXDOMAIN misses."""
         try:
@@ -740,7 +703,9 @@ class SearchOrchestrator:
                 misses_out.append((res.provider, res.slug, res.cacheable_miss_reason))
             if not res.listings:
                 return ("direct_board_routing", [], False)
-            filtered = await self._finalize_direct_board_listings(res.listings, slugs, params)
+            filtered = await self._finalize_direct_board_listings(
+                res.listings, slugs, params, parsed_loc=parsed_loc
+            )
             return ("direct_board_routing", filtered, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -754,6 +719,7 @@ class SearchOrchestrator:
         params: SearchParams,
         platforms: list[str] | None,
         client: httpx.AsyncClient,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Directly probe public ATS boards for candidate company slugs across monitorable
@@ -761,7 +727,8 @@ class SearchOrchestrator:
         """
         try:
             listings = await probe_direct_boards(slugs, client, platforms=platforms)
-            listings = await self._finalize_direct_board_listings(listings, slugs, params)
+            filtered = self._finalize_direct_board_listings(listings, slugs, params, parsed_loc=parsed_loc)
+            listings = await filtered
             return ("direct_board_routing", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -774,6 +741,7 @@ class SearchOrchestrator:
         params: SearchParams,
         platforms: list[str] | None,
         stats: SearchRunStats | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Query persistent monitored jobs store for matching jobs.
@@ -795,14 +763,19 @@ class SearchOrchestrator:
                 "exclude_keywords": params.exclude_keywords if params.exclude_keywords else None,
                 "limit": requested_limit,
             }
-            if "raise_on_error" in inspect.signature(company_board_registry.search_monitored_jobs).parameters:
+            reg_params = inspect.signature(company_board_registry.search_monitored_jobs).parameters
+            if "raise_on_error" in reg_params:
                 search_kwargs["raise_on_error"] = True
+            if "parsed_location" in reg_params and parsed_loc is not None:
+                search_kwargs["parsed_location"] = parsed_loc
             listings = await call_storage_offload(
                 company_board_registry,
                 company_board_registry.search_monitored_jobs,
                 **search_kwargs,
             )
-            listings = self._filter_by_relevance(params.job_title, listings)[:requested_limit]
+            listings = self._filter_by_relevance(
+                params.job_title, listings, parsed_loc=parsed_loc
+            )[:requested_limit]
             return ("monitored_store", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -843,7 +816,9 @@ class SearchOrchestrator:
             cached_entry = _cache_get(cache_key)
             if cached_entry:
                 logger.info(f"Cache hit for query: {canon_params.job_title}")
-                sorted_results = _sort_by_posted_at(cached_entry.results, query=parsed_loc_outer.role_query)
+                sorted_results = _sort_by_posted_at(
+                    cached_entry.results, query=parsed_loc_outer.role_query, parsed_loc=parsed_loc_outer
+                )
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -885,7 +860,9 @@ class SearchOrchestrator:
                 if not leader_ok or flight_entry.result is None:
                     continue
                 res = flight_entry.result
-                sorted_results = _sort_by_posted_at(list(res.results), query=parsed_loc_outer.role_query)
+                sorted_results = _sort_by_posted_at(
+                    list(res.results), query=parsed_loc_outer.role_query, parsed_loc=parsed_loc_outer
+                )
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -1008,6 +985,8 @@ class SearchOrchestrator:
                         kwargs["is_halted"] = lambda: len(all_collected) >= effective_max_results
                     if "relevance_query" in sig.parameters:
                         kwargs["relevance_query"] = parsed_loc.role_query
+                    if "parsed_loc" in sig.parameters:
+                        kwargs["parsed_loc"] = parsed_loc
                     t = asyncio.create_task(
                         _bounded_task(
                             self._search_ats_serper(
@@ -1026,7 +1005,11 @@ class SearchOrchestrator:
             if platforms is None or len(platforms) > 0:
                 monitored_store_started_at = time.monotonic()
                 mon_sig = inspect.signature(self._search_monitored_store)
-                mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
+                mon_kwargs: dict[str, object] = {}
+                if "stats" in mon_sig.parameters:
+                    mon_kwargs["stats"] = stats
+                if "parsed_loc" in mon_sig.parameters:
+                    mon_kwargs["parsed_loc"] = parsed_loc
                 t_mon = asyncio.create_task(
                     _bounded_task(
                         self._search_monitored_store(monitored_params, platforms, **mon_kwargs),
@@ -1043,11 +1026,11 @@ class SearchOrchestrator:
             if params.include_nigerian_sites:
                 platforms_lower = set(platforms) if platforms is not None else None
                 ng_sig = inspect.signature(self._search_nigerian_scraper)
-                ng_kwargs = (
-                    {"relevance_query": parsed_loc.role_query}
-                    if "relevance_query" in ng_sig.parameters
-                    else {}
-                )
+                ng_kwargs: dict[str, object] = {}
+                if "relevance_query" in ng_sig.parameters:
+                    ng_kwargs["relevance_query"] = parsed_loc.role_query
+                if "parsed_loc" in ng_sig.parameters:
+                    ng_kwargs["parsed_loc"] = parsed_loc
                 for scraper in NIGERIAN_SCRAPERS:
                     if platforms_lower is not None:
                         s_low = scraper.site_name.lower()
@@ -1075,9 +1058,13 @@ class SearchOrchestrator:
                 if is_mocked_direct:
                     direct_board_started_at = time.monotonic()
                     live_lanes_ran = True
+                    dir_sig = inspect.signature(self._search_direct_boards)
+                    dir_kwargs = {"parsed_loc": parsed_loc} if "parsed_loc" in dir_sig.parameters else {}
                     t = asyncio.create_task(
                         _bounded_task(
-                            self._search_direct_boards(company_slugs, monitored_params, platforms, http_client),
+                            self._search_direct_boards(
+                                company_slugs, monitored_params, platforms, http_client, **dir_kwargs
+                            ),
                             settings.provider_timeout_direct_boards_seconds,
                         )
                     )
@@ -1118,6 +1105,7 @@ class SearchOrchestrator:
                                         monitored_params,
                                         http_client,
                                         direct_probe_misses,
+                                        parsed_loc=parsed_loc,
                                     ),
                                     settings.provider_timeout_direct_boards_seconds,
                                 )
@@ -1256,6 +1244,7 @@ class SearchOrchestrator:
                                 batch_to_emit = _sort_by_posted_at(
                                     upgraded_items + new_items_to_add,
                                     query=parsed_loc.role_query,
+                                    parsed_loc=parsed_loc,
                                 )
                                 if batch_to_emit:
                                     projected_batch = (
@@ -1401,7 +1390,7 @@ class SearchOrchestrator:
             )
 
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
-            final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query)
+            final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query, parsed_loc=parsed_loc)
             provider_outcomes_summary = self._build_provider_outcomes_summary()
             unavailable_source_count = len(
                 stats.unavailable_sources

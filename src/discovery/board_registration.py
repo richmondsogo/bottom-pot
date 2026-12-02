@@ -11,13 +11,56 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
-from src.ats.ats_url_parser import is_valid_board_slug, parse_ats_url
+from src.ats.ats_url_parser import (
+    is_valid_board_slug,
+    parse_ashby_board_root_url,
+    parse_ats_url,
+    parse_greenhouse_board_root_url,
+    parse_lever_board_root_url,
+    parse_personio_board_root_url,
+    parse_pinpoint_board_root_url,
+    parse_recruitee_board_root_url,
+    parse_smartrecruiters_board_root_url,
+    parse_teamtailor_board_root_url,
+    parse_workable_board_root_url,
+)
 from src.core.models import JobListing
 from src.discovery.search_resilience import call_storage_offload
+from src.extraction.field_normalizer import humanize_slug
 from src.storage.company_board_registry import company_board_registry
 from src.storage.registry_schema import BoardCandidateInput
+
+_BOARD_ROOT_SPECS: dict[str, tuple[Callable[[str], str | None], str]] = {
+    "greenhouse": (parse_greenhouse_board_root_url, "https://boards.greenhouse.io/{slug}"),
+    "lever": (parse_lever_board_root_url, "https://jobs.lever.co/{slug}"),
+    "ashby": (parse_ashby_board_root_url, "https://jobs.ashbyhq.com/{q}"),
+    "workable": (parse_workable_board_root_url, "https://apply.workable.com/{q}"),
+    "recruitee": (parse_recruitee_board_root_url, "https://{q}.recruitee.com"),
+    "smartrecruiters": (parse_smartrecruiters_board_root_url, "https://jobs.smartrecruiters.com/{q}"),
+    "teamtailor": (parse_teamtailor_board_root_url, "https://{q}.teamtailor.com"),
+    "personio": (parse_personio_board_root_url, "https://{q}.jobs.personio.com"),
+    "pinpointhq": (parse_pinpoint_board_root_url, "https://{q}.pinpointhq.com"),
+}
+
+
+def candidate_from_board_root_url(platform: str, url: str) -> BoardCandidateInput | None:
+    """Build a ``BoardCandidateInput`` when *url* is a recognized ATS board root page."""
+    spec = _BOARD_ROOT_SPECS.get(platform)
+    if spec is None:
+        return None
+    root_parser, url_tmpl = spec
+    slug = root_parser(url)
+    if not slug:
+        return None
+    return BoardCandidateInput(
+        ats_provider=platform,
+        board_token=slug,
+        company_name=humanize_slug(slug) or slug,
+        source_url=url,
+        board_url=url_tmpl.format(slug=slug, q=quote(slug, safe="-_.~")),
+    )
 
 _CURRENT_BOARD_CANDIDATES: ContextVar[list[BoardCandidateInput] | None] = ContextVar(
     "_CURRENT_BOARD_CANDIDATES",
