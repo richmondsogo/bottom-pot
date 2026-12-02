@@ -34,6 +34,7 @@ from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_
 from src.storage.monitored_search import execute_monitored_jobs_search
 from src.storage.registry_schema import (
     BoardCandidateInput,
+    deserialize_monitored_job,
     ensure_postgres_registry_schema,
     execute_company_boards_batch_upsert,
     execute_monitored_jobs_batch_upsert,
@@ -1146,10 +1147,20 @@ class CompanyBoardRegistry:
         """Fetch a single monitored job listing from the durable store by canonical ID."""
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute("SELECT canonical_json FROM monitored_jobs WHERE job_id = ?", (job_id,))
+                cursor = conn.execute(
+                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at "
+                    "FROM monitored_jobs WHERE job_id = ?",
+                    (job_id,),
+                )
                 row = cursor.fetchone()
                 if row and row[0]:
-                    return JobListing.model_validate_json(row[0])
+                    return deserialize_monitored_job(
+                        row[0],
+                        description=row[1],
+                        requirements=row[2],
+                        first_discovered_at=row[3],
+                        last_checked_at=row[4],
+                    )
         except SafetyError:
             raise
         except DB_ERRORS as exc:
@@ -1193,7 +1204,7 @@ class CompanyBoardRegistry:
             with self._get_connection() as conn:
                 rows = conn.execute(
                     """
-                    SELECT job_id, canonical_json, last_checked_at
+                    SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at
                     FROM monitored_jobs
                     WHERE board_id = ? AND status = 'active'
                     """,
@@ -1204,7 +1215,13 @@ class CompanyBoardRegistry:
                     if not raw_json:
                         continue
                     try:
-                        listing = JobListing.model_validate_json(raw_json)
+                        listing = deserialize_monitored_job(
+                            raw_json,
+                            description=row[3] if len(row) > 3 else None,
+                            requirements=row[4] if len(row) > 4 else None,
+                            first_discovered_at=row[5] if len(row) > 5 else None,
+                            last_checked_at=last_checked_val,
+                        )
                     except (ValueError, TypeError):
                         continue
                     jobs[str(job_id_val)] = (listing, float(last_checked_val or 0.0))

@@ -7,11 +7,64 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from src.ats.ats_url_parser import is_valid_board_slug
 from src.core.models import JobListing
 from src.extraction.field_normalizer import humanize_slug
+
+_SLIM_CANONICAL_EXCLUDE_FIELDS: frozenset[str] = frozenset(
+    {
+        "description",
+        "requirements",
+        "field_evidence",
+        "scraped_at",
+        "first_seen_at",
+        "last_verified_at",
+        "freshness",
+    }
+)
+
+
+def serialize_slim_canonical_json(job: JobListing) -> str:
+    """Serialize non-column JobListing metadata without duplicating description, requirements, or field_evidence."""
+    payload = job.model_dump(
+        mode="json",
+        exclude=_SLIM_CANONICAL_EXCLUDE_FIELDS,
+        exclude_none=True,
+    )
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def deserialize_monitored_job(
+    raw_json: str,
+    *,
+    description: str | None = None,
+    requirements: str | None = None,
+    first_discovered_at: float | None = None,
+    last_checked_at: float | None = None,
+) -> JobListing:
+    """Reconstruct a full JobListing from slim (or legacy full) canonical_json + dedicated SQL columns."""
+    data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        raise ValueError("monitored_jobs.canonical_json must be a JSON object")
+    if "description" not in data and description is not None:
+        data["description"] = description
+    if "requirements" not in data and requirements is not None:
+        data["requirements"] = requirements
+    if "scraped_at" not in data:
+        ts = (
+            float(last_checked_at)
+            if last_checked_at is not None and float(last_checked_at) > 0
+            else (
+                float(first_discovered_at)
+                if first_discovered_at is not None and float(first_discovered_at) > 0
+                else time.time()
+            )
+        )
+        data["scraped_at"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return JobListing.model_validate(data)
 
 
 @dataclass
@@ -270,22 +323,6 @@ def extract_monitored_job_fields(job: JobListing) -> dict[str, Any]:
     source_url = job.source_url or job.apply_url or ""
     apply_url = job.apply_url or job.source_url or ""
     confidence = float(job.extraction_confidence) if job.extraction_confidence is not None else None
-    evidence_str: str | None = None
-    if job.field_evidence:
-        if isinstance(job.field_evidence, list):
-            evidence_list = [
-                (v.model_dump() if hasattr(v, "model_dump") else v)
-                for v in job.field_evidence
-            ]
-            evidence_str = json.dumps(evidence_list)
-        elif isinstance(job.field_evidence, dict):
-            evidence_dict = {
-                k: (v.model_dump() if hasattr(v, "model_dump") else v)
-                for k, v in job.field_evidence.items()
-            }
-            evidence_str = json.dumps(evidence_dict)
-        else:
-            evidence_str = str(job.field_evidence)
 
     return {
         "job_id": job_id,
@@ -303,8 +340,8 @@ def extract_monitored_job_fields(job: JobListing) -> dict[str, Any]:
         "source_url": source_url,
         "apply_url": apply_url,
         "confidence": confidence,
-        "evidence_str": evidence_str,
-        "canonical_json": job.model_dump_json(),
+        "evidence_str": None,
+        "canonical_json": serialize_slim_canonical_json(job),
     }
 
 

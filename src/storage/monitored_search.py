@@ -25,7 +25,7 @@ from src.extraction.freshness import (
 )
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
 from src.storage.db_conn import DB_ERRORS
-from src.storage.registry_schema import build_monitored_search_plan
+from src.storage.registry_schema import build_monitored_search_plan, deserialize_monitored_job
 
 
 @dataclass
@@ -402,13 +402,23 @@ def execute_monitored_jobs_search(
                     chunk = selected_ids[start : start + 200]
                     placeholders = ",".join("?" for _ in chunk)
                     rows = conn.execute(
-                        "SELECT m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at "
+                        "SELECT m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at, "
+                        "m.description, m.requirements "
                         f"FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
                         tuple(chunk),
                     ).fetchall()
-                    for job_id_raw, json_data, first_ts, checked_ts in rows:
+                    for row in rows:
+                        job_id_raw, json_data, first_ts, checked_ts = row[0], row[1], row[2], row[3]
+                        desc_val = row[4] if len(row) > 4 else None
+                        req_val = row[5] if len(row) > 5 else None
                         try:
-                            job = JobListing.model_validate_json(json_data)
+                            job = deserialize_monitored_job(
+                                json_data,
+                                description=desc_val,
+                                requirements=req_val,
+                                first_discovered_at=first_ts,
+                                last_checked_at=checked_ts,
+                            )
                         except (ValueError, TypeError):
                             continue
                         hydrated_by_id[str(job_id_raw).strip()] = hydrate_listing_freshness(
