@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -28,13 +29,19 @@ from src.storage.sqlite_conn import managed_sqlite_connection
 from src.storage.subscriptions import ensure_subscriptions_table
 
 URL_CACHE_VERSION: str = "v3"
+BOARD_PROBE_NEGATIVE_CACHE_PREFIX: str = "board-neg-v1:"
+BOARD_PROBE_NEGATIVE_CACHE_TTL_SECONDS: float = 7.0 * 86400.0
+
+
+def _board_probe_neg_key(provider: str, slug: str) -> str:
+    return f"{BOARD_PROBE_NEGATIVE_CACHE_PREFIX}{provider.strip().lower()}:{slug.strip().lower()}"
 
 
 def _serialize_url_cache_listing(listing: JobListing) -> str:
-    """Serialize a JobListing for url_cache with explicit schema version marker."""
-    data = json.loads(listing.model_dump_json())
+    """Serialize a JobListing for url_cache with explicit schema version marker (omitting bulky field_evidence)."""
+    data = listing.model_dump(mode="json", exclude={"field_evidence"}, exclude_none=True)
     data["_url_cache_version"] = URL_CACHE_VERSION
-    return json.dumps(data)
+    return json.dumps(data, separators=(",", ":"))
 
 
 def _deserialize_url_cache_listing(raw_json: str) -> JobListing | None:
@@ -59,13 +66,20 @@ class CacheStore:
         *,
         database_url: str | None = None,
         _defer_init: bool = False,
+        auto_migrate_postgres: bool = False,
     ):
         self._explicit_db_path = db_path is not None
         self._database_url = database_url
         self.db_path = db_path or settings.sqlite_db_path
+        self._budget_lock = threading.Lock()
         self._initialized = False
+        self._auto_migrate_postgres = auto_migrate_postgres
         if not _defer_init:
             self._ensure_db()
+
+    def ensure_schema(self) -> None:
+        """Explicitly create cache tables (intended for setup/migration tooling, not runtime cold starts)."""
+        self._ensure_db(allow_postgres_ddl=True)
 
     def _active_pg_url(self) -> str | None:
         if self._database_url:
@@ -86,9 +100,12 @@ class CacheStore:
         with managed_sqlite_connection(self.db_path, operation=operation) as conn:  # type: ignore[arg-type]
             yield conn
 
-    def _ensure_db(self) -> None:
+    def _ensure_db(self, *, allow_postgres_ddl: bool = False) -> None:
         pg_url = self._active_pg_url()
         if pg_url:
+            if not allow_postgres_ddl and not self._auto_migrate_postgres:
+                self._initialized = True
+                return
             try:
                 with self._get_connection(operation="migrate") as conn:
                     conn.execute(
@@ -118,6 +135,12 @@ class CacheStore:
                             expires_at DOUBLE PRECISION NOT NULL
                         )
                         """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_url_cache_expires_at ON url_cache(expires_at)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache(expires_at)"
                     )
                     ensure_subscriptions_table(conn)
                     conn.commit()
@@ -159,6 +182,12 @@ class CacheStore:
                     )
                     """
                 )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_url_cache_expires_at ON url_cache(expires_at)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache(expires_at)"
+                )
                 conn.commit()
             self._initialized = True
         except SafetyError:
@@ -184,6 +213,45 @@ class CacheStore:
         except DB_ERRORS as exc:
             logger.debug(f"Serper cache lookup failed for {key}: {exc}")
         return None
+
+    def get_serper_cache_batch(self, keys: list[str] | tuple[str, ...]) -> dict[str, dict]:
+        """Fetch unexpired Serper cache payloads for multiple keys in one DB checkout."""
+        ordered_keys = list(dict.fromkeys(k for k in keys if k))
+        if not ordered_keys:
+            return {}
+
+        if (
+            "get_serper_cache" in self.__dict__
+            or type(self).get_serper_cache is not CacheStore.get_serper_cache
+        ):
+            hits: dict[str, dict] = {}
+            for key in ordered_keys:
+                cached = self.get_serper_cache(key)
+                if cached is not None:
+                    hits[key] = cached
+            return hits
+
+        hits = {}
+        try:
+            now = time.time()
+            with self._get_connection() as conn:
+                for start in range(0, len(ordered_keys), 200):
+                    chunk = ordered_keys[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT key, response_json FROM serper_cache WHERE key IN ({placeholders}) AND expires_at > ?",
+                        tuple(chunk + [now]),
+                    ).fetchall()
+                    for stored_key, raw_json in rows:
+                        try:
+                            hits[str(stored_key)] = json.loads(raw_json)
+                        except (ValueError, TypeError):
+                            continue
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch Serper cache lookup failed: {exc}")
+        return hits
 
     def set_serper_cache(
         self,
@@ -232,6 +300,157 @@ class CacheStore:
             logger.debug(f"Failed to get daily budget count: {exc}")
             return 0
 
+    def _reserve_daily_budget_impl(
+        self,
+        requested: int,
+        budget_limit: int | None = None,
+        day_utc: str | None = None,
+    ) -> tuple[int, int]:
+        if requested <= 0:
+            return (0, 0)
+        limit = budget_limit if budget_limit is not None else settings.serper_daily_budget
+        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        try:
+            with self._budget_lock:
+                with self._get_connection() as conn:
+                    if getattr(conn, "is_postgres", False):
+                        conn.execute(
+                            """
+                            INSERT INTO serper_daily_budget (day_utc, call_count)
+                            VALUES (?, 0)
+                            ON CONFLICT(day_utc) DO NOTHING
+                            """,
+                            (day,),
+                        )
+                        row = conn.execute(
+                            """
+                            UPDATE serper_daily_budget AS b
+                            SET call_count = b.call_count + LEAST(?, GREATEST(0, ? - b.call_count))
+                            FROM (
+                                SELECT day_utc, call_count AS prev_count
+                                FROM serper_daily_budget
+                                WHERE day_utc = ?
+                                FOR UPDATE
+                            ) AS old
+                            WHERE b.day_utc = old.day_utc
+                            RETURNING (b.call_count - old.prev_count) AS granted, b.call_count AS new_count
+                            """,
+                            (requested, limit, day),
+                        ).fetchone()
+                        conn.commit()
+                        if row:
+                            return (int(row[0]), int(row[1]))
+                        return (0, 0)
+
+                    if not getattr(conn, "in_transaction", False):
+                        conn.execute("BEGIN IMMEDIATE")
+                    cursor = conn.execute(
+                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
+                        (day,),
+                    )
+                    row = cursor.fetchone()
+                    current = int(row[0]) if row else 0
+                    granted = min(requested, max(0, limit - current))
+                    if granted <= 0:
+                        return (0, current)
+                    new_count = current + granted
+                    conn.execute(
+                        """
+                        INSERT INTO serper_daily_budget (day_utc, call_count)
+                        VALUES (?, ?)
+                        ON CONFLICT(day_utc) DO UPDATE SET call_count = serper_daily_budget.call_count + ?
+                        """,
+                        (day, granted, granted),
+                    )
+                    conn.commit()
+                    return (granted, new_count)
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.warning(f"Failed to reserve daily budget: {exc}")
+            return (requested, 0)
+
+    def reserve_daily_budget(
+        self,
+        requested: int = 1,
+        budget_limit: int | None = None,
+        day_utc: str | None = None,
+    ) -> tuple[int, int]:
+        """Atomically reserve up to ``requested`` Serper slots for ``day_utc``."""
+        if requested <= 0:
+            return (0, 0)
+        if (
+            "check_and_increment_daily_budget" in self.__dict__
+            or type(self).check_and_increment_daily_budget
+            is not CacheStore.check_and_increment_daily_budget
+        ):
+            granted = 0
+            last_count = 0
+            for _ in range(requested):
+                allowed, last_count = self.check_and_increment_daily_budget(
+                    budget_limit=budget_limit, day_utc=day_utc
+                )
+                if not allowed:
+                    break
+                granted += 1
+            return (granted, last_count)
+        return self._reserve_daily_budget_impl(
+            requested, budget_limit=budget_limit, day_utc=day_utc
+        )
+
+    def release_daily_budget(
+        self,
+        count: int,
+        day_utc: str | None = None,
+    ) -> int:
+        """Refund unused reserved Serper slots, clamping call_count at 0."""
+        if count <= 0:
+            return 0
+        if (
+            "check_and_increment_daily_budget" in self.__dict__
+            or type(self).check_and_increment_daily_budget
+            is not CacheStore.check_and_increment_daily_budget
+        ):
+            return 0
+        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        try:
+            with self._budget_lock:
+                with self._get_connection() as conn:
+                    if getattr(conn, "is_postgres", False):
+                        row = conn.execute(
+                            """
+                            UPDATE serper_daily_budget
+                            SET call_count = GREATEST(0, call_count - ?)
+                            WHERE day_utc = ?
+                            RETURNING call_count
+                            """,
+                            (count, day),
+                        ).fetchone()
+                        conn.commit()
+                        return int(row[0]) if row else 0
+
+                    if not getattr(conn, "in_transaction", False):
+                        conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        """
+                        UPDATE serper_daily_budget
+                        SET call_count = MAX(0, call_count - ?)
+                        WHERE day_utc = ?
+                        """,
+                        (count, day),
+                    )
+                    row = conn.execute(
+                        "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()
+                    conn.commit()
+                    return int(row[0]) if row else 0
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.warning(f"Failed to release daily budget: {exc}")
+            return 0
+
     def check_and_increment_daily_budget(
         self,
         budget_limit: int | None = None,
@@ -242,36 +461,10 @@ class CacheStore:
         Returns (allowed, current_count).
         If allowed is False, current_count has reached or exceeded budget_limit.
         """
-        limit = budget_limit if budget_limit is not None else settings.serper_daily_budget
-        day = day_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        try:
-            with self._get_connection() as conn:
-                cursor = conn.execute(
-                    "SELECT call_count FROM serper_daily_budget WHERE day_utc = ?",
-                    (day,),
-                )
-                row = cursor.fetchone()
-                current = int(row[0]) if row else 0
-
-                if current >= limit:
-                    return (False, current)
-
-                new_count = current + 1
-                conn.execute(
-                    """
-                    INSERT INTO serper_daily_budget (day_utc, call_count)
-                    VALUES (?, ?)
-                    ON CONFLICT(day_utc) DO UPDATE SET call_count = excluded.call_count
-                    """,
-                    (day, new_count),
-                )
-                conn.commit()
-                return (True, new_count)
-        except SafetyError:
-            raise
-        except DB_ERRORS as exc:
-            logger.warning(f"Failed to check/increment daily budget: {exc}")
-            return (True, 0)
+        granted, count = self._reserve_daily_budget_impl(
+            1, budget_limit=budget_limit, day_utc=day_utc
+        )
+        return (granted > 0, count)
 
     # ── Per-URL Cache ───────────────────────────────────────────────────────
 
@@ -583,6 +776,181 @@ class CacheStore:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"Batch URL cache set failed: {exc}")
+
+    def prune_expired_url_cache(self, *, now: float | None = None) -> int:
+        """Delete expired rows from ``url_cache`` and ``serper_cache`` and return deleted ``url_cache`` count."""
+        cutoff = float(now) if now is not None else time.time()
+        try:
+            with self._get_connection() as conn:
+                url_cur = conn.execute("DELETE FROM url_cache WHERE expires_at <= ?", (cutoff,))
+                deleted_urls = max(0, int(url_cur.rowcount or 0))
+                conn.execute("DELETE FROM serper_cache WHERE expires_at <= ?", (cutoff,))
+                conn.commit()
+                return deleted_urls
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Failed to prune expired url_cache rows: {exc}")
+            return 0
+
+    # ── Direct-Board Negative Probe Cache ───────────────────────────────────
+
+    def get_board_probe_negative_cache(
+        self,
+        provider: str,
+        slug: str,
+        *,
+        now: float | None = None,
+    ) -> str | None:
+        """Return cached deterministic absence reason for ``(provider, slug)`` if unexpired."""
+        clean_p = (provider or "").strip().lower()
+        clean_s = (slug or "").strip().lower()
+        if not clean_p or not clean_s:
+            return None
+        key = _board_probe_neg_key(clean_p, clean_s)
+        ts = time.time() if now is None else float(now)
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT response_json FROM serper_cache WHERE key = ? AND expires_at > ?",
+                    (key, ts),
+                ).fetchone()
+                if row:
+                    data = json.loads(row[0])
+                    if isinstance(data, dict):
+                        return str(data.get("reason") or "") or "miss"
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Board probe negative cache get failed for {key}: {exc}")
+        return None
+
+    def get_board_probe_negative_cache_batch(
+        self,
+        pairs: list[tuple[str, str]] | tuple[tuple[str, str], ...],
+        *,
+        now: float | None = None,
+    ) -> set[tuple[str, str]]:
+        """Batch lookup of unexpired negative-cached ``(provider, slug)`` board probes."""
+        norm_pairs: list[tuple[str, str]] = []
+        key_to_pair: dict[str, tuple[str, str]] = {}
+        for provider, slug in pairs:
+            clean_p = (provider or "").strip().lower()
+            clean_s = (slug or "").strip().lower()
+            if not clean_p or not clean_s:
+                continue
+            pair = (clean_p, clean_s)
+            key = _board_probe_neg_key(clean_p, clean_s)
+            if key not in key_to_pair:
+                key_to_pair[key] = pair
+                norm_pairs.append(pair)
+        if not key_to_pair:
+            return set()
+
+        ts = time.time() if now is None else float(now)
+        hits: set[tuple[str, str]] = set()
+        keys = list(key_to_pair.keys())
+        try:
+            with self._get_connection() as conn:
+                for start in range(0, len(keys), 200):
+                    chunk = keys[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT key FROM serper_cache WHERE key IN ({placeholders}) AND expires_at > ?",
+                        tuple(chunk + [ts]),
+                    ).fetchall()
+                    for (stored_key,) in rows:
+                        pair = key_to_pair.get(str(stored_key))
+                        if pair is not None:
+                            hits.add(pair)
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch board probe negative cache lookup failed: {exc}")
+        return hits
+
+    def set_board_probe_negative_cache(
+        self,
+        provider: str,
+        slug: str,
+        reason: str,
+        *,
+        ttl_seconds: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        self.set_board_probe_negative_cache_batch(
+            [(provider, slug, reason)],
+            ttl_seconds=ttl_seconds,
+            now=now,
+        )
+
+    def set_board_probe_negative_cache_batch(
+        self,
+        entries: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...],
+        *,
+        ttl_seconds: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Persist deterministic board probe misses (404 / NXDOMAIN only) with TTL."""
+        deduped: dict[str, tuple[str, str, str]] = {}
+        for provider, slug, reason in entries:
+            clean_p = (provider or "").strip().lower()
+            clean_s = (slug or "").strip().lower()
+            if not clean_p or not clean_s or not reason:
+                continue
+            deduped[_board_probe_neg_key(clean_p, clean_s)] = (clean_p, clean_s, reason)
+        if not deduped:
+            return
+
+        ttl = (
+            float(ttl_seconds)
+            if ttl_seconds is not None
+            else float(settings.direct_board_negative_cache_ttl_days) * 86400.0
+        )
+        if ttl <= 0:
+            return
+        ts = time.time() if now is None else float(now)
+        expires_at = ts + ttl
+        rows = [
+            (
+                key,
+                json.dumps({"provider": prov, "slug": slg, "reason": rsn}),
+                ts,
+                expires_at,
+            )
+            for key, (prov, slg, rsn) in deduped.items()
+        ]
+        try:
+            with self._get_connection() as conn:
+                if getattr(conn, "is_postgres", False):
+                    conn.execute_values(  # type: ignore[attr-defined]
+                        """
+                        INSERT INTO serper_cache (key, response_json, created_at, expires_at)
+                        VALUES %s
+                        ON CONFLICT(key) DO UPDATE SET
+                            response_json=excluded.response_json,
+                            created_at=excluded.created_at,
+                            expires_at=excluded.expires_at
+                        """,
+                        rows,
+                    )
+                else:
+                    conn.executemany(
+                        """
+                        INSERT INTO serper_cache (key, response_json, created_at, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            response_json=excluded.response_json,
+                            created_at=excluded.created_at,
+                            expires_at=excluded.expires_at
+                        """,
+                        rows,
+                    )
+                conn.commit()
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"Batch board probe negative cache set failed: {exc}")
 
     # ── Maintenance / Testing ───────────────────────────────────────────────
 

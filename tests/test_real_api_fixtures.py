@@ -490,6 +490,7 @@ async def test_replay_all_real_fixtures_against_golden_snapshots():
         assert new_json.get("evergreen_signal") is None
         golden_json.setdefault("first_seen_at", None)
         golden_json.setdefault("evergreen_signal", None)
+        golden_json.setdefault("listing_url", None)
         from src.extraction.domain_extractor import resolve_company_domain
         expected_domain, expected_domain_source = resolve_company_domain(
             provider=new_json.get("provider"),

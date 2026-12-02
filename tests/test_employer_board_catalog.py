@@ -237,7 +237,12 @@ class TestOfflineFixtureReplayAndResilience:
             yield
 
     @pytest.mark.anyio
-    async def test_replay_all_28_catalog_boards_dedup_and_12_country_eligibility(self, isolated_monitor):
+    async def test_replay_all_28_catalog_boards_dedup_and_12_country_eligibility(
+        self, isolated_monitor, monkeypatch: pytest.MonkeyPatch
+    ):
+        from src.providers.board_adapters import BOARD_ADAPTERS
+
+        monkeypatch.setattr(BOARD_ADAPTERS["workable"], "max_detail_fetches", None)
         reg, cache, monitor = isolated_monitor
         m54 = _load_manifest(MANIFEST_54_PATH)
         m55 = _load_manifest(MANIFEST_55_PATH)

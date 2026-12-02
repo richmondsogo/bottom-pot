@@ -513,10 +513,18 @@ def test_anonymous_search_stream_strips_operational_and_debug_fields():
     # Done event checks
     done_event = next(e for e in events if e[0] == "done")
     done_payload = done_event[1]
-    assert set(done_payload.keys()) == {"total", "incomplete", "partial"}
+    assert set(done_payload.keys()) == {
+        "total",
+        "incomplete",
+        "partial",
+        "timed_out",
+        "unavailable_source_count",
+    }
     assert done_payload["total"] == 1
     assert done_payload["incomplete"] is False
     assert done_payload["partial"] is False
+    assert done_payload["timed_out"] is False
+    assert done_payload["unavailable_source_count"] == 0
     for field in ADMIN_DONE_FIELDS:
         assert field not in done_payload
 
@@ -749,12 +757,24 @@ def test_incomplete_flag_behavior():
     user_exhausted_json = serialize_event_for_user("done", done_exhausted)
     assert user_exhausted_json is not None
     user_exhausted = json.loads(user_exhausted_json)
-    assert user_exhausted == {"total": 0, "incomplete": True, "partial": False}
+    assert user_exhausted == {
+        "total": 0,
+        "incomplete": True,
+        "partial": False,
+        "timed_out": False,
+        "unavailable_source_count": 0,
+    }
 
     user_normal_json = serialize_event_for_user("done", done_normal)
     assert user_normal_json is not None
     user_normal = json.loads(user_normal_json)
-    assert user_normal == {"total": 5, "incomplete": False, "partial": False}
+    assert user_normal == {
+        "total": 5,
+        "incomplete": False,
+        "partial": False,
+        "timed_out": False,
+        "unavailable_source_count": 0,
+    }
 
     # Admin payload uses model_dump_json() and does not have incomplete
     admin_exhausted = json.loads(done_exhausted.model_dump_json())
@@ -800,7 +820,13 @@ def test_anonymous_serialization_no_provider_outcomes_leak():
     user_json = serialize_event_for_user("done", done_with_outcomes)
     assert user_json is not None
     user_data = json.loads(user_json)
-    assert user_data == {"total": 12, "incomplete": False, "partial": True}
+    assert user_data == {
+        "total": 12,
+        "incomplete": False,
+        "partial": True,
+        "timed_out": False,
+        "unavailable_source_count": 0,
+    }
     assert "provider_outcomes" not in user_data
     assert "greenhouse" not in user_json
     assert "lever" not in user_json

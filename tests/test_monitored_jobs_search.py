@@ -612,3 +612,245 @@ async def test_monitored_jobs_work_model_precedence_over_location(clean_test_env
     all_matches = reg.search_monitored_jobs("Engineer", is_remote=None)
     assert len(all_matches) == 6
 
+
+def test_search_monitored_jobs_uses_narrow_candidate_fetch_and_hydrates_only_top_matches(tmp_path: Path, monkeypatch):
+    """Candidate ranking must not transfer canonical_json, and zero matches must execute zero hydration queries."""
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(settings, "relevance_mode", "filter")
+    reg = CompanyBoardRegistry(db_path=str(tmp_path / "narrow_fetch.sqlite"))
+    now = datetime.now(timezone.utc)
+
+    for idx in range(15):
+        reg.upsert_monitored_job(
+            JobListing(
+                id=f"greenhouse:trap:{idx}",
+                provider="greenhouse",
+                ats_source="greenhouse",
+                data_source="api",
+                title=f"Sales Associate #{idx}",
+                company="TrapCorp",
+                location="Remote",
+                apply_url=f"https://boards.greenhouse.io/trap/jobs/{idx}",
+                source_url=f"https://boards.greenhouse.io/trap/jobs/{idx}",
+                description="Go to market team looking for go-getters.",
+                posted_at=now,
+                scraped_at=now,
+                query_used="trap",
+            )
+        )
+
+    for idx in range(2):
+        reg.upsert_monitored_job(
+            JobListing(
+                id=f"greenhouse:golang:{idx}",
+                provider="greenhouse",
+                ats_source="greenhouse",
+                data_source="api",
+                title="Go Engineer",
+                company="GopherCorp",
+                location="Remote",
+                apply_url=f"https://boards.greenhouse.io/golang/jobs/{idx}",
+                source_url=f"https://boards.greenhouse.io/golang/jobs/{idx}",
+                description="Build backend services in Go.",
+                posted_at=now,
+                scraped_at=now,
+                query_used="golang",
+            )
+        )
+
+    executed_sqls: list[str] = []
+    orig_get_conn = reg._get_connection
+
+    class SpyConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=()):
+            executed_sqls.append(sql)
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, item):
+            return getattr(self._inner, item)
+
+    @contextmanager
+    def spy_get_connection(*, operation: str = "connect"):
+        with orig_get_conn(operation=operation) as conn:
+            yield SpyConn(conn)
+
+    monkeypatch.setattr(reg, "_get_connection", spy_get_connection)
+
+    hits = reg.search_monitored_jobs("Go", limit=1)
+    assert len(hits) == 1
+    assert hits[0].title == "Go Engineer"
+
+    canon_queries = [s for s in executed_sqls if "canonical_json" in s]
+    candidate_queries = [s for s in executed_sqls if "FROM monitored_jobs" in s and "canonical_json" not in s]
+    assert candidate_queries, "Expected narrow candidate query without canonical_json"
+    assert len(canon_queries) == 1
+    assert "WHERE m.job_id IN (" in canon_queries[0]
+
+    # Zero valid title matches -> zero canonical_json hydration queries executed
+    reg.clear()
+    reg.upsert_monitored_job(
+        JobListing(
+            id="greenhouse:trap:only",
+            provider="greenhouse",
+            ats_source="greenhouse",
+            data_source="api",
+            title="Account Executive",
+            company="TrapCorp",
+            location="Remote",
+            apply_url="https://boards.greenhouse.io/trap/jobs/only",
+            source_url="https://boards.greenhouse.io/trap/jobs/only",
+            description="Go fast and close enterprise deals.",
+            posted_at=now,
+            scraped_at=now,
+            query_used="trap",
+        )
+    )
+    executed_sqls.clear()
+    empty_hits = reg.search_monitored_jobs("Go", limit=5)
+    assert empty_hits == []
+    assert [s for s in executed_sqls if "canonical_json" in s] == []
+
+
+def test_build_monitored_search_plan_emits_pg_or_tsquery_for_multiword():
+    """Multi-word search plans provide an indexed OR tsquery while single-word queries leave it empty."""
+    from src.extraction.relevance_classifier import extract_query_units
+    from src.storage.registry_schema import build_monitored_search_plan
+
+    go_plan = build_monitored_search_plan(
+        "Go",
+        extract_query_units("Go"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert go_plan["pg_tsquery"] == "go:*"
+    assert go_plan["pg_or_tsquery"] == ""
+
+    fs_plan = build_monitored_search_plan(
+        "Full-Stack Developer",
+        extract_query_units("Full-Stack Developer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert " | " in fs_plan["pg_or_tsquery"]
+    assert "developer:*" in fs_plan["pg_or_tsquery"]
+
+
+def test_postgres_search_uses_title_search_vector_when_present_and_falls_back_when_absent(monkeypatch):
+    """Postgres path uses title_search_vector GIN (no compound Seq Scan) when migrated, else falls back cleanly."""
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(settings, "relevance_mode", "filter")
+    now = datetime.now(timezone.utc)
+    sample_job = JobListing(
+        id="greenhouse:gopher:1",
+        provider="greenhouse",
+        ats_source="greenhouse",
+        data_source="api",
+        title="Go Engineer",
+        company="GopherCorp",
+        location="Remote",
+        apply_url="https://boards.greenhouse.io/gopher/jobs/1",
+        source_url="https://boards.greenhouse.io/gopher/jobs/1",
+        description="Build Go APIs.",
+        posted_at=now,
+        scraped_at=now,
+        query_used="gopher",
+    )
+    sample_json = sample_job.model_dump_json()
+
+    def _run_with_col_flag(has_title_vec: bool) -> list[str]:
+        executed: list[str] = []
+
+        class FakeCursor:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+            def fetchall(self):
+                return list(self._rows)
+
+        class FakePgConn:
+            is_postgres = True
+
+            def execute(self, sql, params=()):
+                executed.append(sql)
+                if "information_schema.columns" in sql:
+                    return FakeCursor([(1,)] if has_title_vec else [])
+                if "WHERE m.job_id IN (" in sql:
+                    return FakeCursor([(sample_job.id, sample_json, now.timestamp(), now.timestamp())])
+                if "FROM monitored_jobs m" in sql:
+                    return FakeCursor([(sample_job.id, sample_job.title, sample_job.company, now.isoformat(), now.timestamp(), now.timestamp())])
+                return FakeCursor([])
+
+        reg = CompanyBoardRegistry(_defer_init=True)
+        reg._initialized = True
+        monkeypatch.setattr(reg, "_is_postgres", lambda: True)
+
+        @contextmanager
+        def fake_conn(*, operation: str = "connect"):
+            yield FakePgConn()
+
+        monkeypatch.setattr(reg, "_get_connection", fake_conn)
+        hits = reg.search_monitored_jobs("Go", limit=10)
+        assert [j.id for j in hits] == [sample_job.id]
+        return executed
+
+    migrated_sqls = _run_with_col_flag(True)
+    assert any("m.title_search_vector @@ to_tsquery" in s for s in migrated_sqls)
+    assert not any("m.search_vector @@ to_tsquery" in s for s in migrated_sqls)
+    assert not any(
+        "REPLACE(" in s.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+        for s in migrated_sqls
+        if "WHERE" in s
+    )
+
+    legacy_sqls = _run_with_col_flag(False)
+    assert any("m.search_vector @@ to_tsquery" in s for s in legacy_sqls)
+
+
+def test_build_monitored_search_plan_includes_tier2d_related_role_terms():
+    from src.extraction.relevance_classifier import extract_query_units
+    from src.storage.registry_schema import build_monitored_search_plan
+
+    sw_plan = build_monitored_search_plan(
+        "Software Engineer",
+        extract_query_units("Software Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "frontend:*" in sw_plan["pg_or_tsquery"]
+    assert "backend:*" in sw_plan["pg_or_tsquery"]
+    assert "developer:*" in sw_plan["pg_or_tsquery"]
+
+    ml_plan = build_monitored_search_plan(
+        "Machine Learning Engineer",
+        extract_query_units("Machine Learning Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "nlp:*" in ml_plan["pg_or_tsquery"]
+    assert "(deep:* & learning:*)" in ml_plan["pg_or_tsquery"]
+
+    devops_plan = build_monitored_search_plan(
+        "Cloud Engineer",
+        extract_query_units("Cloud Engineer"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert "kubernetes:*" in devops_plan["pg_or_tsquery"]
+
+    single_plan = build_monitored_search_plan(
+        "Go",
+        extract_query_units("Go"),
+        relevance_active=True,
+        like_op="ILIKE",
+    )
+    assert single_plan["pg_or_tsquery"] == ""
+
+

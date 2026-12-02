@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Optional
+from typing import Any, Mapping, Optional
 from urllib.parse import quote
 
 import httpx
@@ -40,6 +40,28 @@ from src.providers.http import (
 )
 from src.safety.url_safety import DnsResolver, UnsafeRedirectError
 from src.storage.company_board_registry import CompanyBoard
+
+
+def _lookup_known_job(
+    known_monitored_jobs: Mapping[str, Any],
+    board_token: str,
+    job_id: str,
+) -> JobListing | None:
+    for key in (f"greenhouse:{board_token}:{job_id}", job_id):
+        entry = known_monitored_jobs.get(key)
+        if entry is None:
+            continue
+        return entry[0] if isinstance(entry, tuple) else entry
+    return None
+
+
+def _has_usable_description(listing: JobListing | None) -> bool:
+    if listing is None:
+        return False
+    if getattr(listing, "description_ok", False):
+        return True
+    desc = (getattr(listing, "description", "") or "").strip()
+    return len(desc) >= 40
 
 
 class GreenhouseBoardAdapter:
@@ -102,7 +124,7 @@ class GreenhouseBoardAdapter:
         self,
         board: CompanyBoard,
         client: httpx.AsyncClient,
-        timeout: float = 8.0,
+        timeout: float = 15.0,
         fetch_publication_dates: bool = False,
         known_publication_dates: dict[str, str] | None = None,
         concurrency_limit: int = 5,
@@ -130,22 +152,59 @@ class GreenhouseBoardAdapter:
             etag=board.etag,
             last_modified=board.last_modified,
         )
-        eff_max_bytes = (
+        primary_max_bytes = (
             int(max_response_bytes)
             if max_response_bytes is not None
-            else int(kwargs.get("max_response_bytes") or settings.max_response_bytes)
+            else int(kwargs.get("max_response_bytes") or settings.greenhouse_full_content_max_bytes)
         )
+        fallback_max_bytes = (
+            int(max_response_bytes)
+            if max_response_bytes is not None
+            else int(
+                kwargs.get("max_response_bytes") or settings.greenhouse_metadata_fallback_max_bytes
+            )
+        )
+        raw_max_detail = kwargs.get("max_detail_fetches")
+        max_detail_fetches = max(
+            0,
+            int(
+                raw_max_detail
+                if raw_max_detail is not None
+                else settings.greenhouse_max_detail_fetches_per_poll
+            ),
+        )
+        known_jobs_map: Mapping[str, Any] = kwargs.get("known_monitored_jobs") or {}
 
         with use_clock(clock):
             try:
-                status, body_bytes, resp_headers = await fetch_provider_bytes(
-                    client,
-                    url,
-                    headers=headers,
-                    timeout=timeout,
-                    max_bytes=eff_max_bytes,
-                    resolver=resolver,
-                )
+                metadata_only = False
+                try:
+                    status, body_bytes, resp_headers = await fetch_provider_bytes(
+                        client,
+                        url,
+                        headers=headers,
+                        timeout=min(timeout, 10.0),
+                        max_bytes=primary_max_bytes,
+                        resolver=resolver,
+                    )
+                except (ResponseTooLargeError, httpx.TimeoutException, TimeoutError):
+                    metadata_only = True
+                    fallback_url = (
+                        f"https://boards-api.greenhouse.io/v1/boards/{encoded_token}/jobs"
+                    )
+                    fallback_headers = build_conditional_headers(
+                        fallback_url,
+                        "application/json,text/plain;q=0.9,*/*;q=0.8",
+                    )
+                    status, body_bytes, resp_headers = await fetch_provider_bytes(
+                        client,
+                        fallback_url,
+                        headers=fallback_headers,
+                        timeout=timeout,
+                        max_bytes=fallback_max_bytes,
+                        resolver=resolver,
+                    )
+
                 if status == 304:
                     return BoardCheckResult(
                         success=True,
@@ -184,8 +243,8 @@ class GreenhouseBoardAdapter:
                         policy=policy,
                     )
                 raw_jobs = data["jobs"]
-                new_etag = resp_headers.get("etag")
-                new_last_mod = resp_headers.get("last-modified")
+                new_etag = None if metadata_only else resp_headers.get("etag")
+                new_last_mod = None if metadata_only else resp_headers.get("last-modified")
 
                 fingerprint_items: list[tuple[str, str | None, str | None]] = []
                 seen_ids: set[str] = set()
@@ -201,7 +260,7 @@ class GreenhouseBoardAdapter:
                         )
                     seen_ids.add(jid)
                     ts = str(j.get("updated_at") or "")
-                    ch = canonical_content_hash({
+                    fp_payload: dict[str, Any] = {
                         "id": jid,
                         "title": j.get("title"),
                         "location": j.get("location"),
@@ -213,12 +272,44 @@ class GreenhouseBoardAdapter:
                         "offices": j.get("offices"),
                         "metadata": j.get("metadata"),
                         "pay_input_ranges": j.get("pay_input_ranges"),
-                    })
+                    }
+                    if metadata_only:
+                        fp_payload["metadata_only"] = True
+                    ch = canonical_content_hash(fp_payload)
                     fingerprint_items.append((jid, ts, ch))
 
                 fingerprint = compute_board_fingerprint(fingerprint_items)
 
-                if board.content_fingerprint and fingerprint == board.content_fingerprint:
+                known_dates = known_publication_dates or {}
+                jobs_needing_detail: list[dict] = []
+                for item in raw_jobs:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    jid = str(item.get("id")).strip()
+                    if metadata_only:
+                        known_job = _lookup_known_job(known_jobs_map, board.board_token, jid)
+                        needs_desc = not _has_usable_description(known_job)
+                        needs_date = (
+                            fetch_publication_dates
+                            and not item.get("first_published")
+                            and jid not in known_dates
+                            and f"greenhouse:{board.board_token}:{jid}" not in known_dates
+                        )
+                        if needs_desc or needs_date:
+                            jobs_needing_detail.append(item)
+                    elif (
+                        fetch_publication_dates
+                        and not item.get("first_published")
+                        and jid not in known_dates
+                        and f"greenhouse:{board.board_token}:{jid}" not in known_dates
+                    ):
+                        jobs_needing_detail.append(item)
+
+                if (
+                    board.content_fingerprint
+                    and fingerprint == board.content_fingerprint
+                    and not (metadata_only and jobs_needing_detail)
+                ):
                     return BoardCheckResult(
                         success=True,
                         not_modified=True,
@@ -231,18 +322,17 @@ class GreenhouseBoardAdapter:
                 company_name = board.company_name or humanize_slug(board.board_token)
                 listings: list[JobListing] = []
 
-                known_dates = known_publication_dates or {}
-                jobs_needing_detail = [
-                    item for item in raw_jobs
-                    if isinstance(item, dict)
-                    and item.get("id")
-                    and not item.get("first_published")
-                    and str(item.get("id")) not in known_dates
-                    and f"greenhouse:{board.board_token}:{item.get('id')}" not in known_dates
-                ]
+                jobs_needing_detail.sort(
+                    key=lambda item: (
+                        str(item.get("updated_at") or item.get("first_published") or ""),
+                        str(item.get("id") or ""),
+                    ),
+                    reverse=True,
+                )
+                selected_detail_jobs = jobs_needing_detail[:max_detail_fetches]
 
                 fetched_details_map: dict[str, dict] = {}
-                if fetch_publication_dates and jobs_needing_detail:
+                if selected_detail_jobs and (metadata_only or fetch_publication_dates):
                     sem = asyncio.Semaphore(max(1, concurrency_limit))
 
                     async def _fetch_single_detail(jid: str) -> tuple[str, Optional[dict]]:
@@ -253,11 +343,11 @@ class GreenhouseBoardAdapter:
                                 client,
                                 timeout=min(timeout, 4.0),
                                 resolver=resolver,
-                                max_response_bytes=eff_max_bytes,
+                                max_response_bytes=fallback_max_bytes,
                             )
                             return jid, detail
 
-                    tasks = [_fetch_single_detail(str(item["id"])) for item in jobs_needing_detail]
+                    tasks = [_fetch_single_detail(str(item["id"])) for item in selected_detail_jobs]
                     detail_results = await asyncio.gather(*tasks, return_exceptions=True)
                     for res in detail_results:
                         if isinstance(res, asyncio.CancelledError):
@@ -309,6 +399,18 @@ class GreenhouseBoardAdapter:
                     listing.provider = "greenhouse"
                     listing.ats_source = "greenhouse"
                     listing.data_source = "api"
+                    if metadata_only and not detail:
+                        known_job = _lookup_known_job(known_jobs_map, board.board_token, job_id)
+                        if known_job is not None:
+                            if (not listing.description or not listing.description_ok) and known_job.description:
+                                listing.description = known_job.description
+                                listing.description_ok = bool(known_job.description_ok)
+                            if not listing.requirements and known_job.requirements:
+                                listing.requirements = known_job.requirements
+                            if listing.salary is None and known_job.salary is not None:
+                                listing.salary = known_job.salary
+                            if listing.posted_at is None and known_job.posted_at is not None:
+                                listing.posted_at = known_job.posted_at
                     listings.append(listing)
 
                 return BoardCheckResult(

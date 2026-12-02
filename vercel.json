@@ -12,7 +12,7 @@
   },
   "crons": [
     {
-      "path": "/api/cron/monitor?max_boards=10",
+      "path": "/api/cron/monitor?max_boards=20",
       "schedule": "0 6 * * *"
     }
   ],

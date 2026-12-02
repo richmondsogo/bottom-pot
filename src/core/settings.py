@@ -30,19 +30,30 @@ class Settings(BaseSettings):
     nigerian_detail_enrichment_cap: int = 10
     max_serper_queries_per_search: int = 60
     serper_max_pages: int = 5
+    direct_board_max_probes_per_request: int = 9
+    direct_board_negative_cache_ttl_days: int = 7
+    max_board_registrations_per_search: int = 25
     relevance_mode: str = "filter"  # "filter" | "off"
 
     # Monitoring & Registry
     monitoring_enabled: bool = False
     monitoring_interval_seconds: int = 300
-    monitoring_board_interval_seconds: int = 1800  # 30 min per board default
+    monitoring_board_interval_seconds: int = 7200  # 2h per board default
     monitoring_concurrency_limit: int = 5
     monitoring_batch_size: int = 25
+    cron_run_budget_seconds: float = 180.0
+    cron_lease_ttl_seconds: float = 330.0
+    greenhouse_max_detail_fetches_per_poll: int = 25
 
     # Timeouts
     ats_request_timeout_seconds: int = 5
     scraper_request_timeout_seconds: int = 10
-    search_hard_timeout_seconds: int = 90
+    search_hard_timeout_seconds: int = 28
+    provider_timeout_ats_seconds: float = 12.0
+    provider_timeout_nigerian_seconds: float = 10.0
+    provider_timeout_direct_boards_seconds: float = 10.0
+    provider_timeout_monitored_store_seconds: float = 6.0
+    board_poll_timeout_seconds: float = 55.0
     pinpoint_board_request_timeout_seconds: float = 25.0  # Pinpoint /postings.json feeds observed at ~16-20s
 
     # Nigerian scraper politeness
@@ -69,6 +80,9 @@ class Settings(BaseSettings):
     circuit_breaker_failure_threshold: int = 5
     circuit_breaker_cooldown_seconds: int = 600  # 10 minutes
     max_response_bytes: int = 3 * 1024 * 1024  # 3 MB
+    monitored_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board ATS API snapshots
+    greenhouse_full_content_max_bytes: int = 8 * 1024 * 1024  # 8 MiB before switching Greenhouse to metadata fallback
+    greenhouse_metadata_fallback_max_bytes: int = 28 * 1024 * 1024  # 28 MiB for bare Greenhouse /jobs fallback
     recruitee_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board JSON listings
     pinpoint_board_max_response_bytes: int = 3 * 1024 * 1024  # 3 MiB cap for Pinpoint /postings.json
 

@@ -122,8 +122,9 @@ The 28 direct employer boards catalogued across Steps 54–56 (`VERIFIED_EMPLOYE
 
 ### Cloud Cron Behavior (`/api/cron/monitor`)
 
-- **Auto-seeding is intended on `/api/cron/monitor` (`src/api/main.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `10`, bounded **`1..28`**), acquires a `"board_monitor"` lease (`240s` TTL; returns `skipped: "lease_busy"` if held), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
-- Both [`vercel.json`](../../vercel.json) (`0 6 * * *`) and [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) call `/api/cron/monitor?max_boards=10` (so cloud deployments seed all 28 curated boards by default; pass `seed=false` to skip seeding on a cron invocation).
+- **Auto-seeding is intended on `/api/cron/monitor` (`src/api/main.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `20`, bounded **`1..50`**), acquires a `"board_monitor"` lease (`330s` TTL — strictly longer than the `300s` Vercel function `maxDuration` so a lease cannot expire mid-run), enforces a `180s` per-invocation run budget (`run_budget_seconds`), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
+- **2-hour refresh & large-board policy:** Default board refresh interval is `7200s` (2 hours) with a `55s` per-board poll timeout, ATS monitored board payloads allow up to `16 MiB` (`monitored_board_max_response_bytes`), and Greenhouse boards exceeding `8 MiB` (`greenhouse_full_content_max_bytes`) or `10s` fall back automatically to bare `/jobs` metadata (`greenhouse_metadata_fallback_max_bytes = 28 MiB`) with progressive detail hydration (`greenhouse_max_detail_fetches_per_poll=25`). Permanent board failures (`not_found`, `gone`, `unsafe_url`) reject after `2` consecutive failures; transient errors keep `5`.
+- [`vercel.json`](../../vercel.json) runs a daily safety cron at `0 6 * * *` (`max_boards=20`), while [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) runs on `17 */2 * * *` and loops sequentially up to `10` batches (`seed=true` on batch 1, `seed=false` thereafter) until `due_boards_remaining <= 0`. Any external scheduler (Cloudflare Worker, cron-job.org) can also trigger `POST /api/cron/monitor?max_boards=20&seed=false` with `Authorization: Bearer <CRON_SECRET>`.
 
 ### Local Non-Cron SQLite Behavior & Manual Seed Sequence
 
@@ -253,3 +254,150 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 - **Boundary canonicalization & effective caps (`src/discovery/search_canonicalizer.py`, `src/discovery/query_builder.py`):** Incoming search requests normalize whitespace, NFKC compatibility forms, quotes/dashes, separator spacing, casefolding (while preserving keyword token order), and sorted unique platform/exclude lists before building `api-v4-canonical` search cache keys or ATS `site:` dork queries. Explicit `SearchParams.max_results` overrides apply only when present in `model_fields_set`; otherwise searches inherit `MAX_RESULTS`.
 - **Single-flight request coalescing (`SingleFlightRegistry`):** Concurrent searches sharing one canonical `cache_key` attach to the active leader instead of firing duplicate Serper/board scrapes. Follower client disconnects stop waiting without canceling the leader, and leader errors/cancellations abort cleanly without poisoning subsequent callers. Degraded or empty searches (`budget_exhausted`, `timed_out`, `had_failure`, `partial`, or zero results) skip in-memory search caching.
 - **Persistent `serper-v2:` & `v3` `url_cache` invalidation (`src/storage/cache_store.py`):** Persistent Serper cache keys use `serper-v2:` sorted-payload SHA-256 hashes, and `url_cache` writes attach `_url_cache_version: "v3"` (`URL_CACHE_VERSION = "v3"`) inside `listing_json`. Legacy unversioned and `"v2"` rows are automatically ignored on `CacheStore` reads (triggering clean re-enrichment on demand) while `url_cache.url` keys stay canonical.
+
+---
+
+## 10. Migration 001: `monitored_jobs.title_search_vector` (Production Apply & Rollback)
+
+Adds the stored generated column `title_search_vector` and partial GIN index `idx_monitored_jobs_title_search_vec` (`WHERE status = 'active'`) defined in [`src/storage/migrations/001_monitored_jobs_title_search_vector.sql`](../../src/storage/migrations/001_monitored_jobs_title_search_vector.sql). Cold-start application requests do **not** run PostgreSQL DDL automatically and fall back to `search_vector` + compound matching whenever `title_search_vector` is absent.
+
+### Pre-Apply Safety & Measured Branch Profile
+
+- Deploy the application release containing the `title_search_vector` fallback **before** applying or rolling back DDL.
+- Take a pre-migration Neon snapshot or backup branch from `main` before running any statement.
+- Measured on disposable branch `bp-mig-2026-12-01` (`17,272` total rows, `17,068` active):
+  - `ALTER TABLE ... ADD COLUMN ... GENERATED ALWAYS ... STORED` acquires **`AccessExclusiveLock`** (plus `ShareLock`) on `monitored_jobs` while rewriting all rows (`~18s` on warm Neon compute).
+  - `CREATE INDEX CONCURRENTLY IF NOT EXISTS ...` builds an `800 kB` partial GIN index (`~14s`), holds **`ShareUpdateExclusiveLock`** (does **not** block concurrent reads or writes), and **cannot execute inside a `BEGIN`/`COMMIT` transaction block**.
+  - `ANALYZE monitored_jobs;` refreshes planner statistics (`~6s`).
+
+### Production Apply Steps (Autocommit Only — Outside Any Transaction)
+
+Run each statement individually in autocommit mode (for example via non-transactional `psql` or single-statement Neon SQL calls; never wrap inside `BEGIN`/`COMMIT` or `psql -1`):
+
+1. Add the generated column under a bounded lock wait (off-peak window recommended due to the table-rewrite `AccessExclusiveLock`):
+   ```sql
+   SET lock_timeout = '15s';
+   ALTER TABLE monitored_jobs
+   ADD COLUMN IF NOT EXISTS title_search_vector tsvector GENERATED ALWAYS AS (
+       to_tsvector(
+           'simple',
+           coalesce(title, '') || ' ' ||
+           coalesce(company_name, '') || ' ' ||
+           replace(coalesce(title, ''), '-', '') || ' ' ||
+           replace(coalesce(company_name, ''), '-', '')
+       )
+   ) STORED;
+   ```
+2. Build the partial GIN index concurrently without blocking production reads or writes:
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_monitored_jobs_title_search_vec
+       ON monitored_jobs USING GIN (title_search_vector)
+       WHERE status = 'active';
+   ```
+3. Verify the concurrent index is valid (`indisvalid = true` — if `false`, drop the invalid index and retry step 2) and update statistics:
+   ```sql
+   SELECT i.relname, ix.indisvalid
+   FROM pg_index ix
+   JOIN pg_class i ON i.oid = ix.indexrelid
+   WHERE i.relname = 'idx_monitored_jobs_title_search_vec';
+
+   ANALYZE monitored_jobs;
+   ```
+4. Verify GIN index plan usage:
+   ```sql
+   EXPLAIN (ANALYZE, BUFFERS)
+   SELECT job_id, title
+   FROM monitored_jobs
+   WHERE title_search_vector @@ to_tsquery('simple', 'go:*') AND status = 'active'
+   ORDER BY first_discovered_at DESC
+   LIMIT 200;
+   ```
+
+### Rollback Steps (Autocommit Only — Zero Downtime With Fallback Code)
+
+1. Drop the partial GIN index without blocking reads/writes:
+   ```sql
+   DROP INDEX CONCURRENTLY IF EXISTS idx_monitored_jobs_title_search_vec;
+   ```
+2. Drop the generated column (fast metadata drop under brief `AccessExclusiveLock`):
+   ```sql
+   SET lock_timeout = '15s';
+   ALTER TABLE monitored_jobs DROP COLUMN IF EXISTS title_search_vector;
+   ```
+3. Search queries automatically detect the missing column and fall back to `search_vector` + compound matching.
+
+---
+
+## 11. Migration 002: Slim Storage & Drop Full-Body `search_vector` (Production Apply & Rollback)
+
+Reclaims ~75–80% of PostgreSQL storage on `monitored_jobs` and `url_cache` using [`src/storage/migrations/002_slim_storage_and_drop_full_body_search_vector.sql`](../../src/storage/migrations/002_slim_storage_and_drop_full_body_search_vector.sql):
+
+- Drops the legacy full-body `search_vector` column and `idx_monitored_jobs_search_vec` GIN index (superseded by `title_search_vector` from Migration 001).
+- Clears unused `monitored_jobs.source_evidence` and strips duplicated `description`, `requirements`, `field_evidence`, and volatile timestamps from `monitored_jobs.canonical_json` (reconstructed on read from dedicated SQL columns).
+- Purges expired `url_cache`/`serper_cache` rows and removes monitored-job duplicates from `url_cache`, adding `expires_at` indexes for periodic pruning.
+- Runs `VACUUM FULL` + `ANALYZE` to physically shrink heap and TOAST files on disk.
+
+### Prerequisites (Strict Ordering)
+
+1. Deploy the application release containing the slim `canonical_json` reader and `title_search_vector` support **first**.
+2. Complete **Migration 001** (Section 10) and confirm `idx_monitored_jobs_title_search_vec` is `indisvalid = true`.
+3. Take a pre-migration Neon snapshot or backup branch from `main` before running any statement.
+
+### Production Apply Steps (Autocommit Only — Outside Any Transaction)
+
+Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT`):
+
+1. Drop legacy full-body index and column:
+   ```sql
+   SET lock_timeout = '15s';
+   DROP INDEX CONCURRENTLY IF EXISTS idx_monitored_jobs_search_vec;
+   ALTER TABLE monitored_jobs DROP COLUMN IF EXISTS search_vector;
+   ```
+2. Slim existing `monitored_jobs` rows (keeps `description` and `requirements` intact in their dedicated columns):
+   ```sql
+   UPDATE monitored_jobs
+   SET
+       source_evidence = NULL,
+       canonical_json = (
+           canonical_json::jsonb
+           - 'description'
+           - 'requirements'
+           - 'field_evidence'
+           - 'scraped_at'
+           - 'first_seen_at'
+           - 'last_verified_at'
+           - 'freshness'
+       )::text
+   WHERE source_evidence IS NOT NULL
+      OR (
+          canonical_json IS NOT NULL
+          AND (
+              canonical_json::jsonb ? 'description'
+              OR canonical_json::jsonb ? 'requirements'
+              OR canonical_json::jsonb ? 'field_evidence'
+              OR canonical_json::jsonb ? 'scraped_at'
+          )
+      );
+   ```
+3. Purge expired cache rows and monitored-job duplicates from `url_cache`, then add expiry indexes:
+   ```sql
+   DELETE FROM url_cache WHERE expires_at <= EXTRACT(EPOCH FROM NOW());
+   DELETE FROM url_cache WHERE url IN (SELECT source_url FROM monitored_jobs);
+   DELETE FROM serper_cache WHERE expires_at <= EXTRACT(EPOCH FROM NOW());
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_url_cache_expires_at ON url_cache (expires_at);
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_serper_cache_expires_at ON serper_cache (expires_at);
+   ```
+4. Reclaim physical disk space and refresh planner stats (brief `AccessExclusiveLock` per table during `VACUUM FULL`; run during low traffic):
+   ```sql
+   VACUUM FULL monitored_jobs;
+   VACUUM FULL url_cache;
+   ANALYZE monitored_jobs;
+   ANALYZE url_cache;
+   ANALYZE serper_cache;
+   ```
+
+### Rollback
+
+- Restore from the pre-migration Neon snapshot/branch, or re-add `search_vector` (`ALTER TABLE monitored_jobs ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (...) STORED` + `CREATE INDEX CONCURRENTLY`) if rolling back to an older application release that predates `title_search_vector`.
+
+

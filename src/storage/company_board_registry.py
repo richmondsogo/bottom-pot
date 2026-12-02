@@ -19,7 +19,6 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from loguru import logger
@@ -29,13 +28,15 @@ from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.field_normalizer import humanize_slug
-from src.extraction.freshness import hydrate_listing_freshness, sort_jobs_by_freshness
-from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
+from src.monitoring.monitor_scheduler import select_fair_due_boards
 from src.safety.db_safety import assert_safe_sqlite_db_path
 from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_database_url
+from src.storage.monitored_search import execute_monitored_jobs_search
 from src.storage.registry_schema import (
-    build_monitored_search_plan,
+    BoardCandidateInput,
+    deserialize_monitored_job,
     ensure_postgres_registry_schema,
+    execute_company_boards_batch_upsert,
     execute_monitored_jobs_batch_upsert,
 )
 from src.storage.sqlite_conn import managed_sqlite_connection
@@ -184,14 +185,24 @@ class CompanyBoardRegistry:
         *,
         database_url: str | None = None,
         _defer_init: bool = False,
+        auto_migrate_postgres: bool = False,
     ):
         self._explicit_db_path = db_path is not None
         self._database_url = database_url
         self.db_path = db_path or settings.sqlite_db_path
         self._monitored_store_version: int = 1
         self._initialized: bool = False
+        self._auto_migrate_postgres: bool = auto_migrate_postgres
+        self._pg_has_title_search_vector: bool | None = None
         if not _defer_init:
             self._ensure_db()
+
+    def ensure_schema(self) -> None:
+        """Explicitly ensure PostgreSQL/SQLite schema (for migrations/setup, not cold starts)."""
+        if self._is_postgres():
+            self._ensure_postgres_db()
+            return
+        self._ensure_db()
 
     def _active_pg_url(self) -> str | None:
         if self._database_url:
@@ -241,6 +252,7 @@ class CompanyBoardRegistry:
         try:
             with self._get_connection(operation="migrate") as conn:
                 ensure_postgres_registry_schema(conn, MONITORABLE_PROVIDERS)
+            self._pg_has_title_search_vector = None
             self._initialized = True
         except SafetyError:
             raise
@@ -249,6 +261,9 @@ class CompanyBoardRegistry:
 
     def _ensure_db(self) -> None:
         if self._is_postgres():
+            if not self._auto_migrate_postgres:
+                self._initialized = True
+                return
             self._ensure_postgres_db()
             return
         assert_safe_sqlite_db_path(self.db_path, operation="migrate")
@@ -663,6 +678,42 @@ class CompanyBoardRegistry:
             logger.error(f"[registry] Failed to register candidate ({clean_provider}:{clean_token}): {exc}")
             return None
 
+    def register_candidates_batch(
+        self,
+        candidates: list[BoardCandidateInput | dict[str, Any]] | tuple[BoardCandidateInput | dict[str, Any], ...],
+        *,
+        max_per_request: int | None = None,
+    ) -> int:
+        """
+        Validate, dedupe in memory, bound to *max_per_request*, and persist discovered
+        employer boards in a single database transaction and single batched statement.
+        """
+        if not candidates:
+            return 0
+        cap = (
+            max(0, int(max_per_request))
+            if max_per_request is not None
+            else int(settings.max_board_registrations_per_search)
+        )
+        if cap == 0:
+            return 0
+        try:
+            with self._get_connection() as conn:
+                return execute_company_boards_batch_upsert(
+                    conn,
+                    candidates,
+                    monitorable_providers=MONITORABLE_PROVIDERS,
+                    provisional_providers=PROVISIONAL_PROVIDERS,
+                    board_url_builder=build_canonical_board_url,
+                    board_interval_seconds=settings.monitoring_board_interval_seconds,
+                    max_per_request=cap,
+                )
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.error(f"[registry] Failed batched board registration ({len(candidates)} candidates): {exc}")
+            return 0
+
     def upsert_company_logo(
         self,
         *,
@@ -810,6 +861,48 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] Lookup failed: {exc}")
         return None
 
+    def get_known_boards_for_slugs(
+        self,
+        slugs: list[str] | tuple[str, ...],
+        *,
+        providers: list[str] | tuple[str, ...] | None = None,
+    ) -> set[tuple[str, str]]:
+        """Return known non-rejected ``(ats_provider, board_token)`` pairs for *slugs* in one query."""
+        clean_slugs = list(dict.fromkeys(s.strip().lower() for s in slugs if s and s.strip()))
+        if not clean_slugs:
+            return set()
+        clean_providers = (
+            list(dict.fromkeys(p.strip().lower() for p in providers if p and p.strip()))
+            if providers is not None
+            else None
+        )
+        if clean_providers is not None and not clean_providers:
+            return set()
+
+        known: set[tuple[str, str]] = set()
+        try:
+            with self._get_connection() as conn:
+                for start in range(0, len(clean_slugs), 100):
+                    s_chunk = clean_slugs[start : start + 100]
+                    s_ph = ",".join("?" for _ in s_chunk)
+                    sql = (
+                        "SELECT ats_provider, board_token FROM company_boards "
+                        f"WHERE board_token IN ({s_ph}) AND verification_status != 'rejected'"
+                    )
+                    q_params: list[Any] = list(s_chunk)
+                    if clean_providers is not None:
+                        p_ph = ",".join("?" for _ in clean_providers)
+                        sql += f" AND ats_provider IN ({p_ph})"
+                        q_params.extend(clean_providers)
+                    for prov_raw, tok_raw in conn.execute(sql, tuple(q_params)).fetchall():
+                        if prov_raw and tok_raw:
+                            known.add((str(prov_raw).strip().lower(), str(tok_raw).strip().lower()))
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"[registry] Known-board batch lookup failed: {exc}")
+        return known
+
     def list_boards(
         self,
         *,
@@ -846,23 +939,24 @@ class CompanyBoardRegistry:
 
     def get_due_monitoring_boards(self, limit: int = 20) -> list[CompanyBoard]:
         """
-        Fetch boards due for monitoring checks:
-        - Must be 'supported'
-        - Must not be 'rejected'
-        - next_scheduled_check is NULL or <= now
-        - failure_count < 5
-        Ordered by priority DESC, next_scheduled_check ASC.
+        Fetch supported due boards cleanly without starving unpolled candidates:
+        - Verified or previously checked supported boards ordered oldest-due first
+        - Unpolled supported candidate boards (last_successful_check IS NULL) interleaved evenly
+        - Provisional and unsupported boards are never selected
         """
         now = time.time()
-        boards: list[CompanyBoard] = []
+        fetch_cap = max(limit * 3, 60)
+        due_verified: list[CompanyBoard] = []
+        due_candidates: list[CompanyBoard] = []
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                v_rows = conn.execute(
                     f"""
                     SELECT {_BOARD_SELECT_COLS}
                     FROM company_boards
                     WHERE monitoring_capability = 'supported'
                       AND verification_status IN ('candidate', 'verified')
+                      AND (verification_status = 'verified' OR last_successful_check IS NOT NULL)
                       AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?)
                       AND failure_count < 5
                       AND polling_priority > 0
@@ -871,15 +965,31 @@ class CompanyBoardRegistry:
                              polling_priority DESC
                     LIMIT ?
                     """,
-                    (now, limit),
-                )
-                for row in cursor.fetchall():
-                    boards.append(_row_to_board(row))
+                    (now, fetch_cap),
+                ).fetchall()
+                due_verified = [_row_to_board(row) for row in v_rows]
+
+                c_rows = conn.execute(
+                    f"""
+                    SELECT {_BOARD_SELECT_COLS}
+                    FROM company_boards
+                    WHERE monitoring_capability = 'supported'
+                      AND verification_status = 'candidate'
+                      AND last_successful_check IS NULL
+                      AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?)
+                      AND failure_count < 5
+                      AND polling_priority > 0
+                    ORDER BY first_discovered_at ASC
+                    LIMIT ?
+                    """,
+                    (now, fetch_cap),
+                ).fetchall()
+                due_candidates = [_row_to_board(row) for row in c_rows]
         except SafetyError:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"[registry] get_due_monitoring_boards failed: {exc}")
-        return boards
+        return select_fair_due_boards(due_verified, due_candidates, limit)
 
     def record_check_success(
         self,
@@ -921,15 +1031,20 @@ class CompanyBoardRegistry:
         except DB_ERRORS as exc:
             logger.warning(f"[registry] Failed to record check success for board {board_id}: {exc}")
 
+    _PERMANENT_FAILURE_KINDS: frozenset[str] = frozenset({"not_found", "gone", "unsafe_url"})
+
     def record_check_failure(
         self,
         board_id: int,
         *,
         error: str,
+        failure_kind: str | None = None,
         base_backoff_seconds: int = 900,  # 15 mins base
     ) -> None:
-        """Records a failed check, applies exponential backoff, and marks rejected after 5 consecutive failures."""
+        """Records a failed check, applies exponential backoff, and rejects fast on permanent errors."""
         now = time.time()
+        norm_kind = (failure_kind or "").strip().lower()
+        reject_threshold = 2 if norm_kind in self._PERMANENT_FAILURE_KINDS else 5
         try:
             with self._get_connection() as conn:
                 cursor = conn.execute("SELECT failure_count FROM company_boards WHERE id = ?", (board_id,))
@@ -940,7 +1055,7 @@ class CompanyBoardRegistry:
                 # Backoff: 15m * (2 ^ failures), capped at 24 hours (86400s)
                 backoff = min(86400, base_backoff_seconds * (2 ** min(new_failures, 6)))
                 next_check = now + backoff
-                new_status = "rejected" if new_failures >= 5 else "candidate"
+                new_status = "rejected" if new_failures >= reject_threshold else "candidate"
 
                 conn.execute(
                     """
@@ -1032,10 +1147,20 @@ class CompanyBoardRegistry:
         """Fetch a single monitored job listing from the durable store by canonical ID."""
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute("SELECT canonical_json FROM monitored_jobs WHERE job_id = ?", (job_id,))
+                cursor = conn.execute(
+                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at "
+                    "FROM monitored_jobs WHERE job_id = ?",
+                    (job_id,),
+                )
                 row = cursor.fetchone()
                 if row and row[0]:
-                    return JobListing.model_validate_json(row[0])
+                    return deserialize_monitored_job(
+                        row[0],
+                        description=row[1],
+                        requirements=row[2],
+                        first_discovered_at=row[3],
+                        last_checked_at=row[4],
+                    )
         except SafetyError:
             raise
         except DB_ERRORS as exc:
@@ -1079,7 +1204,7 @@ class CompanyBoardRegistry:
             with self._get_connection() as conn:
                 rows = conn.execute(
                     """
-                    SELECT job_id, canonical_json, last_checked_at
+                    SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at
                     FROM monitored_jobs
                     WHERE board_id = ? AND status = 'active'
                     """,
@@ -1090,7 +1215,13 @@ class CompanyBoardRegistry:
                     if not raw_json:
                         continue
                     try:
-                        listing = JobListing.model_validate_json(raw_json)
+                        listing = deserialize_monitored_job(
+                            raw_json,
+                            description=row[3] if len(row) > 3 else None,
+                            requirements=row[4] if len(row) > 4 else None,
+                            first_discovered_at=row[5] if len(row) > 5 else None,
+                            last_checked_at=last_checked_val,
+                        )
                     except (ValueError, TypeError):
                         continue
                     jobs[str(job_id_val)] = (listing, float(last_checked_val or 0.0))
@@ -1138,6 +1269,29 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] get_monitored_job_detail_states failed: {exc}")
         return states
 
+    def _has_pg_title_search_vector(self, conn: Any) -> bool:
+        """Return whether Postgres ``monitored_jobs`` exposes ``title_search_vector``."""
+        if self._pg_has_title_search_vector is not None:
+            return self._pg_has_title_search_vector
+        try:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'monitored_jobs'
+                  AND column_name = 'title_search_vector'
+                LIMIT 1
+                """
+            ).fetchone()
+            present = bool(row)
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            return False
+        self._pg_has_title_search_vector = present
+        return present
+
     def search_monitored_jobs(
         self,
         query: str,
@@ -1147,217 +1301,25 @@ class CompanyBoardRegistry:
         posted_within_days: int | None = None,
         exclude_keywords: list[str] | None = None,
         limit: int = 50,
+        raise_on_error: bool = False,
+        parsed_location: Any = None,
     ) -> list[JobListing]:
         """
         Queries persistent monitored jobs matching keyword, location, remote, platform,
-        and date filters. Uses SQLite FTS5 index where possible, with fallback to structured SQL.
+        and date filters using two-phase narrow candidate ranking and top-N hydration.
         """
-        results: list[JobListing] = []
-        seen_ids: set[str] = set()
-        relevance_active = settings.relevance_mode.strip().lower() != "off"
-        fetch_limit = max(limit * 3, 1) if relevance_active else limit * 2
-
-        query_units: list[tuple[str, tuple[str, ...]]] = []
-        if relevance_active:
-            raw_units = extract_query_units(query)
-            query_units = [
-                (collapsed, parts)
-                for collapsed, parts in raw_units
-                if len(collapsed) > 1 and not collapsed.isdigit()
-            ]
-            if not query_units and raw_units:
-                query_units = [
-                    (collapsed, parts)
-                    for collapsed, parts in raw_units
-                    if collapsed and not collapsed.isdigit()
-                ]
-
-        use_pg = self._is_postgres()
-        like_op = "ILIKE" if use_pg else "LIKE"
-        where_clauses = ["m.status = 'active'"]
-        params: list[Any] = []
-
-        if location and location.strip():
-            where_clauses.append(f"(m.location {like_op} ? OR m.description {like_op} ?)")
-            loc_param = f"%{location.strip()}%"
-            params.extend([loc_param, loc_param])
-
-        if is_remote is True:
-            where_clauses.append(
-                "("
-                "m.work_model = 'remote' OR ("
-                "(m.work_model IS NULL OR m.work_model NOT IN ('remote', 'hybrid', 'onsite')) "
-                f"AND m.location {like_op} '%remote%' "
-                f"AND m.location NOT {like_op} '%not remote%' "
-                f"AND m.location NOT {like_op} '%hybrid%'"
-                ")"
-                ")"
-            )
-        elif is_remote is False:
-            where_clauses.append(
-                "("
-                "m.work_model IN ('hybrid', 'onsite') OR ("
-                "(m.work_model IS NULL OR m.work_model NOT IN ('remote', 'hybrid', 'onsite')) "
-                f"AND (m.location IS NULL OR (m.location NOT {like_op} '%remote%' OR m.location {like_op} '%not remote%' OR m.location {like_op} '%hybrid%'))"
-                ")"
-                ")"
-            )
-
-        if platforms is not None:
-            clean_plats = [p.strip().lower() for p in platforms if p and p.strip()]
-            if not clean_plats:
-                return []
-            placeholders = ",".join("?" for _ in clean_plats)
-            where_clauses.append(f"m.ats_provider IN ({placeholders})")
-            params.extend(clean_plats)
-
-        if posted_within_days and posted_within_days > 0:
-            cutoff = time.time() - (posted_within_days * 86400)
-            cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-            where_clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
-            params.append(cutoff_iso)
-
-        def _append_hydrated_rows(rows: list[Any]) -> None:
-            for json_data, first_ts, checked_ts in rows:
-                try:
-                    job = JobListing.model_validate_json(json_data)
-                except (ValueError, TypeError):
-                    continue
-                if job.id in seen_ids:
-                    continue
-                seen_ids.add(job.id)
-                results.append(hydrate_listing_freshness(job, first_discovered_at=first_ts, last_checked_at=checked_ts))
-
-        plan = build_monitored_search_plan(
+        return execute_monitored_jobs_search(
+            self,
             query,
-            query_units,
-            relevance_active=relevance_active,
-            like_op=like_op,
+            location=location,
+            is_remote=is_remote,
+            platforms=platforms,
+            posted_within_days=posted_within_days,
+            exclude_keywords=exclude_keywords,
+            limit=limit,
+            raise_on_error=raise_on_error,
+            parsed_location=parsed_location,
         )
-        title_order_sql = plan["title_order_sql"]
-        title_order_params = plan["title_order_params"]
-
-        fts_success = False
-        if plan["has_terms"]:
-            if use_pg and plan["pg_tsquery"]:
-                try:
-                    with self._get_connection() as conn:
-                        sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                            "FROM monitored_jobs m "
-                            "WHERE m.search_vector @@ to_tsquery('simple', ?) AND "
-                            + " AND ".join(where_clauses)
-                            + f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["pg_tsquery"]] + params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                    fts_success = True
-                except SafetyError:
-                    raise
-                except DB_ERRORS as fts_err:
-                    logger.debug(f"[registry] Postgres GIN search failed, falling back to ILIKE: {fts_err}")
-                    fts_success = False
-            elif not use_pg and plan["fts_query_str"]:
-                try:
-                    with self._get_connection() as conn:
-                        sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                            "FROM monitored_jobs m JOIN monitored_jobs_fts f ON m.job_id = f.job_id "
-                            "WHERE monitored_jobs_fts MATCH ? AND "
-                            + " AND ".join(where_clauses)
-                            + f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["fts_query_str"]] + params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                    fts_success = True
-                except SafetyError:
-                    raise
-                except DB_ERRORS as fts_err:
-                    logger.debug(f"[registry] FTS5 search failed, falling back to LIKE: {fts_err}")
-                    fts_success = False
-
-        if not fts_success:
-            like_clauses = where_clauses + plan["like_clauses"]
-            like_params = params + plan["like_params"]
-            try:
-                with self._get_connection() as conn:
-                    sql = (
-                        "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                        "FROM monitored_jobs m WHERE "
-                        + " AND ".join(like_clauses)
-                        + f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
-                    _append_hydrated_rows(
-                        conn.execute(sql, tuple(like_params + title_order_params + [fetch_limit])).fetchall()
-                    )
-            except SafetyError:
-                raise
-            except DB_ERRORS as sql_err:
-                logger.warning(f"[registry] Monitored jobs search failed: {sql_err}")
-
-        # Catch hyphen/space-collapsed title/company compounds (e.g. "Backend" matching "Back-end Developer")
-        # and broaden multi-word queries on title/company when exact AND hits < fetch_limit (for Tier 2 matches).
-        if relevance_active and plan["compound_clauses"]:
-            comp_clauses = where_clauses + plan["compound_clauses"]
-            comp_params = params + plan["compound_params"]
-            try:
-                with self._get_connection() as conn:
-                    sql = (
-                        "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                        "FROM monitored_jobs m WHERE "
-                        + " AND ".join(comp_clauses)
-                        + f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
-                    _append_hydrated_rows(
-                        conn.execute(sql, tuple(comp_params + title_order_params + [fetch_limit])).fetchall()
-                    )
-                    if len(plan["compound_clauses"]) >= 2 and len(results) < fetch_limit:
-                        or_clause = "(" + " OR ".join(plan["compound_clauses"]) + ")"
-                        or_sql = (
-                            "SELECT m.canonical_json, m.first_discovered_at, m.last_checked_at "
-                            "FROM monitored_jobs m WHERE "
-                            + " AND ".join(where_clauses + [or_clause])
-                            + f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_hydrated_rows(
-                            conn.execute(
-                                or_sql,
-                                tuple(params + plan["compound_params"] + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-            except SafetyError:
-                raise
-            except DB_ERRORS as comp_err:
-                logger.debug(f"[registry] Compound title search failed: {comp_err}")
-
-        if exclude_keywords:
-            ex_low = [ek.strip().lower() for ek in exclude_keywords if ek and ek.strip()]
-            filtered: list[JobListing] = []
-            for j in results:
-                t_low = (j.title or "").lower()
-                d_low = (j.description or "").lower()
-                if any(ek in t_low or ek in d_low for ek in ex_low):
-                    continue
-                filtered.append(j)
-            results = filtered
-
-        if relevance_active:
-            results = filter_and_rank_by_relevance(
-                query,
-                results,
-                mode=settings.relevance_mode,
-            )
-            return results[:limit]
-
-        return sort_jobs_by_freshness(results)[:limit]
 
     def reconcile_missing_jobs(
         self,
@@ -1617,6 +1579,8 @@ class CompanyBoardRegistry:
             "candidate_boards": 0,
             "due_boards": 0,
             "overdue_boards": 0,
+            "unpolled_supported_candidates": 0,
+            "provisional_boards": 0,
             "oldest_overdue_seconds": 0.0,
             "batch_size": settings.monitoring_batch_size,
             "poll_interval_seconds": settings.monitoring_interval_seconds,
@@ -1637,7 +1601,9 @@ class CompanyBoardRegistry:
                         SUM(CASE WHEN verification_status = 'verified' THEN 1 ELSE 0 END),
                         SUM(CASE WHEN verification_status = 'candidate' THEN 1 ELSE 0 END),
                         SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?) AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND next_scheduled_check IS NOT NULL AND next_scheduled_check < ? AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END)
+                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status IN ('candidate', 'verified') AND next_scheduled_check IS NOT NULL AND next_scheduled_check < ? AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN monitoring_capability = 'supported' AND verification_status = 'candidate' AND last_successful_check IS NULL AND failure_count < 5 AND polling_priority > 0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN monitoring_capability = 'provisional' THEN 1 ELSE 0 END)
                     FROM company_boards
                     """,
                     (now, now),
@@ -1648,6 +1614,8 @@ class CompanyBoardRegistry:
                     stats["candidate_boards"] = row[2] or 0
                     stats["due_boards"] = row[3] or 0
                     stats["overdue_boards"] = row[4] or 0
+                    stats["unpolled_supported_candidates"] = row[5] or 0
+                    stats["provisional_boards"] = row[6] or 0
 
                 min_row = conn.execute(
                     """
@@ -1698,6 +1666,7 @@ class CompanyBoardRegistry:
                     "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
                 )
                 conn.commit()
+            self._pg_has_title_search_vector = None
         except SafetyError:
             raise
         except DB_ERRORS as exc:

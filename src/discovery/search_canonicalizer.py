@@ -171,6 +171,11 @@ class SingleFlightResult:
     provider_outcomes: dict[str, ProviderOutcomeSummary]
     partial: bool
     was_cached: bool
+    timed_out: bool = False
+    unavailable_source_count: int = 0
+    monitored_store_duration_ms: int | None = None
+    direct_board_routing_duration_ms: int | None = None
+    index_only: bool = False
 
 
 @dataclass

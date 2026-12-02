@@ -474,6 +474,7 @@ async def test_workday_cxs_golden_replay():
     golden_json.setdefault("company_logo_verified", False)
     golden_json.setdefault("first_seen_at", None)
     golden_json.setdefault("evergreen_signal", None)
+    golden_json.setdefault("listing_url", None)
     golden_json["freshness"] = new_json["freshness"]
     golden_json["last_verified_at"] = new_json["last_verified_at"]
     assert new_json.get("company_domain") is None
@@ -664,6 +665,7 @@ async def test_jobvite_golden_replay():
     golden_json.setdefault("company_logo_verified", False)
     golden_json.setdefault("first_seen_at", None)
     golden_json.setdefault("evergreen_signal", None)
+    golden_json.setdefault("listing_url", None)
     golden_json["freshness"] = new_json["freshness"]
     golden_json["last_verified_at"] = new_json["last_verified_at"]
     assert new_json.get("company_domain") is None
@@ -734,6 +736,7 @@ async def test_jazzhr_golden_replay():
     golden_json.setdefault("company_logo_verified", False)
     golden_json.setdefault("first_seen_at", None)
     golden_json.setdefault("evergreen_signal", None)
+    golden_json.setdefault("listing_url", None)
     golden_json["freshness"] = new_json["freshness"]
     golden_json["last_verified_at"] = new_json["last_verified_at"]
     assert new_json.get("company_domain") is None

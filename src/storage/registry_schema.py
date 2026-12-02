@@ -2,12 +2,86 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
+from src.ats.ats_url_parser import is_valid_board_slug
 from src.core.models import JobListing
 from src.extraction.field_normalizer import humanize_slug
+
+_SLIM_CANONICAL_EXCLUDE_FIELDS: frozenset[str] = frozenset(
+    {
+        "description",
+        "requirements",
+        "field_evidence",
+        "scraped_at",
+        "first_seen_at",
+        "last_verified_at",
+        "freshness",
+    }
+)
+
+
+def serialize_slim_canonical_json(job: JobListing) -> str:
+    """Serialize non-column JobListing metadata without duplicating description, requirements, or field_evidence."""
+    payload = job.model_dump(
+        mode="json",
+        exclude=_SLIM_CANONICAL_EXCLUDE_FIELDS,
+        exclude_none=True,
+    )
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def deserialize_monitored_job(
+    raw_json: str,
+    *,
+    description: str | None = None,
+    requirements: str | None = None,
+    first_discovered_at: float | None = None,
+    last_checked_at: float | None = None,
+) -> JobListing:
+    """Reconstruct a full JobListing from slim (or legacy full) canonical_json + dedicated SQL columns."""
+    data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        raise ValueError("monitored_jobs.canonical_json must be a JSON object")
+    if "description" not in data and description is not None:
+        data["description"] = description
+    if "requirements" not in data and requirements is not None:
+        data["requirements"] = requirements
+    if "scraped_at" not in data:
+        ts = (
+            float(last_checked_at)
+            if last_checked_at is not None and float(last_checked_at) > 0
+            else (
+                float(first_discovered_at)
+                if first_discovered_at is not None and float(first_discovered_at) > 0
+                else time.time()
+            )
+        )
+        data["scraped_at"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return JobListing.model_validate(data)
+
+
+@dataclass
+class BoardCandidateInput:
+    """Candidate employer ATS board discovered during a search or scraper run."""
+
+    ats_provider: str
+    board_token: str
+    company_name: str | None = None
+    source_url: str | None = None
+    board_url: str | None = None
+    discovery_source: str = "search"
+    company_logo_url: str | None = None
+    company_logo_source: str | None = None
+    company_logo_verified: bool = False
+    verified_active_job_count: int | None = None
 
 _MONITORED_JOB_COLS = (
     "job_id, board_id, ats_provider, company_slug, company_name, "
@@ -134,14 +208,13 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
             listing_item_hash TEXT,
             missing_confirmation_count INTEGER NOT NULL DEFAULT 0,
             missing_first_seen_at DOUBLE PRECISION,
-            search_vector tsvector GENERATED ALWAYS AS (
+            title_search_vector tsvector GENERATED ALWAYS AS (
                 to_tsvector(
                     'simple',
                     coalesce(title, '') || ' ' ||
                     coalesce(company_name, '') || ' ' ||
-                    coalesce(location, '') || ' ' ||
-                    coalesce(description, '') || ' ' ||
-                    coalesce(requirements, '')
+                    replace(coalesce(title, ''), '-', '') || ' ' ||
+                    replace(coalesce(company_name, ''), '-', '')
                 )
             ) STORED
         )
@@ -159,9 +232,21 @@ def ensure_postgres_registry_schema(conn: Any, monitorable_providers: frozenset[
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_dates ON monitored_jobs(status, first_discovered_at DESC)"
     )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_search_vec ON monitored_jobs USING GIN (search_vector)"
-    )
+    has_title_vec = conn.execute(
+        """
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'monitored_jobs'
+          AND column_name = 'title_search_vector'
+        LIMIT 1
+        """
+    ).fetchone()
+    if has_title_vec:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_title_search_vec "
+            "ON monitored_jobs USING GIN (title_search_vector) WHERE status = 'active'"
+        )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS monitor_leases (
@@ -226,22 +311,6 @@ def extract_monitored_job_fields(job: JobListing) -> dict[str, Any]:
     source_url = job.source_url or job.apply_url or ""
     apply_url = job.apply_url or job.source_url or ""
     confidence = float(job.extraction_confidence) if job.extraction_confidence is not None else None
-    evidence_str: str | None = None
-    if job.field_evidence:
-        if isinstance(job.field_evidence, list):
-            evidence_list = [
-                (v.model_dump() if hasattr(v, "model_dump") else v)
-                for v in job.field_evidence
-            ]
-            evidence_str = json.dumps(evidence_list)
-        elif isinstance(job.field_evidence, dict):
-            evidence_dict = {
-                k: (v.model_dump() if hasattr(v, "model_dump") else v)
-                for k, v in job.field_evidence.items()
-            }
-            evidence_str = json.dumps(evidence_dict)
-        else:
-            evidence_str = str(job.field_evidence)
 
     return {
         "job_id": job_id,
@@ -259,9 +328,87 @@ def extract_monitored_job_fields(job: JobListing) -> dict[str, Any]:
         "source_url": source_url,
         "apply_url": apply_url,
         "confidence": confidence,
-        "evidence_str": evidence_str,
-        "canonical_json": job.model_dump_json(),
+        "evidence_str": None,
+        "canonical_json": serialize_slim_canonical_json(job),
     }
+
+
+def _optional_text_md5(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return hashlib.md5(value.encode("utf-8")).hexdigest()  # noqa: S324
+
+
+@dataclass(frozen=True)
+class _ExistingMonitoredRow:
+    first_discovered_at: float
+    last_checked_at: float
+    status: str
+    missing_confirmation_count: int
+    board_id: int | None
+    posted_at: str | None
+    detail_status: str | None
+    detail_last_hydrated_at: float | None
+    detail_retry_count: int
+    detail_next_retry_at: float | None
+    detail_last_error: str | None
+    widget_location_signature: str | None
+    listing_item_hash: str | None
+    canonical_json_md5: str | None
+    desc_md5: str | None
+    req_md5: str | None
+
+
+def _is_monitored_row_unchanged(
+    existing: _ExistingMonitoredRow,
+    fields: dict[str, Any],
+    *,
+    board_id: int | None,
+    ds: Any | None,
+) -> bool:
+    if existing.status != "active" or existing.missing_confirmation_count != 0:
+        return False
+    effective_board_id = board_id if board_id is not None else existing.board_id
+    if effective_board_id != existing.board_id:
+        return False
+    effective_posted_at = (
+        fields["posted_at_iso"] if fields["posted_at_iso"] is not None else existing.posted_at
+    )
+    if effective_posted_at != existing.posted_at:
+        return False
+    if _optional_text_md5(fields["canonical_json"]) != existing.canonical_json_md5:
+        return False
+    if _optional_text_md5(fields["desc"]) != existing.desc_md5:
+        return False
+    if _optional_text_md5(fields["reqs_str"]) != existing.req_md5:
+        return False
+    if ds is not None:
+        eff_hydrated = (
+            ds.detail_last_hydrated_at
+            if ds.detail_last_hydrated_at is not None
+            else existing.detail_last_hydrated_at
+        )
+        eff_widget_sig = (
+            ds.widget_location_signature
+            if ds.widget_location_signature is not None
+            else existing.widget_location_signature
+        )
+        eff_item_hash = (
+            ds.listing_item_hash
+            if ds.listing_item_hash is not None
+            else existing.listing_item_hash
+        )
+        if (
+            ds.detail_status != existing.detail_status
+            or eff_hydrated != existing.detail_last_hydrated_at
+            or int(ds.detail_retry_count) != existing.detail_retry_count
+            or ds.detail_next_retry_at != existing.detail_next_retry_at
+            or ds.detail_last_error != existing.detail_last_error
+            or eff_widget_sig != existing.widget_location_signature
+            or eff_item_hash != existing.listing_item_hash
+        ):
+            return False
+    return True
 
 
 def execute_monitored_jobs_batch_upsert(
@@ -275,35 +422,77 @@ def execute_monitored_jobs_batch_upsert(
     now: float,
 ) -> int:
     """Execute one transactional batch upsert against SQLite or PostgreSQL and bump ``store_version``."""
+    is_pg = getattr(conn, "is_postgres", False)
     job_ids = list(deduped_jobs.keys())
-    existing_rows: dict[str, tuple[float, float]] = {}
+    existing_rows: dict[str, _ExistingMonitoredRow] = {}
     for start in range(0, len(job_ids), 200):
         chunk = job_ids[start : start + 200]
         placeholders = ",".join("?" for _ in chunk)
-        for row in conn.execute(
-            f"SELECT job_id, first_discovered_at, last_checked_at FROM monitored_jobs WHERE job_id IN ({placeholders})",
-            tuple(chunk),
-        ).fetchall():
-            existing_rows[str(row[0])] = (
-                float(row[1]) if row[1] is not None else now,
-                float(row[2]) if row[2] is not None else 0.0,
+        if is_pg:
+            select_sql = (
+                "SELECT job_id, first_discovered_at, last_checked_at, "
+                "status, missing_confirmation_count, board_id, posted_at, "
+                "detail_status, detail_last_hydrated_at, detail_retry_count, "
+                "detail_next_retry_at, detail_last_error, "
+                "widget_location_signature, listing_item_hash, "
+                "CASE WHEN canonical_json IS NULL THEN NULL ELSE md5(canonical_json) END, "
+                "CASE WHEN description IS NULL THEN NULL ELSE md5(description) END, "
+                "CASE WHEN requirements IS NULL THEN NULL ELSE md5(requirements) END "
+                f"FROM monitored_jobs WHERE job_id IN ({placeholders})"
+            )
+        else:
+            select_sql = (
+                "SELECT job_id, first_discovered_at, last_checked_at, "
+                "status, missing_confirmation_count, board_id, posted_at, "
+                "detail_status, detail_last_hydrated_at, detail_retry_count, "
+                "detail_next_retry_at, detail_last_error, "
+                "widget_location_signature, listing_item_hash, "
+                "canonical_json, description, requirements "
+                f"FROM monitored_jobs WHERE job_id IN ({placeholders})"
+            )
+        for row in conn.execute(select_sql, tuple(chunk)).fetchall():
+            cj_md5 = row[14] if is_pg else _optional_text_md5(row[14])
+            desc_md5 = row[15] if is_pg else _optional_text_md5(row[15])
+            req_md5 = row[16] if is_pg else _optional_text_md5(row[16])
+            existing_rows[str(row[0])] = _ExistingMonitoredRow(
+                first_discovered_at=float(row[1]) if row[1] is not None else now,
+                last_checked_at=float(row[2]) if row[2] is not None else 0.0,
+                status=str(row[3] or "active"),
+                missing_confirmation_count=int(row[4] or 0),
+                board_id=int(row[5]) if row[5] is not None else None,
+                posted_at=str(row[6]) if row[6] is not None else None,
+                detail_status=str(row[7]) if row[7] is not None else None,
+                detail_last_hydrated_at=float(row[8]) if row[8] is not None else None,
+                detail_retry_count=int(row[9] or 0),
+                detail_next_retry_at=float(row[10]) if row[10] is not None else None,
+                detail_last_error=str(row[11]) if row[11] is not None else None,
+                widget_location_signature=str(row[12]) if row[12] is not None else None,
+                listing_item_hash=str(row[13]) if row[13] is not None else None,
+                canonical_json_md5=str(cj_md5) if cj_md5 is not None else None,
+                desc_md5=str(desc_md5) if desc_md5 is not None else None,
+                req_md5=str(req_md5) if req_md5 is not None else None,
             )
 
     rows_with_detail: list[tuple[Any, ...]] = []
     rows_without_detail: list[tuple[Any, ...]] = []
+    touch_checked_rows: list[tuple[float, str]] = []
 
     for job_id, job in deduped_jobs.items():
         f = extract_monitored_job_fields(job)
         preserve = refreshed_job_ids is not None and job_id not in refreshed_job_ids
         existing = existing_rows.get(job_id)
+        ds = detail_states.get(job_id) if detail_states is not None else None
         if existing is not None:
-            first_ts = existing[0]
-            checked_ts = existing[1] if preserve else now
+            first_ts = existing.first_discovered_at
+            checked_ts = existing.last_checked_at if preserve else now
+            if _is_monitored_row_unchanged(existing, f, board_id=board_id, ds=ds):
+                if checked_ts != existing.last_checked_at:
+                    touch_checked_rows.append((checked_ts, job_id))
+                continue
         else:
             first_ts = now
             checked_ts = 0.0 if preserve else now
 
-        ds = detail_states.get(job_id) if detail_states is not None else None
         base_tuple = (
             f["job_id"],
             board_id,
@@ -348,7 +537,7 @@ def execute_monitored_jobs_batch_upsert(
                 base_tuple + ("hydrated", now, 0, None, None, None, None, 0, None)
             )
 
-    is_pg = getattr(conn, "is_postgres", False)
+    content_mutated = bool(rows_with_detail or rows_without_detail)
     for batch_rows, update_clause in (
         (rows_with_detail, _DETAIL_UPSERT_SET),
         (rows_without_detail, _COMMON_UPSERT_SET),
@@ -367,9 +556,254 @@ def execute_monitored_jobs_batch_upsert(
                 batch_rows,
             )
 
-    conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
-    conn.commit()
+    if touch_checked_rows:
+        if is_pg:
+            conn.execute_values(
+                "UPDATE monitored_jobs AS m "
+                "SET last_checked_at = v.ts::double precision "
+                "FROM (VALUES %s) AS v(ts, jid) "
+                "WHERE m.job_id = v.jid",
+                touch_checked_rows,
+            )
+        else:
+            conn.executemany(
+                "UPDATE monitored_jobs SET last_checked_at = ? WHERE job_id = ?",
+                touch_checked_rows,
+            )
+
+    if content_mutated:
+        conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+    if content_mutated or touch_checked_rows:
+        conn.commit()
     return len(deduped_jobs)
+
+
+_COMPANY_BOARD_BATCH_COLS = (
+    "company_name, company_slug, ats_provider, board_token, board_url, "
+    "discovery_source, source_posting_url, first_discovered_at, last_discovered_at, "
+    "verification_status, monitoring_capability, last_successful_check, next_scheduled_check, "
+    "failure_count, polling_priority, active_job_count, company_logo_url, "
+    "company_logo_source, company_logo_verified, company_logo_updated_at"
+)
+
+_COMPANY_BOARD_BATCH_UPDATE = (
+    "last_discovered_at = excluded.last_discovered_at, "
+    "company_name = CASE "
+    "    WHEN company_boards.company_name = '' "
+    "      OR LOWER(REPLACE(company_boards.company_name, '-', ' ')) = LOWER(REPLACE(excluded.company_slug, '-', ' ')) "
+    "        THEN excluded.company_name "
+    "    ELSE company_boards.company_name "
+    "END, "
+    "source_posting_url = COALESCE(company_boards.source_posting_url, excluded.source_posting_url), "
+    "monitoring_capability = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 'supported' "
+    "    WHEN company_boards.monitoring_capability = 'unsupported' AND excluded.monitoring_capability = 'supported' "
+    "        THEN 'supported' "
+    "    ELSE company_boards.monitoring_capability "
+    "END, "
+    "verification_status = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 'verified' "
+    "    ELSE company_boards.verification_status "
+    "END, "
+    "last_successful_check = COALESCE(excluded.last_successful_check, company_boards.last_successful_check), "
+    "next_scheduled_check = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN excluded.next_scheduled_check "
+    "    ELSE company_boards.next_scheduled_check "
+    "END, "
+    "failure_count = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN 0 "
+    "    ELSE company_boards.failure_count "
+    "END, "
+    "active_job_count = CASE "
+    "    WHEN excluded.verification_status = 'verified' THEN excluded.active_job_count "
+    "    ELSE company_boards.active_job_count "
+    "END, "
+    "company_logo_url = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_url "
+    "    ELSE COALESCE(excluded.company_logo_url, company_boards.company_logo_url) "
+    "END, "
+    "company_logo_source = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_source "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_source "
+    "    ELSE company_boards.company_logo_source "
+    "END, "
+    "company_logo_verified = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 THEN 1 "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_verified "
+    "    ELSE company_boards.company_logo_verified "
+    "END, "
+    "company_logo_updated_at = CASE "
+    "    WHEN company_boards.company_logo_verified = 1 AND excluded.company_logo_verified = 0 "
+    "        THEN company_boards.company_logo_updated_at "
+    "    WHEN excluded.company_logo_url IS NOT NULL THEN excluded.company_logo_updated_at "
+    "    ELSE company_boards.company_logo_updated_at "
+    "END"
+)
+
+
+def _merge_board_candidate(existing: BoardCandidateInput, incoming: BoardCandidateInput) -> None:
+    """Merge duplicate in-memory candidate attributes for the same ``(provider, token)``."""
+    default_name = humanize_slug(existing.board_token)
+    if (
+        incoming.company_name
+        and (not existing.company_name or existing.company_name == default_name)
+    ):
+        existing.company_name = incoming.company_name
+    if not existing.source_url and incoming.source_url:
+        existing.source_url = incoming.source_url
+    if not existing.board_url and incoming.board_url:
+        existing.board_url = incoming.board_url
+    if incoming.company_logo_url and (
+        not existing.company_logo_url
+        or (not existing.company_logo_verified and incoming.company_logo_verified)
+    ):
+        existing.company_logo_url = incoming.company_logo_url
+        existing.company_logo_source = incoming.company_logo_source
+        existing.company_logo_verified = incoming.company_logo_verified
+    if incoming.verified_active_job_count is not None:
+        if (
+            existing.verified_active_job_count is None
+            or incoming.verified_active_job_count > existing.verified_active_job_count
+        ):
+            existing.verified_active_job_count = incoming.verified_active_job_count
+
+
+def execute_company_boards_batch_upsert(
+    conn: Any,
+    candidates: Sequence[BoardCandidateInput | dict[str, Any]],
+    *,
+    monitorable_providers: frozenset[str],
+    provisional_providers: frozenset[str],
+    board_url_builder: Callable[[str, str], str | None],
+    board_interval_seconds: int = 1800,
+    now: float | None = None,
+    max_per_request: int = 25,
+) -> int:
+    """
+    Validate slugs, dedupe in memory, enforce *max_per_request*, and execute one batched
+    ``company_boards`` upsert against SQLite or PostgreSQL.
+    """
+    cap = max(0, int(max_per_request))
+    if not candidates or cap == 0:
+        return 0
+
+    deduped: dict[tuple[str, str], BoardCandidateInput] = {}
+    for item in candidates:
+        cand = item if isinstance(item, BoardCandidateInput) else BoardCandidateInput(**item)
+        if not cand.ats_provider or not cand.board_token:
+            continue
+        clean_provider = cand.ats_provider.strip().lower()
+        clean_token = cand.board_token.strip().lower()
+        if not is_valid_board_slug(clean_provider, clean_token):
+            continue
+
+        explicit_board_url = (
+            cand.board_url.strip()
+            if isinstance(cand.board_url, str) and cand.board_url.strip().startswith("https://")
+            else None
+        )
+        resolved_board_url = explicit_board_url or board_url_builder(clean_provider, clean_token)
+        if not resolved_board_url:
+            continue
+
+        clean_logo_url = (
+            cand.company_logo_url.strip()
+            if isinstance(cand.company_logo_url, str) and cand.company_logo_url.strip()
+            else None
+        )
+        normalized = BoardCandidateInput(
+            ats_provider=clean_provider,
+            board_token=clean_token,
+            company_name=(
+                cand.company_name.strip()
+                if isinstance(cand.company_name, str) and cand.company_name.strip()
+                else humanize_slug(clean_token)
+            ),
+            source_url=(
+                cand.source_url.strip()
+                if isinstance(cand.source_url, str) and cand.source_url.strip()
+                else None
+            ),
+            board_url=resolved_board_url,
+            discovery_source=(cand.discovery_source or "search").strip() or "search",
+            company_logo_url=clean_logo_url,
+            company_logo_source=cand.company_logo_source if clean_logo_url else None,
+            company_logo_verified=bool(cand.company_logo_verified) if clean_logo_url else False,
+            verified_active_job_count=(
+                int(cand.verified_active_job_count)
+                if cand.verified_active_job_count is not None
+                else None
+            ),
+        )
+        key = (clean_provider, clean_token)
+        if key in deduped:
+            _merge_board_candidate(deduped[key], normalized)
+        else:
+            if len(deduped) >= cap:
+                continue
+            deduped[key] = normalized
+
+    if not deduped:
+        return 0
+
+    ts = time.time() if now is None else float(now)
+    rows: list[tuple[Any, ...]] = []
+    for cand in deduped.values():
+        if cand.ats_provider in monitorable_providers or cand.verified_active_job_count is not None:
+            monitoring_capability = "supported"
+        elif cand.ats_provider in provisional_providers:
+            monitoring_capability = "provisional"
+        else:
+            monitoring_capability = "unsupported"
+
+        is_verified = cand.verified_active_job_count is not None
+        ver_status = "verified" if is_verified else "candidate"
+        last_check = ts if is_verified else None
+        next_check = (ts + max(300, int(board_interval_seconds))) if is_verified else ts
+        active_cnt = int(cand.verified_active_job_count or 0)
+
+        rows.append(
+            (
+                cand.company_name or humanize_slug(cand.board_token),
+                cand.board_token,
+                cand.ats_provider,
+                cand.board_token,
+                cand.board_url,
+                cand.discovery_source,
+                cand.source_url,
+                ts,
+                ts,
+                ver_status,
+                monitoring_capability,
+                last_check,
+                next_check,
+                0,
+                1,
+                active_cnt,
+                cand.company_logo_url,
+                cand.company_logo_source,
+                1 if cand.company_logo_verified else 0,
+                ts if cand.company_logo_url else None,
+            )
+        )
+
+    if getattr(conn, "is_postgres", False):
+        conn.execute_values(
+            f"INSERT INTO company_boards ({_COMPANY_BOARD_BATCH_COLS}) VALUES %s "
+            f"ON CONFLICT(ats_provider, board_token) DO UPDATE SET {_COMPANY_BOARD_BATCH_UPDATE}",
+            rows,
+        )
+    else:
+        q_marks = ", ".join("?" for _ in range(20))
+        conn.executemany(
+            f"INSERT INTO company_boards ({_COMPANY_BOARD_BATCH_COLS}) VALUES ({q_marks}) "
+            f"ON CONFLICT(ats_provider, board_token) DO UPDATE SET {_COMPANY_BOARD_BATCH_UPDATE}",
+            rows,
+        )
+    conn.commit()
+    return len(rows)
 
 
 def _esc_fts_token(tok: str) -> str:
@@ -386,6 +820,55 @@ def _token_sql_variants(tok: str) -> list[str]:
     if len(tok) > 3 and tok.endswith("y") and tok[-2] not in "aeiou":
         variants.append(tok[:-1] + "ies")
     return variants
+
+
+def _related_role_pg_clauses(query: str) -> list[str]:
+    """Return Postgres tsquery clauses mirroring Tier 2d title-only specialization clusters."""
+    norm = re.sub(r"[^\w\s]", " ", query.lower()).strip()
+    norm = re.sub(r"\s+", " ", norm)
+    if not norm:
+        return []
+
+    def _has_phrase(phrase: str) -> bool:
+        return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", norm))
+
+    clauses: list[str] = []
+    if any(_has_phrase(q) for q in ("full stack", "fullstack", "software", "web developer", "developer")):
+        clauses.extend([
+            "frontend:*",
+            "(front:* & end:*)",
+            "backend:*",
+            "(back:* & end:*)",
+            "developer:*",
+            "android:*",
+            "ios:*",
+            "(platform:* & engineer:*)",
+            "(systems:* & engineer:*)",
+        ])
+    if any(_has_phrase(q) for q in ("machine learning", "ml", "ai", "artificial intelligence")):
+        clauses.extend([
+            "(computer:* & vision:*)",
+            "nlp:*",
+            "(data:* & scientist:*)",
+            "(deep:* & learning:*)",
+            "(ai:* & engineer:*)",
+            "(ai:* & systems:*)",
+            "(machine:* & learning:*)",
+        ])
+    if any(
+        _has_phrase(q)
+        for q in ("devops", "sre", "site reliability", "infrastructure", "platform engineer", "cloud engineer")
+    ):
+        clauses.extend([
+            "devops:*",
+            "sre:*",
+            "(site:* & reliability:*)",
+            "infrastructure:*",
+            "(platform:* & engineer:*)",
+            "(cloud:* & engineer:*)",
+            "kubernetes:*",
+        ])
+    return list(dict.fromkeys(clauses))
 
 
 def build_monitored_search_plan(
@@ -452,10 +935,53 @@ def build_monitored_search_plan(
         return "(" + " OR ".join(f'"{v}"*' for v in vars_fts) + ")"
 
     pg_tsquery = ""
+    pg_or_tsquery = ""
     fts_query_str = ""
+    fts_or_query_str = ""
     if relevance_active and query_units:
         pg_clauses: list[str] = []
+        pg_unit_clauses: list[str] = []
         fts_clauses: list[str] = []
+        fts_unit_clauses: list[str] = []
+        for u_collapsed, u_parts in query_units:
+            u_c_pg = _pg_or_variants(u_collapsed)
+            u_c_fts = _fts_or_variants(u_collapsed)
+            if len(u_parts) > 1:
+                u_p_pg = [_pg_or_variants(p) for p in u_parts if _pg_or_variants(p)]
+                u_p_fts = [_fts_or_variants(p) for p in u_parts if _fts_or_variants(p)]
+                if u_c_pg and len(u_p_pg) > 1:
+                    pg_unit_clauses.append(f"({u_c_pg} | ({' & '.join(u_p_pg)}))")
+                elif u_c_pg:
+                    pg_unit_clauses.append(u_c_pg)
+                if u_c_fts and len(u_p_fts) > 1:
+                    fts_unit_clauses.append(f"({u_c_fts} OR ({' AND '.join(u_p_fts)}))")
+                elif u_c_fts:
+                    fts_unit_clauses.append(u_c_fts)
+            elif u_c_pg or u_c_fts:
+                if u_c_pg:
+                    pg_unit_clauses.append(u_c_pg)
+                if u_c_fts:
+                    fts_unit_clauses.append(u_c_fts)
+        if len(pg_unit_clauses) >= 2:
+            related_clauses = _related_role_pg_clauses(query)
+            combined_or = list(dict.fromkeys([*pg_unit_clauses, *related_clauses]))
+            pg_or_tsquery = " | ".join(combined_or)
+        if len(fts_unit_clauses) >= 2:
+            related_fts = [
+                c.replace(":*", "").replace(" & ", " AND ")
+                for c in _related_role_pg_clauses(query)
+            ]
+            # Convert simple pg token form (`word`) to `"word"*` FTS5 prefix terms.
+            formatted_fts: list[str] = []
+            for expr in related_fts:
+                if expr.startswith("(") and " AND " in expr:
+                    inner = expr[1:-1].split(" AND ")
+                    formatted_fts.append("(" + " AND ".join(f'"{t.strip()}"*' for t in inner) + ")")
+                else:
+                    formatted_fts.append(f'"{expr.strip()}"*')
+            combined_fts_or = list(dict.fromkeys([*fts_unit_clauses, *formatted_fts]))
+            fts_or_query_str = " OR ".join(combined_fts_or)
+
         idx_u = 0
         while idx_u < len(query_units):
             collapsed, parts = query_units[idx_u]
@@ -559,7 +1085,9 @@ def build_monitored_search_plan(
         "title_order_sql": title_order_sql,
         "title_order_params": title_order_params,
         "pg_tsquery": pg_tsquery,
+        "pg_or_tsquery": pg_or_tsquery,
         "fts_query_str": fts_query_str,
+        "fts_or_query_str": fts_or_query_str,
         "like_clauses": like_clauses,
         "like_params": like_params,
         "compound_clauses": compound_clauses,

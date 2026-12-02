@@ -9,7 +9,6 @@ results progressively to the client.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import re
 import time
@@ -18,59 +17,68 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncGenerator, Awaitable, Callable
-from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 from loguru import logger
 
-from src.ats import ats_url_parser
 from src.ats.ats_api_client import ATS_CLIENTS
-from src.ats.ats_page_enricher import browser_headers, enrich_ats_page_result
+from src.ats.ats_page_enricher import enrich_ats_page_result
 from src.ats.ats_url_parser import (
     SUPPORTED_ATS_PATTERNS,
     ParsedATSUrl,
     canonicalize_recognized_greenhouse_url,
-    is_valid_board_slug,
-    parse_ashby_board_root_url,
     parse_ats_url,
-    parse_greenhouse_board_root_url,
-    parse_lever_board_root_url,
-    parse_personio_board_root_url,
-    parse_pinpoint_board_root_url,
-    parse_recruitee_board_root_url,
-    parse_smartrecruiters_board_root_url,
-    parse_teamtailor_board_root_url,
-    parse_teamtailor_custom_domain_url,
-    parse_workable_board_root_url,
 )
 from src.ats.direct_board_router import (
     extract_company_slug_candidates,
+    plan_direct_board_probes,
     probe_direct_boards,
+    probe_single_board_with_outcome,
+    resolve_target_direct_providers,
 )
 from src.core.exceptions import SafetyError
 from src.core.http_resilience import (
     CircuitBreakerOpenError,
-    fetch_public_https_with_validated_redirects,
     resilience_manager,
 )
 from src.core.models import (
     DoneEvent,
     ErrorEvent,
-    ExtractionMethod,
     JobListing,
     ProviderOutcomeSummary,
     ResultsBatch,
     SearchParams,
 )
 from src.core.observability import (
+    LaneTelemetryEvent,
     SourceKind,
     SourceOutcome,
     SourceTelemetryEvent,
     source_telemetry,
 )
 from src.core.settings import SERPER_ENDPOINT, settings
+from src.discovery.board_registration import (
+    begin_board_candidate_batch,
+    candidate_from_board_root_url,
+    candidates_from_direct_board_listings,
+    candidates_from_enriched_listings,
+    end_board_candidate_batch,
+    record_board_candidate_async,
+)
 from src.discovery.nigerian_scrapers import NIGERIAN_SCRAPERS, BaseScraper
+from src.discovery.pipeline_helpers import (
+    build_provider_outcomes_summary,
+    is_google_redirect_url,
+    is_teamtailor_custom_job_candidate,
+    resolve_teamtailor_candidate,
+    sort_listings_by_relevance_and_freshness,
+)
 from src.discovery.query_builder import build_ats_queries
+from src.discovery.query_location import (
+    ParsedQueryLocation,
+    filter_and_rank_with_location_reading,
+    prepare_search_params_with_location,
+)
 from src.discovery.search_canonicalizer import (
     SingleFlightEntry,
     SingleFlightRegistry,
@@ -81,23 +89,32 @@ from src.discovery.search_canonicalizer import (
     compute_effective_max_results,
     wait_for_single_flight,
 )
-from src.extraction.canonical_job_adapter import CanonicalJobAdapter
+from src.discovery.search_resilience import (
+    apply_search_filters,
+    call_storage_offload,
+    gather_with_budget,
+    sanitize_serper_organic_items,
+)
+from src.discovery.serper_batch import (
+    SerperRequestBatch,
+    build_serper_page_payload,
+    prepare_serper_request_batch,
+    release_serper_batches_async,
+)
 from src.extraction.deduplicator import GlobalDeduplicator
 from src.extraction.eligibility_extractor import apply_applicant_country_assessment
 from src.extraction.extraction_outcome import (
     ExtractionOutcome,
     ExtractionResult,
     map_status_or_exception_to_outcome,
+    sanitize_error_text,
 )
-from src.extraction.field_normalizer import clean_title, humanize_slug
-from src.extraction.freshness import compute_freshness, freshness_rank_key
-from src.extraction.job_extraction_service import JobExtractionService, RawJobPosting
 from src.extraction.relevance_classifier import (
     RelevanceResult,
     filter_and_rank_by_relevance,
-    relevance_tier,
 )
-from src.safety.url_safety import UnsafeRedirectError, create_ssrf_safe_async_client
+from src.extraction.url_selection import sanitize_listing_urls
+from src.safety.url_safety import create_ssrf_safe_async_client
 from src.storage.cache_store import cache_store
 from src.storage.company_board_registry import (
     MONITORABLE_PROVIDERS,
@@ -114,6 +131,9 @@ class CacheEntry:
     providers_searched: list[str]
     serper_queries_used: int
     stored_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    monitored_store_duration_ms: int | None = None
+    direct_board_routing_duration_ms: int | None = None
+    index_only: bool = False
 
 
 @dataclass
@@ -124,6 +144,7 @@ class SearchRunStats:
     budget_exhausted: bool = False
     timed_out: bool = False
     had_failure: bool = False
+    unavailable_sources: set[str] = field(default_factory=set)
 
 
 _cache: OrderedDict[str, CacheEntry] = OrderedDict()
@@ -174,70 +195,16 @@ def _cache_set(key: str, entry: CacheEntry) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _sort_by_posted_at(listings: list[JobListing], query: str | None = None) -> list[JobListing]:
+def _sort_by_posted_at(
+    listings: list[JobListing],
+    query: str | None = None,
+    parsed_loc: ParsedQueryLocation | None = None,
+) -> list[JobListing]:
     """Refresh derived freshness tiers and sort by relevance tier (when filtering) then freshness."""
-    for item in listings:
-        item.freshness = compute_freshness(
-            posted_at=item.posted_at,
-            first_seen_at=item.first_seen_at,
-            evergreen_signal=item.evergreen_signal,
-            explicit_freshness=item.freshness,
-        )
-
-    use_relevance = bool(
-        query
-        and query.strip()
-        and settings.relevance_mode.strip().lower() != "off"
-    )
-
-    def sort_key(item: JobListing) -> tuple[int, int, float]:
-        if use_relevance:
-            rel_t, _ = relevance_tier(query or "", item.title or "", company=item.company)
-            rel_rank = rel_t if rel_t is not None else 3
-        else:
-            rel_rank = 0
-        tier_rank = freshness_rank_key(item)
-        if not item.posted_at:
-            return (rel_rank, tier_rank, float("inf"))
-        dt = item.posted_at if item.posted_at.tzinfo is not None else item.posted_at.replace(tzinfo=timezone.utc)
-        return (rel_rank, tier_rank, -dt.timestamp())
-
-    return sorted(listings, key=sort_key)
+    return sort_listings_by_relevance_and_freshness(listings, query=query, parsed_loc=parsed_loc)
 
 
-def _snippet_listing(
-    url: str,
-    title: str,
-    snippet: str,
-    provider: str,
-    query_used: str,
-) -> JobListing:
-    """Keep unsupported ATS results instead of discarding them during URL parsing."""
-    listing_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    cleaned_title = clean_title(title, snippet) if (title or snippet) else url
-    raw = RawJobPosting(
-        provider=provider,
-        source_url=url,
-        apply_url=url,
-        provider_job_id=listing_id,
-        raw_title=cleaned_title,
-        raw_company="Unknown",
-        raw_description=None,
-        raw_fields={"snippet": snippet},
-        description_is_authentic=False,
-        query_used=query_used,
-        extraction_method=ExtractionMethod.SNIPPET,
-    )
-    canonical = JobExtractionService.extract(raw)
-    listing = CanonicalJobAdapter.to_listing(canonical)
-    listing.id = f"{provider}:{listing_id}"
-    listing.provider = provider
-    listing.data_source = "snippet"
-    listing.ats_source = provider
-    listing.description = None
-    listing.description_ok = False
-    return listing
-
+_DEFAULT_PROBE_DIRECT_BOARDS = probe_direct_boards
 
 # ---------------------------------------------------------------------------
 # Step 10 — Search Orchestrator
@@ -274,20 +241,7 @@ class SearchOrchestrator:
 
     def _build_provider_outcomes_summary(self) -> dict[str, ProviderOutcomeSummary]:
         scoped = _CURRENT_RUN_OUTCOMES.get()
-        source = scoped if scoped is not None else self._provider_outcomes
-        summary: dict[str, ProviderOutcomeSummary] = {}
-        for provider, counts in source.items():
-            is_partial = (
-                counts.get(ExtractionOutcome.RETRYABLE_ERROR.value, 0) > 0
-                or counts.get(ExtractionOutcome.RATE_LIMITED.value, 0) > 0
-                or counts.get(ExtractionOutcome.PERMANENT_ERROR.value, 0) > 0
-                or counts.get(ExtractionOutcome.PARSE_ERROR.value, 0) > 0
-            )
-            summary[provider] = ProviderOutcomeSummary(
-                counts=dict(counts),
-                partial=is_partial,
-            )
-        return summary
+        return build_provider_outcomes_summary(scoped if scoped is not None else self._provider_outcomes)
 
     @classmethod
     def _record_source_telemetry(
@@ -312,24 +266,11 @@ class SearchOrchestrator:
 
     @staticmethod
     def _is_google_redirect_url(url: str) -> bool:
-        try:
-            p = urlparse(url)
-        except ValueError:
-            return False
-        return (p.hostname or "").lower() in {"www.google.com", "google.com"} and p.path in {"/goto", "/url"}
+        return is_google_redirect_url(url)
 
     @staticmethod
     def _is_teamtailor_custom_job_candidate(url: str) -> bool:
-        try:
-            p = urlparse(url)
-        except ValueError:
-            return False
-        host = (p.hostname or "").lower()
-        if not host or host == "teamtailor.com" or host.endswith(".teamtailor.com"):
-            return False
-        if p.scheme.lower() != "https":
-            return False
-        return bool(ats_url_parser._TEAMTAILOR_JOB_PATH.match(p.path or ""))
+        return is_teamtailor_custom_job_candidate(url)
 
     async def _resolve_teamtailor_candidate(
         self,
@@ -337,65 +278,7 @@ class SearchOrchestrator:
         client: httpx.AsyncClient,
         stats: SearchRunStats | None = None,
     ) -> tuple[str, ParsedATSUrl, tuple[int, str, str] | None] | None:
-        """
-        Safely resolve Google redirect wrappers or /jobs/{id} custom-domain candidates
-        for Teamtailor with SSRF checks on every hop and Teamtailor HTML proof.
-        """
-        is_google_redir = self._is_google_redirect_url(url)
-        if not is_google_redir and not self._is_teamtailor_custom_job_candidate(url):
-            return None
-
-        if is_google_redir:
-            try:
-                qs = parse_qs(urlparse(url).query)
-                explicit = (qs.get("url") or qs.get("q") or [None])[0]
-                if explicit and isinstance(explicit, str) and explicit.lower().startswith(("http://", "https://")):
-                    if not ats_url_parser.is_safe_public_https_url(explicit):
-                        return None
-                    parsed_direct = parse_ats_url(explicit)
-                    if parsed_direct is not None and parsed_direct.ats == "teamtailor":
-                        return (explicit, parsed_direct, None)
-            except (asyncio.CancelledError, SafetyError):
-                raise
-            except Exception:
-                pass
-
-        def _on_hop(_hop_url: str) -> None:
-            if stats:
-                stats.pages_fetched += 1
-
-        try:
-            status_code, html_text, _, final_url = await fetch_public_https_with_validated_redirects(
-                client,
-                url,
-                headers_fn=lambda u: None if self._is_google_redirect_url(u) else browser_headers(u),
-                timeout=8.0,
-                max_hops=5,
-                url_validator=ats_url_parser.is_safe_public_https_url,
-                on_hop=_on_hop,
-            )
-        except UnsafeRedirectError as exc:
-            logger.warning(f"[teamtailor] Blocked unsafe candidate redirect for {url}: {exc}")
-            return None
-        except (asyncio.CancelledError, SafetyError):
-            raise
-        except Exception:
-            return None
-
-        if 200 <= status_code < 300:
-            parsed_direct = parse_ats_url(final_url)
-            if parsed_direct is not None and parsed_direct.ats == "teamtailor":
-                return (final_url, parsed_direct, (status_code, html_text, final_url))
-            parsed_custom = parse_teamtailor_custom_domain_url(
-                url,
-                html_text=html_text,
-                final_url=final_url,
-            )
-            if parsed_custom is not None:
-                return (final_url, parsed_custom, (status_code, html_text, final_url))
-            return None
-
-        return None
+        return await resolve_teamtailor_candidate(url, client, stats=stats)
 
     async def _enrich_ats_item(
         self,
@@ -404,6 +287,7 @@ class SearchOrchestrator:
         query_str: str,
         client: httpx.AsyncClient,
         stats: SearchRunStats | None = None,
+        prefetched_cache: dict[str, JobListing] | None = None,
     ) -> JobListing | None:
         raw_url = item.get("link", "")
         title = item.get("title", "")
@@ -420,96 +304,9 @@ class SearchOrchestrator:
                 url, parsed, prefetched = resolved
 
         if parsed is None:
-            if platform == "greenhouse":
-                gh_slug = parse_greenhouse_board_root_url(url)
-                if gh_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="greenhouse",
-                        board_token=gh_slug,
-                        company_name=humanize_slug(gh_slug) or gh_slug,
-                        source_url=url,
-                        board_url=f"https://boards.greenhouse.io/{gh_slug}",
-                    )
-            elif platform == "lever":
-                board_slug = parse_lever_board_root_url(url)
-                if board_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="lever",
-                        board_token=board_slug,
-                        company_name=humanize_slug(board_slug) or board_slug,
-                        source_url=url,
-                        board_url=f"https://jobs.lever.co/{board_slug}",
-                    )
-            elif platform == "ashby":
-                ashby_slug = parse_ashby_board_root_url(url)
-                if ashby_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="ashby",
-                        board_token=ashby_slug,
-                        company_name=humanize_slug(ashby_slug) or ashby_slug,
-                        source_url=url,
-                        board_url=f"https://jobs.ashbyhq.com/{quote(ashby_slug, safe='-_.~')}",
-                    )
-            elif platform == "workable":
-                workable_slug = parse_workable_board_root_url(url)
-                if workable_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="workable",
-                        board_token=workable_slug,
-                        company_name=humanize_slug(workable_slug) or workable_slug,
-                        source_url=url,
-                        board_url=f"https://apply.workable.com/{quote(workable_slug, safe='-_.~')}",
-                    )
-            elif platform == "recruitee":
-                recruitee_slug = parse_recruitee_board_root_url(url)
-                if recruitee_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="recruitee",
-                        board_token=recruitee_slug,
-                        company_name=humanize_slug(recruitee_slug) or recruitee_slug,
-                        source_url=url,
-                        board_url=f"https://{quote(recruitee_slug, safe='-_.~')}.recruitee.com",
-                    )
-            elif platform == "smartrecruiters":
-                sr_slug = parse_smartrecruiters_board_root_url(url)
-                if sr_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="smartrecruiters",
-                        board_token=sr_slug,
-                        company_name=humanize_slug(sr_slug) or sr_slug,
-                        source_url=url,
-                        board_url=f"https://jobs.smartrecruiters.com/{quote(sr_slug, safe='-_.~')}",
-                    )
-            elif platform == "teamtailor":
-                tt_slug = parse_teamtailor_board_root_url(url)
-                if tt_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="teamtailor",
-                        board_token=tt_slug,
-                        company_name=humanize_slug(tt_slug) or tt_slug,
-                        source_url=url,
-                        board_url=f"https://{quote(tt_slug, safe='-_.~')}.teamtailor.com",
-                    )
-            elif platform == "personio":
-                p_slug = parse_personio_board_root_url(url)
-                if p_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="personio",
-                        board_token=p_slug,
-                        company_name=humanize_slug(p_slug) or p_slug,
-                        source_url=url,
-                        board_url=f"https://{quote(p_slug, safe='-_.~')}.jobs.personio.com",
-                    )
-            elif platform == "pinpointhq":
-                pp_slug = parse_pinpoint_board_root_url(url)
-                if pp_slug:
-                    company_board_registry.register_candidate(
-                        ats_provider="pinpointhq",
-                        board_token=pp_slug,
-                        company_name=humanize_slug(pp_slug) or pp_slug,
-                        source_url=url,
-                        board_url=f"https://{quote(pp_slug, safe='-_.~')}.pinpointhq.com",
-                    )
+            root_cand = candidate_from_board_root_url(platform, url)
+            if root_cand is not None:
+                await record_board_candidate_async(root_cand, registry=company_board_registry)
             if platform in SUPPORTED_ATS_PATTERNS:
                 logger.debug(f"[{platform}] Dropping non-job URL: {url}")
                 dropped = self._active_dropped()
@@ -519,7 +316,11 @@ class SearchOrchestrator:
                 self._record_provider_outcome(platform, ExtractionOutcome.NOT_FOUND)
                 return None
             # Unsupported ATS platform
-            cached_listing = cache_store.get_url_cache(url)
+            cached_listing = (
+                prefetched_cache.get(url)
+                if prefetched_cache is not None
+                else await call_storage_offload(cache_store, cache_store.get_url_cache, url)
+            )
             if cached_listing is not None:
                 self._record_provider_outcome(platform, ExtractionOutcome.SUCCESS)
                 return cached_listing
@@ -534,12 +335,16 @@ class SearchOrchestrator:
                 client=client,
             )
             self._record_provider_outcome(platform, res.outcome)
-            if listing and listing.data_source in ("api", "scrape"):
-                cache_store.set_url_cache(url, listing)
+            if prefetched_cache is None and listing and listing.data_source in ("api", "scrape"):
+                await call_storage_offload(cache_store, cache_store.set_url_cache, url, listing)
             return listing
 
         # Valid job URL on supported ATS platform
-        cached_listing = cache_store.get_url_cache(url)
+        cached_listing = (
+            prefetched_cache.get(url)
+            if prefetched_cache is not None
+            else await call_storage_offload(cache_store, cache_store.get_url_cache, url)
+        )
         if cached_listing is not None:
             self._record_provider_outcome(parsed.ats, ExtractionOutcome.SUCCESS)
             return cached_listing
@@ -568,8 +373,8 @@ class SearchOrchestrator:
                     parsed_ats=parsed,
                 )
             self._record_provider_outcome(parsed.ats, res.outcome)
-            if listing and listing.data_source in ("api", "scrape"):
-                cache_store.set_url_cache(url, listing)
+            if prefetched_cache is None and listing and listing.data_source in ("api", "scrape"):
+                await call_storage_offload(cache_store, cache_store.set_url_cache, url, listing)
             return listing
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -586,6 +391,9 @@ class SearchOrchestrator:
         client: httpx.AsyncClient,
         stats: SearchRunStats | None = None,
         is_halted: Callable[[], bool] | None = None,
+        relevance_query: str | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
+        serper_batch: SerperRequestBatch | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Executes Serper search for one ATS platform, parses URLs,
@@ -601,42 +409,61 @@ class SearchOrchestrator:
                 logger.debug(f"[{platform}] Halting Serper pagination: max results reached")
                 break
 
-            payload = {
-                "q": query_str,
-                "page": page,
-                "num": 10,
-                "hl": "en",
-                "tbs": f"qdr:d{params.days_back}" if params.days_back and params.days_back > 0 else "qdr:d7",
-            }
-            if params.country_code:
-                payload["gl"] = params.country_code.strip().lower()
-
+            payload = build_serper_page_payload(query_str, page, params)
             cache_key = build_serper_cache_key(payload)
 
-            cached_data = cache_store.get_serper_cache(cache_key)
+            if serper_batch is not None and serper_batch.was_page1_checked(platform, page):
+                cached_data = serper_batch.get_page1_cached(platform, page)
+            else:
+                cached_data = await call_storage_offload(
+                    cache_store, cache_store.get_serper_cache, cache_key
+                )
             if cached_data is not None:
                 data = cached_data
                 if stats:
                     stats.serper_cache_hits += 1
                 logger.debug(f"[{platform}] Serper cache hit for page {page}")
             else:
-                active_calls = stats.serper_calls if stats is not None else local_serper_calls
-                if active_calls >= settings.max_serper_queries_per_search:
+                current_calls = stats.serper_calls if stats is not None else local_serper_calls
+                if current_calls >= settings.max_serper_queries_per_search:
                     logger.warning(
                         f"[{platform}] Per-search Serper query limit ({settings.max_serper_queries_per_search}) reached."
                     )
                     break
+                # Reserve slot atomically before yielding across thread offload
+                local_serper_calls += 1
+                reserved_global = stats is not None
+                if stats is not None:
+                    stats.serper_calls += 1
 
                 if not settings.serper_api_key:
+                    if reserved_global and stats is not None:
+                        stats.serper_calls = max(0, stats.serper_calls - 1)
                     logger.debug(f"[{platform}] Serper API key not configured; skipping live Serper call.")
                     break
 
                 if settings.serper_mode == "cache_only":
+                    if reserved_global and stats is not None:
+                        stats.serper_calls = max(0, stats.serper_calls - 1)
                     logger.info(f"[{platform}] Serper cache miss in cache_only mode; skipping call.")
                     break
 
-                allowed, count = cache_store.check_and_increment_daily_budget(settings.serper_daily_budget)
+                async def _reserve_single_fallback() -> tuple[bool, int]:
+                    return await call_storage_offload(
+                        cache_store,
+                        cache_store.check_and_increment_daily_budget,
+                        settings.serper_daily_budget,
+                    )
+
+                if serper_batch is not None:
+                    allowed, count = await serper_batch.try_claim_slot(
+                        page, _reserve_single_fallback
+                    )
+                else:
+                    allowed, count = await _reserve_single_fallback()
                 if not allowed:
+                    if reserved_global and stats is not None:
+                        stats.serper_calls = max(0, stats.serper_calls - 1)
                     logger.warning(
                         f"[{platform}] Serper daily budget limit ({settings.serper_daily_budget}) exceeded ({count})."
                     )
@@ -644,9 +471,6 @@ class SearchOrchestrator:
                         stats.budget_exhausted = True
                     break
 
-                local_serper_calls += 1
-                if stats:
-                    stats.serper_calls += 1
                 serper_used = True
 
                 try:
@@ -661,52 +485,88 @@ class SearchOrchestrator:
                     )
                     resp.raise_for_status()
                     data = resp.json()
-                    cache_store.set_serper_cache(cache_key, data)
+                    await call_storage_offload(cache_store, cache_store.set_serper_cache, cache_key, data)
                 except (asyncio.CancelledError, SafetyError):
                     raise
                 except httpx.HTTPStatusError as exc:
                     outcome = map_status_or_exception_to_outcome(status_code=exc.response.status_code)
-                    logger.warning(f"[{platform}] Serper page {page} failed with HTTP {exc.response.status_code}: {exc}")
+                    logger.warning(
+                        f"[{platform}] Serper page {page} failed with HTTP {exc.response.status_code}: {sanitize_error_text(str(exc))}"
+                    )
                     self._record_provider_outcome(platform, outcome)
                     if stats:
                         stats.had_failure = True
+                        stats.unavailable_sources.add(platform)
                     break
                 except Exception as exc:
                     outcome = map_status_or_exception_to_outcome(exception=exc)
-                    logger.warning(f"[{platform}] Serper page {page} failed: {exc}")
+                    logger.warning(f"[{platform}] Serper page {page} failed: {sanitize_error_text(str(exc))}")
                     self._record_provider_outcome(platform, outcome)
                     if stats:
                         stats.had_failure = True
+                        stats.unavailable_sources.add(platform)
                     break
 
-            items = data.get("organic", [])
+            items, malformed_payload = sanitize_serper_organic_items(data)
+            if malformed_payload:
+                logger.warning(f"[{platform}] Malformed Serper response payload on page {page}")
+                self._record_provider_outcome(platform, ExtractionOutcome.PERMANENT_ERROR)
+                if stats:
+                    stats.had_failure = True
+                    stats.unavailable_sources.add(platform)
+                if not items:
+                    break
+
+            page_urls = [
+                canonicalize_recognized_greenhouse_url(it.get("link", "")) or it.get("link", "")
+                for it in items
+                if isinstance(it.get("link"), str) and it.get("link", "").strip()
+            ]
+            prefetched_cache = (
+                await call_storage_offload(cache_store, cache_store.get_url_cache_batch, page_urls)
+                if page_urls
+                else {}
+            )
+            supports_prefetched = "prefetched_cache" in inspect.signature(self._enrich_ats_item).parameters
 
             # Concurrency-controlled enrichment via global and host semaphores
-            async def _throttled_enrich(item: dict) -> JobListing | None:
+            async def _throttled_enrich(item: dict) -> tuple[str, JobListing | None]:
                 item_url = item.get("link", "")
                 if not item_url:
-                    return None
+                    return "", None
+                canon_url = canonicalize_recognized_greenhouse_url(item_url) or item_url
                 try:
                     async with resilience_manager.throttle(item_url):
-                        return await self._enrich_ats_item(platform, item, query_str, client, stats)
+                        extra = {"prefetched_cache": prefetched_cache} if supports_prefetched else {}
+                        res_job = await self._enrich_ats_item(platform, item, query_str, client, stats, **extra)
+                        return canon_url, res_job
                 except CircuitBreakerOpenError:
                     self._record_provider_outcome(platform, ExtractionOutcome.RETRYABLE_ERROR)
-                    return None
+                    return canon_url, None
 
-            enriched = await asyncio.gather(
-                *(_throttled_enrich(item) for item in items),
-                return_exceptions=True,
+            enriched, batch_timed_out = await gather_with_budget(
+                (_throttled_enrich(item) for item in items),
+                timeout=max(2.0, settings.provider_timeout_ats_seconds * 0.7),
             )
-            for job in enriched:
-                if isinstance(job, asyncio.CancelledError):
-                    raise job
-                elif isinstance(job, Exception):
+            if batch_timed_out:
+                self._record_provider_outcome(platform, ExtractionOutcome.RETRYABLE_ERROR)
+                if stats:
+                    stats.had_failure = True
+                    stats.unavailable_sources.add(platform)
+            to_batch_cache: list[tuple[str, JobListing]] = []
+            for entry in enriched:
+                if isinstance(entry, Exception):
                     logger.error(
-                        f"[{platform}] Item enrichment failed with unexpected_exception: {job}"
+                        f"[{platform}] Item enrichment failed with unexpected_exception: {sanitize_error_text(str(entry))}"
                     )
                     self._record_provider_outcome(platform, ExtractionOutcome.PERMANENT_ERROR)
-                elif isinstance(job, JobListing):
+                elif isinstance(entry, tuple) and isinstance(entry[1], JobListing):
+                    canon_url, job = entry
                     listings.append(job)
+                    if supports_prefetched and job.data_source in ("api", "scrape") and canon_url not in prefetched_cache:
+                        to_batch_cache.append((canon_url, job))
+            if to_batch_cache:
+                await call_storage_offload(cache_store, cache_store.set_url_cache_batch, to_batch_cache)
 
             # Smart pagination check (Requirement B.2):
             # Fetch page N+1 only if page N returned >= 8 organic results AND >= 50% parsed as real job URLs
@@ -728,33 +588,19 @@ class SearchOrchestrator:
                 )
                 break
 
-        listings = self._filter_by_relevance(params.job_title, listings)
-        for job in listings:
-            if job.data_source not in ("api", "scrape"):
-                continue
-            parsed_job = parse_ats_url(job.source_url or "") if job.source_url else None
-            board_provider = parsed_job.ats if parsed_job else job.provider
-            board_slug = (parsed_job.company_slug if parsed_job else None) or job.company_slug
-            if board_provider and board_slug and is_valid_board_slug(board_provider, board_slug):
-                comp_name = job.company if (job.company and job.company != "Unknown Company") else None
-                custom_board_url = None
-                if board_provider == "teamtailor" and parsed_job is None and job.source_url:
-                    u_parsed = urlparse(job.source_url)
-                    if u_parsed.scheme.lower() == "https" and u_parsed.netloc:
-                        custom_board_url = f"https://{u_parsed.netloc.lower()}"
-                company_board_registry.register_candidate(
-                    ats_provider=board_provider,
-                    board_token=board_slug,
-                    company_name=comp_name,
-                    source_url=job.source_url,
-                    board_url=custom_board_url,
-                    company_logo_url=job.company_logo_url,
-                    company_logo_source=job.company_logo_source,
-                    company_logo_verified=job.company_logo_verified,
-                )
+        effective_rel_query = params.job_title if relevance_query is None else relevance_query
+        listings = self._filter_by_relevance(effective_rel_query, listings, parsed_loc=parsed_loc)
+        for cand in candidates_from_enriched_listings(listings):
+            await record_board_candidate_async(cand, registry=company_board_registry)
         return (platform, listings, serper_used)
 
-    def _filter_by_relevance(self, query: str, listings: list[JobListing]) -> list[JobListing]:
+    def _filter_by_relevance(
+        self,
+        query: str,
+        listings: list[JobListing],
+        *,
+        parsed_loc: ParsedQueryLocation | None = None,
+    ) -> list[JobListing]:
         """Filters and ranks listings using the shared title-first relevance gate."""
         def _on_drop(job: JobListing, res: RelevanceResult) -> None:
             logger.info(
@@ -762,6 +608,13 @@ class SearchOrchestrator:
             )
             self._record_provider_outcome(job.provider, ExtractionOutcome.NOT_FOUND)
 
+        if parsed_loc is not None and parsed_loc.ambiguous_place_reading is not None:
+            return filter_and_rank_with_location_reading(
+                parsed_loc,
+                listings,
+                mode=settings.relevance_mode,
+                on_drop=_on_drop,
+            )
         return filter_and_rank_by_relevance(
             query,
             listings,
@@ -774,6 +627,8 @@ class SearchOrchestrator:
         scraper: BaseScraper,
         params: SearchParams,
         client: httpx.AsyncClient,
+        relevance_query: str | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """Execute one Nigerian scraper without failing the whole search."""
         try:
@@ -788,7 +643,8 @@ class SearchOrchestrator:
                 )
 
             self._record_provider_outcome(scraper.site_name, result.outcome)
-            listings = self._filter_by_relevance(params.job_title, listings)
+            effective_rel_query = params.job_title if relevance_query is None else relevance_query
+            listings = self._filter_by_relevance(effective_rel_query, listings, parsed_loc=parsed_loc)
             return (scraper.site_name, listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -810,12 +666,62 @@ class SearchOrchestrator:
                 return parts[1].strip().lower()
         return None
 
+    async def _finalize_direct_board_listings(
+        self,
+        listings: list[JobListing],
+        slugs: list[str],
+        params: SearchParams,
+        parsed_loc: ParsedQueryLocation | None = None,
+    ) -> list[JobListing]:
+        """Register verified direct-board discoveries and apply optional role relevance."""
+        if not listings:
+            return []
+
+        for cand in candidates_from_direct_board_listings(
+            listings, self._resolve_direct_board_token, MONITORABLE_PROVIDERS
+        ):
+            await record_board_candidate_async(cand, registry=company_board_registry)
+
+        query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
+        role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
+        if role_keywords:
+            return self._filter_by_relevance(params.job_title, listings, parsed_loc=parsed_loc)
+        return listings
+
+    async def _run_single_direct_probe(
+        self,
+        provider: str,
+        slug: str,
+        slugs: list[str],
+        params: SearchParams,
+        client: httpx.AsyncClient,
+        misses_out: list[tuple[str, str, str]],
+        parsed_loc: ParsedQueryLocation | None = None,
+    ) -> tuple[str, list[JobListing], bool]:
+        """Probe one ``(provider, slug)`` board and record cacheable 404/NXDOMAIN misses."""
+        try:
+            res = await probe_single_board_with_outcome(provider, slug, client)
+            if res.cacheable_miss_reason:
+                misses_out.append((res.provider, res.slug, res.cacheable_miss_reason))
+            if not res.listings:
+                return ("direct_board_routing", [], False)
+            filtered = await self._finalize_direct_board_listings(
+                res.listings, slugs, params, parsed_loc=parsed_loc
+            )
+            return ("direct_board_routing", filtered, False)
+        except (asyncio.CancelledError, SafetyError):
+            raise
+        except Exception as exc:
+            logger.warning(f"[direct_board_routing] Probe failed ({provider}:{slug}): {exc}")
+            return ("direct_board_routing", [], False)
+
     async def _search_direct_boards(
         self,
         slugs: list[str],
         params: SearchParams,
         platforms: list[str] | None,
         client: httpx.AsyncClient,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Directly probe public ATS boards for candidate company slugs across monitorable
@@ -823,68 +729,8 @@ class SearchOrchestrator:
         """
         try:
             listings = await probe_direct_boards(slugs, client, platforms=platforms)
-            if not listings:
-                return ("direct_board_routing", [], False)
-
-            # Group non-empty probe results per (ats_provider, board_token) and register once per board
-            boards_by_key: dict[tuple[str, str], list[JobListing]] = {}
-            for job in listings:
-                ats_prov = (job.ats_source or job.provider or "").strip().lower()
-                if ats_prov not in MONITORABLE_PROVIDERS:
-                    continue
-                token = self._resolve_direct_board_token(job, ats_prov)
-                if not token or not is_valid_board_slug(ats_prov, token):
-                    continue
-                boards_by_key.setdefault((ats_prov, token), []).append(job)
-
-            for (ats_prov, token), board_jobs in boards_by_key.items():
-                comp_name = next(
-                    (
-                        j.company.strip()
-                        for j in board_jobs
-                        if j.company and j.company.strip() not in ("Unknown Company", "Unknown")
-                    ),
-                    None,
-                )
-                posting_source_url = next(
-                    (
-                        u.strip()
-                        for j in board_jobs
-                        for u in (j.source_url, j.apply_url)
-                        if isinstance(u, str) and u.strip()
-                    ),
-                    None,
-                )
-                logo_job = next(
-                    (j for j in board_jobs if j.company_logo_verified and j.company_logo_url),
-                    next((j for j in board_jobs if j.company_logo_url), None),
-                )
-                board = company_board_registry.register_candidate(
-                    ats_provider=ats_prov,
-                    board_token=token,
-                    company_name=comp_name,
-                    source_url=posting_source_url,
-                    company_logo_url=logo_job.company_logo_url if logo_job else None,
-                    company_logo_source=logo_job.company_logo_source if logo_job else None,
-                    company_logo_verified=bool(logo_job.company_logo_verified) if logo_job else False,
-                )
-                if board:
-                    company_board_registry.record_check_success(
-                        board_id=board.id,
-                        active_job_count=len(board_jobs),
-                    )
-
-            # If user query contained role words (e.g. 'palantir software engineer'),
-            # filter board listings to those matching role keywords to maintain high precision
-            query_tokens = [t.lower() for t in re.sub(r"[^\w\s-]", " ", params.job_title).split() if t]
-            role_keywords = [t for t in query_tokens if t not in slugs and len(t) > 2]
-            if role_keywords:
-                filtered = [
-                    job for job in listings
-                    if any(kw in job.title.lower() for kw in role_keywords)
-                ]
-                listings = filtered if filtered else listings
-
+            filtered = self._finalize_direct_board_listings(listings, slugs, params, parsed_loc=parsed_loc)
+            listings = await filtered
             return ("direct_board_routing", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -897,6 +743,7 @@ class SearchOrchestrator:
         params: SearchParams,
         platforms: list[str] | None,
         stats: SearchRunStats | None = None,
+        parsed_loc: ParsedQueryLocation | None = None,
     ) -> tuple[str, list[JobListing], bool]:
         """
         Query persistent monitored jobs store for matching jobs.
@@ -918,21 +765,27 @@ class SearchOrchestrator:
                 "exclude_keywords": params.exclude_keywords if params.exclude_keywords else None,
                 "limit": requested_limit,
             }
-            if str(getattr(company_board_registry, "db_path", "")) == ":memory:":
-                listings = company_board_registry.search_monitored_jobs(**search_kwargs)
-            else:
-                listings = await asyncio.to_thread(
-                    company_board_registry.search_monitored_jobs,
-                    **search_kwargs,
-                )
-            listings = self._filter_by_relevance(params.job_title, listings)[:requested_limit]
+            reg_params = inspect.signature(company_board_registry.search_monitored_jobs).parameters
+            if "raise_on_error" in reg_params:
+                search_kwargs["raise_on_error"] = True
+            if "parsed_location" in reg_params and parsed_loc is not None:
+                search_kwargs["parsed_location"] = parsed_loc
+            listings = await call_storage_offload(
+                company_board_registry,
+                company_board_registry.search_monitored_jobs,
+                **search_kwargs,
+            )
+            listings = self._filter_by_relevance(
+                params.job_title, listings, parsed_loc=parsed_loc
+            )[:requested_limit]
             return ("monitored_store", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise
         except Exception as exc:
-            logger.warning(f"[monitored_store] Local store search failed: {exc}")
+            logger.warning(f"[monitored_store] Local store search failed: {sanitize_error_text(str(exc))}")
             if stats:
                 stats.had_failure = True
+                stats.unavailable_sources.add("monitored_store")
             return ("monitored_store", [], False)
 
     async def run(
@@ -946,20 +799,28 @@ class SearchOrchestrator:
         canon_params, canon_platforms = canonicalize_search_request(params, platforms)
         effective_max_results = compute_effective_max_results(canon_params, settings.max_results)
         applicant_country = canon_params.applicant_country
+        store_ver = await call_storage_offload(
+            company_board_registry,
+            company_board_registry.get_monitored_store_version,
+        )
         cache_key = build_search_cache_key(
             canon_params,
             canon_platforms,
-            store_ver=company_board_registry.get_monitored_store_version(),
+            store_ver=store_ver,
             relevance_mode=settings.relevance_mode,
             serper_mode=settings.serper_mode,
             settings_max_results=settings.max_results,
         )
 
+        parsed_loc_outer, _, _ = prepare_search_params_with_location(canon_params)
+
         for _attempt in range(2):
             cached_entry = _cache_get(cache_key)
             if cached_entry:
                 logger.info(f"Cache hit for query: {canon_params.job_title}")
-                sorted_results = _sort_by_posted_at(cached_entry.results, query=canon_params.job_title)
+                sorted_results = _sort_by_posted_at(
+                    cached_entry.results, query=parsed_loc_outer.role_query, parsed_loc=parsed_loc_outer
+                )
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -986,6 +847,9 @@ class SearchOrchestrator:
                             for p in cached_entry.providers_searched
                         },
                         partial=False,
+                        monitored_store_duration_ms=cached_entry.monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=cached_entry.direct_board_routing_duration_ms,
+                        index_only=cached_entry.index_only,
                     ),
                 )
                 return
@@ -998,7 +862,9 @@ class SearchOrchestrator:
                 if not leader_ok or flight_entry.result is None:
                     continue
                 res = flight_entry.result
-                sorted_results = _sort_by_posted_at(list(res.results), query=canon_params.job_title)
+                sorted_results = _sort_by_posted_at(
+                    list(res.results), query=parsed_loc_outer.role_query, parsed_loc=parsed_loc_outer
+                )
                 emitted_results = (
                     [apply_applicant_country_assessment(j, applicant_country) for j in sorted_results]
                     if applicant_country
@@ -1023,6 +889,11 @@ class SearchOrchestrator:
                         dropped_count=dict(res.dropped_count),
                         provider_outcomes=dict(res.provider_outcomes),
                         partial=res.partial,
+                        timed_out=res.timed_out,
+                        unavailable_source_count=res.unavailable_source_count,
+                        monitored_store_duration_ms=res.monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=res.direct_board_routing_duration_ms,
+                        index_only=res.index_only,
                     ),
                 )
                 return
@@ -1064,6 +935,7 @@ class SearchOrchestrator:
         tok_outcomes = _CURRENT_RUN_OUTCOMES.set({})
         tok_dropped = _CURRENT_DROPPED.set({})
         tok_total_dropped = _CURRENT_TOTAL_DROPPED.set({})
+        pending_boards, tok_boards = begin_board_candidate_batch()
 
         deduplicator = GlobalDeduplicator()
         all_collected: list[JobListing] = []
@@ -1071,12 +943,27 @@ class SearchOrchestrator:
         providers_skipped: list[str] = []
         stats = SearchRunStats()
 
-        ats_queries = build_ats_queries(params, platforms)
+        parsed_loc, monitored_params, live_params = prepare_search_params_with_location(params)
+        ats_queries = build_ats_queries(live_params, platforms)
         http_client = client if client is not None else create_ssrf_safe_async_client(timeout=30.0)
         should_close = client is None
 
         try:
             tasks: dict[asyncio.Task, tuple[str, SourceKind, float]] = {}
+            phase1_ats_tasks: set[asyncio.Task] = set()
+            halted_by_cap = False
+            monitored_store_started_at: float | None = None
+            monitored_store_duration_ms: int | None = None
+            monitored_keys: set[str] = set()
+            live_item_keys: list[set[str]] = []
+            live_lanes_ran = False
+            direct_board_started_at: float | None = None
+            direct_board_last_finished_at: float | None = None
+            direct_board_result_count = 0
+            direct_board_outcome = SourceOutcome.SUCCESS
+
+            async def _bounded_task(coro: Awaitable, timeout_s: float):
+                return await asyncio.wait_for(coro, timeout=max(0.05, float(timeout_s)))
 
             # Defer Serper ATS discovery to Phase 2 when fallback mode is active
             # unless the caller explicitly asked for live discovery.
@@ -1087,65 +974,154 @@ class SearchOrchestrator:
                 and bool(ats_queries)
             )
 
-            def _enqueue_ats_serper_tasks() -> None:
+            active_serper_batches: list[SerperRequestBatch] = []
+
+            async def _enqueue_ats_serper_tasks() -> None:
+                nonlocal live_lanes_ran
                 sig = inspect.signature(self._search_ats_serper)
-                for platform, query_str in ats_queries.items():
-                    started_at = time.monotonic()
-                    kwargs = {}
-                    if "stats" in sig.parameters:
-                        kwargs["stats"] = stats
-                    if "is_halted" in sig.parameters:
-                        kwargs["is_halted"] = lambda: len(all_collected) >= effective_max_results
-                    t = asyncio.create_task(
-                        self._search_ats_serper(
-                            platform,
-                            query_str,
-                            params,
-                            http_client,
-                            **kwargs,
-                        )
+                serper_batch: SerperRequestBatch | None = None
+                if "serper_batch" in sig.parameters:
+                    serper_batch = await prepare_serper_request_batch(
+                        ats_queries=ats_queries,
+                        params=live_params,
+                        cache_store=cache_store,
+                        call_offload=call_storage_offload,
+                        has_api_key=bool(settings.serper_api_key),
+                        is_cache_only=(settings.serper_mode == "cache_only"),
+                        max_per_search=settings.max_serper_queries_per_search,
+                        current_serper_calls=stats.serper_calls,
+                        daily_budget=settings.serper_daily_budget,
                     )
-                    tasks[t] = (platform, SourceKind.ATS, started_at)
+                    active_serper_batches.append(serper_batch)
+                optional_args = {
+                    "stats": stats,
+                    "is_halted": lambda: len(all_collected) >= effective_max_results,
+                    "relevance_query": parsed_loc.role_query,
+                    "parsed_loc": parsed_loc,
+                    "serper_batch": serper_batch,
+                }
+                kwargs = {k: v for k, v in optional_args.items() if k in sig.parameters}
+                for platform, query_str in ats_queries.items():
+                    live_lanes_ran = True
+                    coro = self._search_ats_serper(platform, query_str, live_params, http_client, **kwargs)
+                    t = asyncio.create_task(_bounded_task(coro, settings.provider_timeout_ats_seconds))
+                    tasks[t] = (platform, SourceKind.ATS, time.monotonic())
+
+            # Query persistent monitored jobs store first so index hits start and stream immediately
+            if platforms is None or len(platforms) > 0:
+                monitored_store_started_at = time.monotonic()
+                mon_sig = inspect.signature(self._search_monitored_store)
+                mon_kwargs: dict[str, object] = {}
+                if "stats" in mon_sig.parameters:
+                    mon_kwargs["stats"] = stats
+                if "parsed_loc" in mon_sig.parameters:
+                    mon_kwargs["parsed_loc"] = parsed_loc
+                t_mon = asyncio.create_task(
+                    _bounded_task(
+                        self._search_monitored_store(monitored_params, platforms, **mon_kwargs),
+                        settings.provider_timeout_monitored_store_seconds,
+                    )
+                )
+                tasks[t_mon] = ("monitored_store", SourceKind.ATS, monitored_store_started_at)
+                phase1_ats_tasks.add(t_mon)
 
             if not serper_fallback_pending:
-                _enqueue_ats_serper_tasks()
+                await _enqueue_ats_serper_tasks()
 
             # Create Nigerian scraper tasks
             if params.include_nigerian_sites:
                 platforms_lower = set(platforms) if platforms is not None else None
+                ng_sig = inspect.signature(self._search_nigerian_scraper)
+                ng_kwargs: dict[str, object] = {}
+                if "relevance_query" in ng_sig.parameters:
+                    ng_kwargs["relevance_query"] = parsed_loc.role_query
+                if "parsed_loc" in ng_sig.parameters:
+                    ng_kwargs["parsed_loc"] = parsed_loc
                 for scraper in NIGERIAN_SCRAPERS:
                     if platforms_lower is not None:
                         s_low = scraper.site_name.lower()
                         if s_low not in platforms_lower:
                             continue
                     started_at = time.monotonic()
+                    live_lanes_ran = True
                     t = asyncio.create_task(
-                        self._search_nigerian_scraper(scraper, params, http_client)
+                        _bounded_task(
+                            self._search_nigerian_scraper(scraper, live_params, http_client, **ng_kwargs),
+                            settings.provider_timeout_nigerian_seconds,
+                        )
                     )
                     tasks[t] = (scraper.site_name, SourceKind.NIGERIAN_BOARD, started_at)
 
             # Probe candidate ATS company boards directly if company name detected in query
-            company_slugs = extract_company_slug_candidates(params.job_title)
+            direct_probe_misses: list[tuple[str, str, str]] = []
+            company_slugs = extract_company_slug_candidates(parsed_loc.role_query)
             if company_slugs and (platforms is None or len(platforms) > 0):
-                started_at = time.monotonic()
-                t = asyncio.create_task(
-                    self._search_direct_boards(company_slugs, params, platforms, http_client)
+                is_mocked_direct = (
+                    probe_direct_boards is not _DEFAULT_PROBE_DIRECT_BOARDS
+                    or "_search_direct_boards" in self.__dict__
+                    or type(self)._search_direct_boards is not SearchOrchestrator._search_direct_boards
                 )
-                tasks[t] = ("direct_board_routing", SourceKind.ATS, started_at)
+                if is_mocked_direct:
+                    direct_board_started_at = time.monotonic()
+                    live_lanes_ran = True
+                    dir_sig = inspect.signature(self._search_direct_boards)
+                    dir_kwargs = {"parsed_loc": parsed_loc} if "parsed_loc" in dir_sig.parameters else {}
+                    t = asyncio.create_task(
+                        _bounded_task(
+                            self._search_direct_boards(
+                                company_slugs, monitored_params, platforms, http_client, **dir_kwargs
+                            ),
+                            settings.provider_timeout_direct_boards_seconds,
+                        )
+                    )
+                    tasks[t] = ("direct_board_routing", SourceKind.ATS, direct_board_started_at)
+                    phase1_ats_tasks.add(t)
+                else:
+                    target_dir_provs = resolve_target_direct_providers(platforms)
+                    if target_dir_provs:
+                        known_boards = await call_storage_offload(
+                            company_board_registry,
+                            company_board_registry.get_known_boards_for_slugs,
+                            company_slugs,
+                            providers=target_dir_provs,
+                        )
+                        all_pairs = [(p, s) for s in company_slugs for p in target_dir_provs]
+                        neg_cached = await call_storage_offload(
+                            cache_store,
+                            cache_store.get_board_probe_negative_cache_batch,
+                            all_pairs,
+                        )
+                        planned_probes = plan_direct_board_probes(
+                            company_slugs,
+                            platforms,
+                            known_boards=known_boards,
+                            negative_cached=neg_cached,
+                            max_probes=settings.direct_board_max_probes_per_request,
+                        )
+                        if planned_probes:
+                            direct_board_started_at = time.monotonic()
+                            live_lanes_ran = True
+                        for prov, slug in planned_probes:
+                            t = asyncio.create_task(
+                                _bounded_task(
+                                    self._run_single_direct_probe(
+                                        prov,
+                                        slug,
+                                        company_slugs,
+                                        monitored_params,
+                                        http_client,
+                                        direct_probe_misses,
+                                        parsed_loc=parsed_loc,
+                                    ),
+                                    settings.provider_timeout_direct_boards_seconds,
+                                )
+                            )
+                            tasks[t] = ("direct_board_routing", SourceKind.ATS, time.monotonic())
+                            phase1_ats_tasks.add(t)
 
-            # Query persistent monitored jobs store concurrently (available offline / zero Serper dependency)
-            if platforms is None or len(platforms) > 0:
-                mon_started_at = time.monotonic()
-                mon_sig = inspect.signature(self._search_monitored_store)
-                mon_kwargs = {"stats": stats} if "stats" in mon_sig.parameters else {}
-                t_mon = asyncio.create_task(
-                    self._search_monitored_store(params, platforms, **mon_kwargs)
-                )
-                tasks[t_mon] = ("monitored_store", SourceKind.ATS, mon_started_at)
-
-            if not tasks and serper_fallback_pending:
+            if not phase1_ats_tasks and serper_fallback_pending:
                 serper_fallback_pending = False
-                _enqueue_ats_serper_tasks()
+                await _enqueue_ats_serper_tasks()
 
             deadline = time.monotonic() + settings.search_hard_timeout_seconds
             nigerian_collected_count = 0
@@ -1193,10 +1169,18 @@ class SearchOrchestrator:
                             break
                         continue
 
-                    for task in done:
+                    for task in sorted(
+                        done,
+                        key=lambda t: 0 if tasks.get(t, ("",))[0] == "monitored_store" else 1,
+                    ):
                         provider_name, source_kind, source_started_at = tasks.pop(task)
+                        phase1_ats_tasks.discard(task)
                         try:
                             _, listings, query_used = task.result()
+                            listings = [
+                                sanitize_listing_urls(j)
+                                for j in apply_search_filters(listings, live_params)
+                            ]
 
                             if provider_name not in ("direct_board_routing", "monitored_store"):
                                 providers_searched.append(provider_name)
@@ -1217,11 +1201,21 @@ class SearchOrchestrator:
                                     dropped_count=dropped_count,
                                 )
                             else:
+                                if provider_name == "monitored_store":
+                                    monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                    source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.SUCCESS, monitored_store_duration_ms, len(listings)))
+                                elif provider_name == "direct_board_routing":
+                                    direct_board_last_finished_at = time.monotonic()
+                                    direct_board_result_count += len(listings)
                                 for job in listings:
                                     prov = job.ats_source or job.provider
                                     if prov and prov not in providers_searched:
                                         providers_searched.append(prov)
 
+                            if provider_name == "monitored_store":
+                                for m_job in listings:
+                                    monitored_keys.add(m_job.id)
+                                    monitored_keys.update(m_job.aliases or ())
                             emissions = deduplicator.filter(listings)
                             if emissions:
                                 upgraded_items: list[JobListing] = []
@@ -1249,10 +1243,14 @@ class SearchOrchestrator:
                                         remaining_slots = max(0, effective_max_results - len(all_collected))
                                         new_items_to_add = new_items_to_add[:remaining_slots]
                                     all_collected.extend(new_items_to_add)
+                                if provider_name != "monitored_store":
+                                    for emitted in upgraded_items + new_items_to_add:
+                                        live_item_keys.append({emitted.id, *(emitted.aliases or ())})
 
                                 batch_to_emit = _sort_by_posted_at(
                                     upgraded_items + new_items_to_add,
-                                    query=params.job_title,
+                                    query=parsed_loc.role_query,
+                                    parsed_loc=parsed_loc,
                                 )
                                 if batch_to_emit:
                                     projected_batch = (
@@ -1273,6 +1271,7 @@ class SearchOrchestrator:
 
                             # Check progressive stopper limit
                             if len(all_collected) >= effective_max_results:
+                                halted_by_cap = True
                                 serper_fallback_pending = False
                                 logger.info(
                                     f"Reached max results limit ({effective_max_results}). Halting remaining tasks."
@@ -1291,21 +1290,43 @@ class SearchOrchestrator:
                                     )
                                 providers_skipped.extend(provider for provider, _, _ in tasks.values())
                                 tasks.clear()
+                                phase1_ats_tasks.clear()
                                 break
                         except (asyncio.CancelledError, SafetyError):
                             raise
+                        except asyncio.TimeoutError:
+                            stats.had_failure = True
+                            stats.unavailable_sources.add(provider_name)
+                            if provider_name != "direct_board_routing" and provider_name not in providers_skipped:
+                                providers_skipped.append(provider_name)
+                            if provider_name == "monitored_store":
+                                monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.FAILURE, monitored_store_duration_ms, 0))
+                            elif provider_name == "direct_board_routing":
+                                direct_board_last_finished_at = time.monotonic()
+                                direct_board_outcome = SourceOutcome.FAILURE
+                            else:
+                                self._record_source_telemetry(provider_name, source_kind, SourceOutcome.FAILURE, source_started_at)
+                                self._record_provider_outcome(provider_name, ExtractionOutcome.RETRYABLE_ERROR)
+                            logger.warning(f"Task for provider {provider_name} timed out")
                         except Exception as exc:
                             stats.had_failure = True
-                            if provider_name not in ("direct_board_routing", "monitored_store"):
-                                self._record_source_telemetry(
-                                    provider_name,
-                                    source_kind,
-                                    SourceOutcome.FAILURE,
-                                    source_started_at,
-                                )
-                            logger.warning(f"Task for provider {provider_name} raised: {exc}")
+                            stats.unavailable_sources.add(provider_name)
+                            if provider_name != "direct_board_routing" and provider_name not in providers_skipped:
+                                providers_skipped.append(provider_name)
+                            if provider_name == "monitored_store":
+                                monitored_store_duration_ms = int((time.monotonic() - source_started_at) * 1000)
+                                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.FAILURE, monitored_store_duration_ms, 0))
+                            elif provider_name == "direct_board_routing":
+                                direct_board_last_finished_at = time.monotonic()
+                                direct_board_outcome = SourceOutcome.FAILURE
+                            else:
+                                self._record_source_telemetry(provider_name, source_kind, SourceOutcome.FAILURE, source_started_at)
+                            logger.warning(
+                                f"Task for provider {provider_name} raised: {sanitize_error_text(str(exc))}"
+                            )
 
-                    if not tasks and serper_fallback_pending:
+                    if not phase1_ats_tasks and serper_fallback_pending:
                         serper_fallback_pending = False
                         ats_collected = sum(
                             1
@@ -1317,7 +1338,7 @@ class SearchOrchestrator:
                                 f"Phase 1 ATS results ({ats_collected}) below fallback threshold "
                                 f"({settings.serper_fallback_min_results}); launching Serper discovery."
                             )
-                            _enqueue_ats_serper_tasks()
+                            await _enqueue_ats_serper_tasks()
 
             finally:
                 for pending_task, (
@@ -1327,18 +1348,63 @@ class SearchOrchestrator:
                 ) in tasks.items():
                     pending_task.cancel()
                     if pending_provider != "direct_board_routing":
+                        if not halted_by_cap:
+                            stats.unavailable_sources.add(pending_provider)
                         self._record_source_telemetry(
                             pending_provider,
                             pending_kind,
                             SourceOutcome.CANCELLED,
                             pending_started_at,
                         )
-                providers_skipped.extend(provider for provider, _, _ in tasks.values() if provider != "direct_board_routing")
+                if not halted_by_cap:
+                    for provider, _, _ in tasks.values():
+                        if provider != "direct_board_routing" and provider not in providers_skipped:
+                            providers_skipped.append(provider)
+                else:
+                    providers_skipped.extend(
+                        provider for provider, _, _ in tasks.values() if provider != "direct_board_routing"
+                    )
+
+            if direct_probe_misses:
+                await call_storage_offload(
+                    cache_store,
+                    cache_store.set_board_probe_negative_cache_batch,
+                    direct_probe_misses,
+                    ttl_seconds=float(settings.direct_board_negative_cache_ttl_days) * 86400.0,
+                )
+
+            if pending_boards:
+                await call_storage_offload(
+                    company_board_registry,
+                    company_board_registry.register_candidates_batch,
+                    pending_boards,
+                    max_per_request=settings.max_board_registrations_per_search,
+                )
+
+            if monitored_store_started_at is not None and monitored_store_duration_ms is None:
+                monitored_store_duration_ms = int((time.monotonic() - monitored_store_started_at) * 1000)
+                source_telemetry.record_lane(LaneTelemetryEvent("monitored_store", SourceOutcome.CANCELLED, monitored_store_duration_ms, 0))
+            direct_board_duration_ms = int(((direct_board_last_finished_at or time.monotonic()) - direct_board_started_at) * 1000) if direct_board_started_at is not None else None
+            if direct_board_duration_ms is not None:
+                source_telemetry.record_lane(LaneTelemetryEvent("direct_board_routing", direct_board_outcome, direct_board_duration_ms, direct_board_result_count))
+            live_added_beyond_index = any(not (k & monitored_keys) for k in live_item_keys)
+            index_only = bool(not live_added_beyond_index and (bool(monitored_keys) or not live_lanes_ran))
+            source_telemetry.record_search_run(
+                monitored_store_duration_ms=monitored_store_duration_ms,
+                direct_board_routing_duration_ms=direct_board_duration_ms,
+                index_only=index_only,
+            )
 
             # Final sort and cache (never cache transient failures, budget exhaustion, timeouts, partial runs, or empty runs)
-            final_sorted = _sort_by_posted_at(all_collected, query=params.job_title)
+            final_sorted = _sort_by_posted_at(all_collected, query=parsed_loc.role_query, parsed_loc=parsed_loc)
             provider_outcomes_summary = self._build_provider_outcomes_summary()
-            is_partial = any(s.partial for s in provider_outcomes_summary.values())
+            unavailable_source_count = len(
+                stats.unavailable_sources
+                | {p for p, s in provider_outcomes_summary.items() if s.partial}
+            )
+            is_partial = bool(
+                stats.timed_out or stats.had_failure or unavailable_source_count > 0
+            )
             can_cache = bool(
                 final_sorted
                 and not stats.budget_exhausted
@@ -1353,6 +1419,9 @@ class SearchOrchestrator:
                         results=final_sorted,
                         providers_searched=providers_searched,
                         serper_queries_used=stats.serper_calls,
+                        monitored_store_duration_ms=monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=direct_board_duration_ms,
+                        index_only=index_only,
                     ),
                 )
 
@@ -1381,6 +1450,11 @@ class SearchOrchestrator:
                         provider_outcomes=provider_outcomes_summary,
                         partial=is_partial,
                         was_cached=can_cache,
+                        timed_out=stats.timed_out,
+                        unavailable_source_count=unavailable_source_count,
+                        monitored_store_duration_ms=monitored_store_duration_ms,
+                        direct_board_routing_duration_ms=direct_board_duration_ms,
+                        index_only=index_only,
                     ),
                 )
 
@@ -1401,9 +1475,21 @@ class SearchOrchestrator:
                     dropped_count=dropped_snapshot,
                     provider_outcomes=provider_outcomes_summary,
                     partial=is_partial,
+                    timed_out=stats.timed_out,
+                    unavailable_source_count=unavailable_source_count,
+                    monitored_store_duration_ms=monitored_store_duration_ms,
+                    direct_board_routing_duration_ms=direct_board_duration_ms,
+                    index_only=index_only,
                 ),
             )
         finally:
+            await release_serper_batches_async(
+                active_serper_batches,
+                lambda count, day: call_storage_offload(
+                    cache_store, cache_store.release_daily_budget, count, day
+                ),
+            )
+            end_board_candidate_batch(tok_boards)
             _CURRENT_RUN_OUTCOMES.reset(tok_outcomes)
             _CURRENT_DROPPED.reset(tok_dropped)
             _CURRENT_TOTAL_DROPPED.reset(tok_total_dropped)

@@ -662,6 +662,7 @@ async def test_13_pinpoint_direct_routing_and_monitoring_use_configured_timeout(
 
         # Configurability: custom pinpoint_board_request_timeout_seconds applies uniformly
         captured_calls.clear()
+        monkeypatch.setattr(settings, "search_hard_timeout_seconds", 90)
         monkeypatch.setattr(settings, "pinpoint_board_request_timeout_seconds", 32.0)
         async with httpx.AsyncClient() as client:
             await probe_pinpoint_board("pathify", client)
@@ -797,6 +798,7 @@ async def test_15_pinpoint_detail_enrichment_uses_configured_timeout(
 
         # 2. Custom configured timeout (32.0s)
         _clear_url_cache()
+        monkeypatch.setattr(settings, "search_hard_timeout_seconds", 90)
         monkeypatch.setattr(settings, "pinpoint_board_request_timeout_seconds", 32.0)
         await enrich_ats_page_result(
             url=pinpoint_url,

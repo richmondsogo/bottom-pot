@@ -25,6 +25,7 @@ from src.safety.url_safety import (
     DnsResolver,
     UnsafeRedirectError,
     is_safe_public_https_url,
+    is_safe_public_https_url_async,
 )
 
 
@@ -363,17 +364,15 @@ async def fetch_public_https_with_validated_redirects(
     ``Location`` target with *url_validator* (default: ``is_safe_public_https_url``)
     before issuing each hop. Enforces *max_hops*, *timeout*, and *max_bytes*.
     """
-    if url_validator is not None:
-        validator = url_validator
-    elif resolver is not None:
-        def validator(target_url: str) -> bool:
-            return is_safe_public_https_url(target_url, resolver=resolver)
-    else:
-        validator = is_safe_public_https_url
+    async def _validate_url(target_url: str) -> bool:
+        if url_validator is None or url_validator is is_safe_public_https_url:
+            return await is_safe_public_https_url_async(target_url, resolver=resolver)
+        return url_validator(target_url)
+
     current_url = url
 
     for hop in range(max_hops + 1):
-        if not validator(current_url):
+        if not await _validate_url(current_url):
             raise UnsafeRedirectError(f"Unsafe or non-public destination rejected: {current_url}")
         if on_hop is not None:
             on_hop(current_url)
@@ -394,7 +393,7 @@ async def fetch_public_https_with_validated_redirects(
             if hop >= max_hops:
                 raise UnsafeRedirectError(f"Redirect hop limit ({max_hops}) exceeded for {url}")
             next_url = urljoin(current_url, str(location).strip())
-            if not validator(next_url):
+            if not await _validate_url(next_url):
                 raise UnsafeRedirectError(f"Unsafe redirect destination rejected: {next_url}")
             current_url = next_url
             continue

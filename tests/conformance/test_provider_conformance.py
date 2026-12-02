@@ -93,6 +93,9 @@ async def test_c1_incomplete_snapshot_never_closes_jobs(
     if failure_mode in ("oversized_content_length", "oversized_stream"):
         cap = 3 * 1024 * 1024
         monkeypatch.setattr(settings, "max_response_bytes", cap)
+        monkeypatch.setattr(settings, "monitored_board_max_response_bytes", cap)
+        monkeypatch.setattr(settings, "greenhouse_full_content_max_bytes", cap)
+        monkeypatch.setattr(settings, "greenhouse_metadata_fallback_max_bytes", cap)
         monkeypatch.setattr(settings, "recruitee_board_max_response_bytes", cap)
         monkeypatch.setattr(settings, "pinpoint_board_max_response_bytes", cap)
     reg, monitor, spec = _seed_board_and_initial_poll(tmp_path, provider)

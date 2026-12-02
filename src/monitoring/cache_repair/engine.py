@@ -40,6 +40,7 @@ from src.storage.company_board_registry import (
 from src.storage.company_board_registry import (
     company_board_registry as _default_registry,
 )
+from src.storage.registry_schema import deserialize_monitored_job
 
 ALLOWED_REPAIR_STATE_TABLES: frozenset[str] = frozenset({
     "lever_repair_state",
@@ -149,12 +150,25 @@ class CacheRepairStrategy:
     ] | None = None
 
 
-def parse_cached_listing(raw_json: str | None) -> JobListing | None:
+def parse_cached_listing(
+    raw_json: str | None,
+    *,
+    description: str | None = None,
+    requirements: str | None = None,
+    first_discovered_at: float | None = None,
+    last_checked_at: float | None = None,
+) -> JobListing | None:
     """Parse a serialized cached ``JobListing`` row, returning None on corrupt JSON."""
     if not raw_json:
         return None
     try:
-        return JobListing.model_validate_json(raw_json)
+        return deserialize_monitored_job(
+            raw_json,
+            description=description,
+            requirements=requirements,
+            first_discovered_at=first_discovered_at,
+            last_checked_at=last_checked_at,
+        )
     except (ValueError, TypeError):
         return None
 
@@ -603,7 +617,8 @@ async def run_cache_repair(
     with target_registry._get_connection() as conn:
         monitored_rows = conn.execute(
             """
-            SELECT job_id, company_slug, source_url, canonical_json
+            SELECT job_id, company_slug, source_url, canonical_json,
+                   description, requirements, first_discovered_at, last_checked_at
             FROM monitored_jobs
             WHERE ats_provider = ? AND status = 'active'
             """,
@@ -623,9 +638,20 @@ async def run_cache_repair(
         )
 
     monitored_by_slug: dict[str, list[tuple[str, str, str | None, JobListing | None]]] = {}
-    for canonical_id, slug, source_url, canonical_json in monitored_rows:
+    for row in monitored_rows:
+        canonical_id, slug, source_url, canonical_json = row[0], row[1], row[2], row[3]
+        desc_val = row[4] if len(row) > 4 else None
+        req_val = row[5] if len(row) > 5 else None
+        first_ts = row[6] if len(row) > 6 else None
+        checked_ts = row[7] if len(row) > 7 else None
         slug_norm = (slug or "").strip().lower()
-        existing_mon = parse_cached_listing(canonical_json)
+        existing_mon = parse_cached_listing(
+            canonical_json,
+            description=desc_val,
+            requirements=req_val,
+            first_discovered_at=first_ts,
+            last_checked_at=checked_ts,
+        )
         if strategy.is_synthetic is not None and strategy.is_synthetic(
             source_url or "", slug_norm, existing_mon
         ):

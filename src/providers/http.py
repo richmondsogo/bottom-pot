@@ -17,6 +17,7 @@ from src.safety.url_safety import (
     DnsResolver,
     UnsafeRedirectError,
     is_safe_public_https_url,
+    is_safe_public_https_url_async,
 )
 
 
@@ -53,6 +54,20 @@ def build_conditional_headers(
     return headers
 
 
+def _should_resolve_provider_dns(
+    *,
+    client: httpx.AsyncClient,
+    resolver: DnsResolver | None = None,
+    validate_dns: bool | None = None,
+) -> bool:
+    if validate_dns is not None:
+        return bool(validate_dns)
+    if resolver is not None:
+        return True
+    transport = getattr(client, "_transport", None)
+    return not isinstance(transport, httpx.MockTransport)
+
+
 def validate_provider_url(
     url: str,
     *,
@@ -69,16 +84,25 @@ def validate_provider_url(
     if not is_safe_public_https_url(url, resolve_dns=False):
         raise UnsafeRedirectError(f"Unsafe or malformed provider URL rejected: {url}")
 
-    if validate_dns is not None:
-        should_resolve = bool(validate_dns)
-    elif resolver is not None:
-        should_resolve = True
-    else:
-        transport = getattr(client, "_transport", None)
-        should_resolve = not isinstance(transport, httpx.MockTransport)
+    if _should_resolve_provider_dns(client=client, resolver=resolver, validate_dns=validate_dns):
+        if not is_safe_public_https_url(url, resolve_dns=True, resolver=resolver):
+            raise UnsafeRedirectError(f"Unsafe provider destination or DNS resolution rejected: {url}")
 
-    if should_resolve and not is_safe_public_https_url(url, resolve_dns=True, resolver=resolver):
-        raise UnsafeRedirectError(f"Unsafe provider destination or DNS resolution rejected: {url}")
+
+async def validate_provider_url_async(
+    url: str,
+    *,
+    client: httpx.AsyncClient,
+    resolver: DnsResolver | None = None,
+    validate_dns: bool | None = None,
+) -> None:
+    """Async counterpart to ``validate_provider_url`` offloading DNS lookups off the event loop."""
+    if not is_safe_public_https_url(url, resolve_dns=False):
+        raise UnsafeRedirectError(f"Unsafe or malformed provider URL rejected: {url}")
+
+    if _should_resolve_provider_dns(client=client, resolver=resolver, validate_dns=validate_dns):
+        if not await is_safe_public_https_url_async(url, resolve_dns=True, resolver=resolver):
+            raise UnsafeRedirectError(f"Unsafe provider destination or DNS resolution rejected: {url}")
 
 
 async def fetch_provider_bytes(
@@ -95,7 +119,7 @@ async def fetch_provider_bytes(
     """
     Validate *url* against SSRF rules and execute a bounded, resilience-gated streaming GET.
     """
-    validate_provider_url(
+    await validate_provider_url_async(
         url,
         client=client,
         resolver=resolver,

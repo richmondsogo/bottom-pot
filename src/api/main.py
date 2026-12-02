@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -39,7 +40,12 @@ from src.core.models import (
 )
 from src.core.settings import settings
 from src.discovery.search_pipeline import SearchOrchestrator
+from src.discovery.search_resilience import (
+    build_search_query_validation_error,
+    call_storage_offload,
+)
 from src.extraction.eligibility_extractor import evaluate_eligibility_for_country
+from src.extraction.extraction_outcome import sanitize_error_text
 from src.providers.board_adapters import BOARD_ADAPTERS
 from src.safety.db_safety import (
     assert_safe_sqlite_db_path,
@@ -127,10 +133,62 @@ def _parse_cors_origins() -> list[str]:
     ]
 
 
+def _safe_rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    retry_after = "60"
+    try:
+        base_resp = _rate_limit_exceeded_handler(request, exc)
+        if "Retry-After" in base_resp.headers:
+            retry_after = base_resp.headers["Retry-After"]
+    except Exception:
+        pass
+    return JSONResponse(
+        status_code=429,
+        content={
+            "detail": "Too many requests right now. Please wait a moment and try again.",
+            "code": "RATE_LIMITED",
+        },
+        headers={"Retry-After": retry_after},
+    )
+
+
 limiter = Limiter(key_func=_get_client_ip)
 app = FastAPI(title="Bottom Pot API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, _safe_rate_limit_handler)
+
+
+@app.exception_handler(RequestValidationError)
+async def _safe_validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    msg = "Please check your request parameters and try again."
+    first = exc.errors()[0] if exc.errors() else None
+    if isinstance(first, dict):
+        loc = first.get("loc") or ()
+        if "q" in loc:
+            raw_q = first.get("input")
+            _, custom_msg = build_search_query_validation_error(raw_q if isinstance(raw_q, str) else None)
+            msg = custom_msg or msg
+        elif first.get("msg"):
+            msg = str(first["msg"]).removeprefix("Value error, ")
+    headers = {"Vary": "Accept"} if request.url.path in ("/search", "/api/search") else {}
+    return JSONResponse(
+        status_code=422,
+        content={"detail": msg, "code": "VALIDATION_ERROR"},
+        headers=headers,
+    )
+
+
+@app.exception_handler(Exception)
+async def _safe_unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, SafetyError):
+        raise exc
+    logger.error(f"Unhandled API error on {request.url.path}: {sanitize_error_text(str(exc))}")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Something went wrong on our side. Please try again in a moment.",
+            "code": "INTERNAL_ERROR",
+        },
+    )
 
 app.add_middleware(SafeGZipMiddleware, minimum_size=500)
 _cors_origins = _parse_cors_origins()
@@ -315,10 +373,8 @@ async def evaluate_eligibility(
 @limiter.limit(settings.rate_limit_search)
 async def search(
     request: Request,
-    q: str = Query(
-        ...,
-        min_length=2,
-        max_length=100,
+    q: Optional[str] = Query(
+        None,
         description="Job title, e.g. 'Data Analyst'",
     ),
     location: Optional[str] = Query(None, max_length=100),
@@ -342,10 +398,18 @@ async def search(
         None,
         description="Force Phase 2 Serper live discovery even when SERPER_MODE=fallback",
     ),
-) -> StreamingResponse:
+):
     """
     Streams job search results progressively using Server-Sent Events (SSE).
     """
+    cleaned_q, q_error = build_search_query_validation_error(q)
+    if q_error or not cleaned_q:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": q_error, "code": "VALIDATION_ERROR"},
+            headers={"Vary": "Accept"},
+        )
+
     normalized_applicant_country: str | None = None
     if applicant_country is not None and applicant_country.strip():
         normalized_applicant_country = normalize_country_code(applicant_country)
@@ -366,7 +430,7 @@ async def search(
     )
 
     search_params = SearchParams(
-        job_title=q,
+        job_title=cleaned_q,
         location=location,
         remote=remote,
         days_back=days_back,
@@ -389,10 +453,17 @@ async def search(
                     payload = serialize_event_for_user(event_name, event_data)
                     if payload is not None:
                         yield f"event: {event_name}\ndata: {payload}\n\n"
-        except SafetyError:
+        except (asyncio.CancelledError, SafetyError):
             raise
         except Exception as exc:
-            err = ErrorEvent(message=f"Search provider error: {exc}", code="PROVIDER_ERROR")
+            logger.error(f"[/search] Stream aborted cleanly: {sanitize_error_text(str(exc))}")
+            # Admin callers receive diagnostic text (with DB credentials redacted);
+            # anonymous callers always receive allowlist.py's generic message.
+            safe_admin_msg = sanitize_error_text(str(exc)) if "://" in str(exc) and "@" in str(exc) else str(exc)
+            err = ErrorEvent(
+                message=f"Search provider error: {safe_admin_msg}",
+                code="PROVIDER_ERROR",
+            )
             if is_admin:
                 yield f"event: error\ndata: {err.model_dump_json()}\n\n"
             else:
@@ -417,14 +488,26 @@ async def subscribe(request: Request, body: SubscribeRequest):
     Persists email and optional search query to PostgreSQL or subscriptions.csv.
     Creates storage structures on demand if they do not exist.
     """
-    save_subscription(str(body.email), body.search_query or "")
+    try:
+        save_subscription(str(body.email), body.search_query or "")
+    except SafetyError:
+        raise
+    except Exception as exc:
+        logger.error(f"[/subscribe] Storage failure: {sanitize_error_text(str(exc))}")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Unable to save your job alert right now. Please try again shortly.",
+                "code": "STORAGE_UNAVAILABLE",
+            },
+        )
     return {"subscribed": True}
 
 
 @app.api_route("/api/cron/monitor", methods=["GET", "POST"])
 async def cron_monitor(
     request: Request,
-    max_boards: int = Query(10, ge=1, le=28),
+    max_boards: int = Query(20, ge=1, le=50),
     seed: bool = Query(True),
 ):
     """Trigger one lease-coordinated BoardMonitor pass (secured by CRON_SECRET)."""
@@ -445,7 +528,7 @@ async def cron_monitor(
     has_lease = monitor.registry.acquire_lease(
         "board_monitor",
         holder_id,
-        ttl_seconds=240.0,
+        ttl_seconds=settings.cron_lease_ttl_seconds,
     )
     backend = "postgres" if is_postgres_enabled() else "sqlite"
     if not has_lease:
@@ -459,18 +542,36 @@ async def cron_monitor(
     polled_jobs = []
     try:
         if seed:
-            seeded_count = len(monitor.seed_curated_boards())
-        polled_jobs = await monitor.poll_due_boards(max_boards=max_boards)
-        status = monitor.registry.get_monitoring_status()
+            seeded_boards = await call_storage_offload(
+                monitor.registry, monitor.seed_curated_boards
+            )
+            seeded_count = len(seeded_boards)
+        polled_jobs = await monitor.poll_due_boards(
+            max_boards=max_boards,
+            run_budget_seconds=settings.cron_run_budget_seconds,
+        )
+        status = await call_storage_offload(
+            monitor.registry, monitor.registry.get_monitoring_status
+        )
     finally:
         monitor.registry.release_lease("board_monitor", holder_id)
 
+    summary = getattr(monitor, "last_run_summary", None)
     return {
         "ok": True,
         "seeded_boards": seeded_count,
         "polled_jobs": len(polled_jobs),
         "active_monitored_jobs": status.get("active_monitored_jobs", 0),
         "due_boards_remaining": status.get("due_boards", 0),
+        "unpolled_supported_candidates": status.get("unpolled_supported_candidates", 0),
+        "boards_attempted": summary.boards_attempted if summary else 0,
+        "boards_succeeded": summary.boards_succeeded if summary else 0,
+        "boards_failed": summary.boards_failed if summary else 0,
+        "boards_timed_out": summary.boards_timed_out if summary else 0,
+        "boards_deferred": summary.boards_deferred if summary else 0,
+        "run_budget_exhausted": bool(summary.budget_exhausted) if summary else False,
+        "duration_ms": summary.duration_ms if summary else 0,
+        "failed_boards": list(summary.failed_boards) if summary else [],
         "storage_backend": backend,
     }
 

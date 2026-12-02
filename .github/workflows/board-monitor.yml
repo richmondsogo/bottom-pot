@@ -2,23 +2,115 @@ name: Board Monitor Refresh
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Run every 2 hours (offset from top of hour to reduce GitHub Actions scheduler contention);
+    # each run drains multiple batches sequentially until due_boards_remaining == 0.
+    - cron: '17 */2 * * *'
   workflow_dispatch:
+    inputs:
+      max_batches:
+        description: 'Maximum sequential batches per workflow run'
+        required: false
+        default: '10'
+      max_boards:
+        description: 'Boards requested per /api/cron/monitor batch (1-50)'
+        required: false
+        default: '20'
+
+concurrency:
+  group: board-monitor
+  cancel-in-progress: false
 
 jobs:
   trigger-board-monitor:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Vercel /api/cron/monitor
+      - name: Trigger Vercel /api/cron/monitor (multi-batch drain)
         env:
           BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          MAX_BATCHES: ${{ inputs.max_batches || '10' }}
+          MAX_BOARDS: ${{ inputs.max_boards || '20' }}
         run: |
           if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
             echo "Skipping board monitor refresh: set repository variable BOTTOM_POT_URL and secret CRON_SECRET first."
             exit 0
           fi
-          curl -fsS --max-time 280 \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${BOTTOM_POT_URL%/}/api/cron/monitor?max_boards=10"
-          echo ""
+
+          resp_file="$(mktemp)"
+          trap 'rm -f "$resp_file"' EXIT
+
+          echo "### Board Monitor Drain (max_batches=${MAX_BATCHES}, max_boards=${MAX_BOARDS})" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          batch=1
+          while [ "$batch" -le "$MAX_BATCHES" ]; do
+            seed_flag="false"
+            if [ "$batch" -eq 1 ]; then
+              seed_flag="true"
+            fi
+
+            attempt=1
+            max_attempts=3
+            while [ "$attempt" -le "$max_attempts" ]; do
+              if curl -fsS --max-time 240 \
+                -X POST \
+                -H "Authorization: Bearer ${CRON_SECRET}" \
+                "${BOTTOM_POT_URL%/}/api/cron/monitor?max_boards=${MAX_BOARDS}&seed=${seed_flag}" \
+                -o "$resp_file"; then
+                break
+              fi
+              if [ "$attempt" -eq "$max_attempts" ]; then
+                echo "Board monitor batch ${batch} failed after ${max_attempts} attempts." >&2
+                exit 1
+              fi
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+
+            should_stop="$(
+              python3 - "$resp_file" "$batch" <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1], "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          batch_num = sys.argv[2]
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          fields = (
+              "ok",
+              "skipped",
+              "polled_jobs",
+              "boards_attempted",
+              "boards_succeeded",
+              "boards_failed",
+              "boards_timed_out",
+              "boards_deferred",
+              "run_budget_exhausted",
+              "duration_ms",
+              "due_boards_remaining",
+              "unpolled_supported_candidates",
+              "active_monitored_jobs",
+          )
+          lines = [f"#### Batch {batch_num}"]
+          for key in fields:
+              if key in data:
+                  lines.append(f"- {key}: `{data[key]}`")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as out:
+                  out.write("\n".join(lines) + "\n\n")
+
+          due = int(data.get("due_boards_remaining") or 0)
+          attempted = int(data.get("boards_attempted") or 0)
+          skipped = data.get("skipped")
+          if skipped == "lease_busy" or due <= 0 or attempted == 0:
+              print("stop")
+          else:
+              print("continue")
+          PY
+            )"
+            if [ "$should_stop" = "stop" ]; then
+              break
+            fi
+            batch=$((batch + 1))
+          done

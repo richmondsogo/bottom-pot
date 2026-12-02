@@ -8,6 +8,7 @@ unspecified, multicast, reserved, and cloud-metadata addresses.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from contextlib import contextmanager
@@ -181,6 +182,40 @@ def resolve_safe_public_ips(
     return resolved_ips
 
 
+async def resolve_safe_public_ips_async(
+    hostname: str,
+    port: int = 443,
+    *,
+    resolver: DnsResolver | None = None,
+) -> list[str]:
+    """Resolve *hostname* to verified public IP strings without blocking the asyncio event loop."""
+    active_resolver = resolver if resolver is not None else get_dns_resolver()
+    if isinstance(active_resolver, StaticDnsResolver):
+        return resolve_safe_public_ips(hostname, port, resolver=active_resolver)
+    return await asyncio.to_thread(resolve_safe_public_ips, hostname, port, resolver=active_resolver)
+
+
+async def is_safe_public_https_url_async(
+    url: str | None,
+    *,
+    resolve_dns: bool = True,
+    resolver: DnsResolver | None = None,
+) -> bool:
+    """Async counterpart to ``is_safe_public_https_url`` that offloads blocking DNS lookups."""
+    if not is_safe_public_https_url(url, resolve_dns=False):
+        return False
+    if not resolve_dns:
+        return True
+    assert url is not None
+    parts = urlsplit(url.strip())
+    hostname = (parts.hostname or "").strip().lower().rstrip(".")
+    try:
+        await resolve_safe_public_ips_async(hostname, parts.port or 443, resolver=resolver)
+    except UnsafeRedirectError:
+        return False
+    return True
+
+
 class PublicPinningNetworkBackend(httpcore.AnyIOBackend):
     """
     httpcore network backend that pins outbound TCP connections to a validated public IP.
@@ -206,7 +241,7 @@ class PublicPinningNetworkBackend(httpcore.AnyIOBackend):
         socket_options: Any = None,
     ) -> httpcore.AsyncNetworkStream:
         try:
-            validated_ips = resolve_safe_public_ips(host, port, resolver=self._resolver)
+            validated_ips = await resolve_safe_public_ips_async(host, port, resolver=self._resolver)
         except UnsafeRedirectError as exc:
             raise httpcore.ConnectError(str(exc)) from exc
 

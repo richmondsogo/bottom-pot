@@ -195,6 +195,7 @@ def _assert_step34_null_fields(
         "company_logo_source",
         "first_seen_at",
         "evergreen_signal",
+        "listing_url",
     ):
         if allow_company_logo and field in logo_fields:
             continue
