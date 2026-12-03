@@ -257,7 +257,7 @@ export const BottomPotEasterEgg: React.FC<BottomPotEasterEggProps> = ({
             className="h-8 px-3 text-xs border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer"
           >
             <Flame className="size-3.5 mr-1.5 text-[var(--accent)]" aria-hidden="true" />
-            <span>{jollofAccent ? 'Restore Forest Green' : 'Try Party Jollof accent'}</span>
+            <span>{jollofAccent ? 'Restore Neon Green' : 'Try Party Jollof accent'}</span>
           </Button>
         </div>
       </div>

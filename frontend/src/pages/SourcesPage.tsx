@@ -99,7 +99,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
                     >
                       <div className="flex items-center gap-3.5 min-w-0">
                         <span className="size-10 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)] inline-flex items-center justify-center text-[var(--ink)] shrink-0">
-                          <SourceLogoMark id={platform.id} className="size-4.5" />
+                          <SourceLogoMark id={platform.id} name={platform.name} className="size-6" />
                         </span>
                         <div className="min-w-0">
                           <div className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--ink)] truncate">

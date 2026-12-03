@@ -182,8 +182,9 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
   mode = 'user',
   incomplete = false,
 }) => {
+  const showDiamondEasterEgg = mode === 'user' && !incomplete;
   let eyebrow: string | null = 'No jobs matched this search';
-  let title = 'Try a broader search.';
+  let title = 'Keep digging bro.';
   let description =
     'Try a related job title, a nearby role or a longer date range. You can also clear filters to widen your search.';
 
@@ -204,7 +205,16 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
         data-testid="no-results-state"
         className="max-w-md p-8 border border-[var(--border)] bg-[var(--surface)]"
       >
-        {mode === 'admin' ? (
+        {showDiamondEasterEgg ? (
+          <div className="mb-2 flex justify-center">
+            <img
+              src="/easter/diamondmeme.jpg"
+              alt="Keep digging, you might be one search away"
+              className="w-full max-w-[260px] rounded-xl border border-[var(--border)] object-cover shadow-xs"
+              loading="lazy"
+            />
+          </div>
+        ) : mode === 'admin' ? (
           <EmptyMedia variant="icon" className="bg-[var(--surface-subtle)] text-[var(--ink-muted)]">
             <AlertCircle className="size-5" />
           </EmptyMedia>

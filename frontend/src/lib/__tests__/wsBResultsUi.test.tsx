@@ -172,7 +172,7 @@ describe('WS-B Results UI polish, source visibility, saved stamp, diamond-miner 
     expect(adminHtml).not.toMatch(/Saved\s+\d+[mhd]\s+ago/i);
   });
 
-  it('B3: renders approved user empty state without diamond meme, keeps incomplete and admin states distinct, and preserves diamondmeme asset on disk', () => {
+  it('B3: renders diamond-miner easter egg on normal user zero-results, keeps incomplete and admin states distinct, and preserves diamondmeme asset on disk', () => {
     const baseHandlers = {
       onWidenDateRange: () => {},
       onClearFilters: () => {},
@@ -184,16 +184,15 @@ describe('WS-B Results UI polish, source visibility, saved stamp, diamond-miner 
     );
     expect(userEmptyHtml).toContain('data-testid="no-results-state"');
     expect(userEmptyHtml).toContain('No jobs matched this search');
-    expect(userEmptyHtml).toContain('Try a broader search.');
+    expect(userEmptyHtml).toContain('Keep digging bro.');
     expect(userEmptyHtml).toContain(
       'Try a related job title, a nearby role or a longer date range. You can also clear filters to widen your search.'
     );
     expect(userEmptyHtml).toContain('Widen date range');
     expect(userEmptyHtml).toContain('Clear filters');
     expect(userEmptyHtml).toContain('New search');
-    expect(userEmptyHtml).not.toContain('diamondmeme.jpg');
+    expect(userEmptyHtml).toContain('/easter/diamondmeme.jpg');
     expect(userEmptyHtml).not.toContain('all defeat is psychological');
-    expect(userEmptyHtml).not.toContain('pickaxe');
     expect(userEmptyHtml).not.toContain('\u2014');
 
     const incompleteHtml = renderToStaticMarkup(

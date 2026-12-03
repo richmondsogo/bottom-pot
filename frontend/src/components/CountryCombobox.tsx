@@ -13,6 +13,7 @@ interface CountryComboboxProps {
   onChange: (code: string) => void;
   compact?: boolean;
   flushMobile?: boolean;
+  pill?: boolean;
   align?: 'start' | 'end';
   idPrefix?: string;
   placeholder?: string;
@@ -24,6 +25,7 @@ export const CountryCombobox: React.FC<CountryComboboxProps> = ({
   onChange,
   compact = false,
   flushMobile = false,
+  pill = false,
   align = 'start',
   idPrefix = 'applicant-country',
   placeholder = 'Any country',
@@ -45,10 +47,14 @@ export const CountryCombobox: React.FC<CountryComboboxProps> = ({
   const triggerDisplay = selectedEntry
     ? compact
       ? `Work from: ${selectedEntry.name}`
-      : `${selectedEntry.name} (${selectedEntry.code})`
+      : pill
+        ? `Your country: ${selectedEntry.name}`
+        : `${selectedEntry.name} (${selectedEntry.code})`
     : compact
       ? 'Where can you work from?'
-      : placeholder;
+      : pill
+        ? 'Your country: Any'
+        : placeholder;
   const mobileCompactDisplay = selectedEntry ? selectedEntry.name : 'Country';
 
   return (
@@ -67,14 +73,16 @@ export const CountryCombobox: React.FC<CountryComboboxProps> = ({
           aria-expanded={open}
           aria-controls={`${idPrefix}-listbox`}
           aria-label={`Choose applicant country (${selectedEntry ? selectedEntry.name : 'not set'})`}
-          className={`flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--ink)] hover:bg-[var(--surface-hover)] focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-border)] transition-[background-color,border-color,box-shadow,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none cursor-pointer select-none shadow-none ${
-            compact
-              ? 'h-9 max-md:h-11 w-auto md:min-w-[205px] whitespace-nowrap'
-              : `h-10 max-md:h-11 sm:h-9 w-full${
-                  flushMobile
-                    ? ' max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:rounded-none max-md:hover:bg-transparent max-md:text-[15px] max-md:focus-visible:ring-0 max-md:focus-visible:outline-2 max-md:focus-visible:outline-[var(--accent)] max-md:focus-visible:outline-offset-2'
-                    : ''
-                }`
+          className={`flex items-center justify-between gap-2 border text-sm text-[var(--ink)] focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-border)] transition-[background-color,border-color,box-shadow,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none cursor-pointer select-none shadow-none ${
+            pill
+              ? 'h-10 max-md:h-11 w-full rounded-[10px] border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] px-3.5 font-medium tracking-[-0.008em]'
+              : compact
+                ? 'h-9 max-md:h-11 w-auto md:min-w-[205px] whitespace-nowrap rounded-md border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] px-3'
+                : `h-10 max-md:h-11 sm:h-9 w-full rounded-md border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] px-3${
+                    flushMobile
+                      ? ' max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:rounded-none max-md:hover:bg-transparent max-md:text-[15px] max-md:focus-visible:ring-0 max-md:focus-visible:outline-2 max-md:focus-visible:outline-[var(--accent)] max-md:focus-visible:outline-offset-2'
+                      : ''
+                  }`
           }`}
         >
           <span className={`flex items-center gap-2 min-w-0${flushMobile ? ' max-md:gap-2.5' : ''}`}>
