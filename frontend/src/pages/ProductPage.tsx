@@ -1,5 +1,4 @@
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
 import { routeToPath, type AppRoute } from '../lib/router';
 
 interface ProductPageProps {
@@ -7,54 +6,35 @@ interface ProductPageProps {
   onStartNewSearch?: () => void;
 }
 
-const STEPS = [
+const WORKFLOW_COLUMNS = [
   {
-    eyebrow: '01 · Search',
-    title: 'Start with the work you want',
-    body: 'Enter a job title, skill or keyword. Add a location, choose a work arrangement or narrow the date range when you need to.',
+    title: 'Search across direct sources',
+    body: 'Enter a job title, company, or skill like "Backend" or "Finance" to pull matching roles from company career platforms and local boards at once.',
   },
   {
-    eyebrow: '02 · Review',
-    title: 'Check the details that matter',
-    body: 'Review the employer, location, work arrangement, posting date and salary when those details are available. Choose your country to see the eligibility information found in the listing.',
+    title: 'Check your country label',
+    body: 'Select where you live and we read the listing text to flag whether your country appears eligible, restricted, or unverified.',
   },
   {
-    eyebrow: '03 · Apply',
-    title: 'Continue with the employer',
-    body: "Open the original job listing or application page. Confirm the employer's requirements and complete your application there.",
-  },
-];
-
-const LISTING_DETAILS = [
-  {
-    title: 'Work arrangement',
-    body: 'See whether a role is listed as remote, hybrid or in-person. If the listing does not say, we do not guess.',
-  },
-  {
-    title: 'Applicant-country eligibility',
-    body: 'Remote work can still have location restrictions. Select your country to review whether the available listing information indicates eligible, restricted or unverified.',
-  },
-  {
-    title: 'Posting date and salary',
-    body: 'See dates and pay information when the source provides them. Missing details stay blank or marked as not stated.',
-  },
-  {
-    title: 'Original listing',
-    body: 'Open the source listing or employer application page to confirm the details and apply.',
+    title: "Apply on the company's page",
+    body: 'When a role looks right, open the original posting directly to confirm the details and submit your application there.',
   },
 ];
 
 const ELIGIBILITY_LABELS = [
   {
     label: 'Eligible',
+    color: '#54F08D',
     body: 'The available listing information indicates that applicants in your selected country may apply. Confirm the requirements with the employer.',
   },
   {
     label: 'Restricted',
+    color: '#E2AA6B',
     body: 'The available listing information indicates that your selected country is excluded.',
   },
   {
     label: 'Unverified',
+    color: '#F4F4EF',
     body: 'There is not enough reliable information in the listing to determine whether your country is accepted.',
   },
 ];
@@ -78,115 +58,84 @@ export const ProductPage: React.FC<ProductPageProps> = ({ onNavigate, onStartNew
 
   return (
     <div className="w-full">
-      {/* Intro */}
-      <section className="py-16 sm:py-20 border-b border-[var(--border)]">
-        <div className="page-shell max-w-3xl bp-fade-up">
-          <h1 className="text-display font-semibold tracking-tight text-[var(--ink)]">
-            Find the role. Check the details. Apply at the source.
-          </h1>
-          <p className="text-lead text-[var(--ink-muted)] mt-5 leading-relaxed">
-            Bottom Pot brings job listings from supported hiring platforms and selected job boards
-            into one searchable workspace. Find roles that fit your search, review the information
-            available and continue to the original listing.
+      {/* Open Hero */}
+      <section className="pt-20 pb-14 sm:pt-32 sm:pb-20">
+        <div className="page-shell bp-fade-up">
+          <h1 className="text-display max-w-[16ch]">How Bottom Pot works</h1>
+          <p className="text-lead mt-6 max-w-[52ch]">
+            No profile to build and no CV to upload. Search company hiring pages and local boards
+            together, check the country label, and apply on the employer&apos;s own page.
           </p>
         </div>
       </section>
 
-      {/* Three steps */}
-      <section className="py-14 border-b border-[var(--border)]">
-        <div className="page-shell flex flex-col gap-8">
-          <h2 className="text-title font-semibold text-[var(--ink)]">
-            A clearer way to search
-          </h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {STEPS.map((step, index) => (
-              <div
-                key={step.eyebrow}
-                className={`rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col gap-2.5 bp-fade-up ${
-                  index === 0 ? 'bp-delay-1' : index === 1 ? 'bp-delay-2' : 'bp-delay-3'
-                }`}
-              >
-                <span className="font-mono text-xs text-[var(--ink-subtle)]">{step.eyebrow}</span>
-                <h3 className="text-base font-semibold text-[var(--ink)]">{step.title}</h3>
-                <p className="text-sm text-[var(--ink-muted)] leading-relaxed">{step.body}</p>
+      {/* Open 3-column workflow (Zero 01/02/03 numbers, zero bento boxes) */}
+      <section className="pt-8 pb-24 sm:pt-12 sm:pb-36">
+        <div className="page-shell">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-12 lg:gap-16">
+            {WORKFLOW_COLUMNS.map((item) => (
+              <div key={item.title} className="flex flex-col gap-3.5">
+                <h2 className="text-[22px] font-semibold tracking-[-0.022em] leading-snug text-[var(--ink)]">
+                  {item.title}
+                </h2>
+                <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">{item.body}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* Listing details */}
-      <section className="py-14 border-b border-[var(--border)]">
-        <div className="page-shell flex flex-col gap-8">
-          <h2 className="text-title font-semibold text-[var(--ink)]">
-            Useful details, without the guesswork
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {LISTING_DETAILS.map((item) => (
-              <div
-                key={item.title}
-                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col gap-2"
-              >
-                <h3 className="text-sm font-semibold text-[var(--ink)]">{item.title}</h3>
-                <p className="text-sm text-[var(--ink-muted)] leading-relaxed">{item.body}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      {/* Full-bleed dark eligibility band (Open columns, zero nested cards) */}
+      <section className="bg-[var(--obsidian-bg)] text-[var(--obsidian-ink)] py-24 sm:py-36">
+        <div className="page-shell flex flex-col gap-14">
+          <h2 className="text-section text-white max-w-[18ch]">What the three labels mean</h2>
 
-      {/* Eligibility explanation */}
-      <section className="py-14 border-b border-[var(--border)]">
-        <div className="page-shell flex flex-col gap-8">
-          <h2 className="text-title font-semibold text-[var(--ink)]">
-            Understand the eligibility labels
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-12 lg:gap-16">
             {ELIGIBILITY_LABELS.map((item) => (
-              <div
-                key={item.label}
-                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col gap-2"
-              >
-                <h3 className="text-sm font-semibold text-[var(--ink)]">{item.label}</h3>
-                <p className="text-sm text-[var(--ink-muted)] leading-relaxed">{item.body}</p>
+              <div key={item.label} className="flex flex-col gap-3.5">
+                <h3
+                  className="text-[24px] font-semibold tracking-[-0.024em]"
+                  style={{ color: item.color }}
+                >
+                  {item.label}
+                </h3>
+                <p className="text-[16px] text-[var(--obsidian-muted)] leading-relaxed">
+                  {item.body}
+                </p>
               </div>
             ))}
           </div>
-          <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-            These labels are guidance based on the information available to Bottom Pot. The employer
-            makes the final decision.
+
+          <p className="pt-8 border-t border-[var(--obsidian-border)] text-sm text-[var(--obsidian-subtle)] max-w-[64ch]">
+            These labels are guidance based on the listing text available to Bottom Pot. The
+            employer always makes the final decision.
           </p>
         </div>
       </section>
 
-      {/* Shortlist section */}
-      <section className="py-14">
-        <div className="page-shell flex flex-col gap-8">
-          <div className="max-w-3xl">
-            <h2 className="text-title font-semibold text-[var(--ink)]">
-              Keep promising roles close
-            </h2>
-            <p className="text-sm text-[var(--ink-muted)] mt-3 leading-relaxed">
-              Save jobs to a private shortlist, keep track of your application stage and export your
-              saved roles. Your shortlist stays in your browser. No account needed.
+      {/* Browser shortlist & closing actions */}
+      <section className="py-24 sm:py-32">
+        <div className="page-shell flex flex-col md:flex-row md:items-end justify-between gap-10">
+          <div className="max-w-2xl">
+            <h2 className="text-section">Keep promising roles in your browser.</h2>
+            <p className="text-lead mt-5 max-w-[48ch]">
+              Save jobs to a private shortlist, track whether you have applied, and export your
+              matches as CSV or JSON without signing up for anything.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             <a
               href={routeToPath('search')}
               onClick={handleStartClick}
-              className="group h-10 max-md:h-11 px-5 rounded-md inline-flex items-center gap-2 text-sm font-medium text-white hover:opacity-95 transition-[opacity,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)' }}
+              className="h-12 px-7 rounded-full inline-flex items-center justify-center text-[15px] font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none"
             >
-              <span>Search jobs</span>
-              <ArrowRight className="size-4 group-hover:translate-x-0.5 transition-transform duration-140 ease-out motion-reduce:transform-none" aria-hidden="true" />
+              Search jobs
             </a>
             <a
               href={routeToPath('sources')}
               onClick={handleLinkClick('sources')}
-              className="h-10 max-md:h-11 px-5 rounded-md inline-flex items-center text-sm font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
+              className="h-12 px-6 rounded-full inline-flex items-center justify-center text-[15px] font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none"
             >
               Explore sources
             </a>

@@ -1174,6 +1174,30 @@ export function App() {
     navigateTo('search');
   };
 
+  const handleQuickSearch = (keywords: string, countryCode?: string) => {
+    const trimmed = keywords.trim();
+    if (!trimmed) return;
+    if (countryCode !== undefined) {
+      setApplicantCountry(countryCode);
+    }
+    const nextParams: SearchParams = {
+      ...searchParams,
+      keywords: trimmed,
+    };
+    setSearchParams(nextParams);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.pathname = '/app';
+      url.searchParams.delete('view');
+      setIsAdminRoute(false);
+      autoSearchDecidedRef.current = true;
+      window.history.pushState({ route: 'search' }, '', url.toString());
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    setRoute('search');
+    executeSearch(nextParams, selectedPlatforms);
+  };
+
   // Mode prop: 'admin' if on /admin and authenticated; else 'user'
   const mode: 'user' | 'admin' =
     isAdminRoute && adminAuth === 'authenticated' ? 'admin' : 'user';
@@ -1202,6 +1226,8 @@ export function App() {
           theme={theme}
           onToggleTheme={handleToggleTheme}
           mode={mode}
+          savedCount={savedCount}
+          onOpenSavedShortlist={handleOpenSavedShortlist}
         />
 
         <main className="flex-1">
@@ -1218,6 +1244,8 @@ export function App() {
               onChangeApplicantCountry={setApplicantCountry}
               savedCount={savedCount}
               onOpenSavedShortlist={handleOpenSavedShortlist}
+              onSearchPlatforms={handleSearchPlatforms}
+              onQuickSearch={handleQuickSearch}
             />
           )}
           <Suspense fallback={null}>

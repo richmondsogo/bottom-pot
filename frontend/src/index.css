@@ -29,106 +29,125 @@
 }
 
 /* ==========================================================================
-   BOTTOM POT DESIGN SYSTEM & SHADCN TOKEN FOUNDATION
-   Craft Pass 2: Quiet, typography-led, Brian Lovin inspired editorial discovery.
-   Soft-square radius scale (ADR 0036); results table stays square (0px).
+   BOTTOM POT DESIGN SYSTEM: CRISP EDITORIAL + NEON GREEN + OBSIDIAN
+   Unified light/dark semantic color rules, AA/AAA contrast verified.
    ========================================================================== */
 
 :root {
-  /* Layout Shell: Spacious, elegant editorial width (1120-1216px standard) */
-  --page-max: 1160px;
+  /* Layout Shell */
+  --page-max: 1200px;
   --page-gutter: 32px;
-  --header-height: 56px;
+  --header-height: 72px;
 
   /* Typography Stacks */
   --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'DM Mono', monospace;
+  --font-mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Typography Scale Tokens */
-  --text-display: clamp(2rem, 4.5vw, 3.15rem);
-  --text-title: 22px;
-  --text-lead: 17px;
-  --text-body: 15px;
-  --text-small: 13.5px;
-  --text-caption: 12px;
+  --text-display: clamp(2.5rem, 5.4vw, 4.5rem);
+  --text-section: clamp(2.1rem, 4.4vw, 3.6rem);
+  --text-title: clamp(1.375rem, 2.2vw, 1.75rem);
+  --text-lead: clamp(1.0625rem, 1.6vw, 1.25rem);
+  --text-body: 15.5px;
+  --text-small: 14px;
+  --text-caption: 12.5px;
   --text-data: 12.5px;
 
-  /* Soft-Square Radius Scale (ADR 0036) */
+  /* Soft-Square Radius Scale */
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius: var(--radius-md);
 
-  /* Light Canvas & Surfaces (Warm editorial cream) */
-  --bg: #FAF8F5;
-  --background: #FAF8F5;
+  /* Light Canvas & Surfaces (Crisp white + subtle warm stone) */
+  --bg: #FFFFFF;
+  --background: #FFFFFF;
   --surface: #FFFFFF;
   --card: #FFFFFF;
-  --card-foreground: #181816;
+  --card-foreground: #0E100E;
   --popover: #FFFFFF;
-  --popover-foreground: #181816;
-  --surface-hover: #F4F1EA;
-  --surface-subtle: #F3EFE8;
-  --surface-raised: #EDEAE1;
-  --surface-selected: #E5DFC8;
+  --popover-foreground: #0E100E;
+  --surface-hover: #F5F5F3;
+  --surface-subtle: #F6F6F4;
+  --surface-raised: #EFEFEC;
+  --surface-selected: rgba(34, 229, 104, 0.08);
 
-  /* Ink Tiers (All AA contrast >= 4.5:1 on cream & white) */
-  --ink: #181816;
-  --foreground: #181816;
-  --ink-muted: #57564F;
-  --muted-foreground: #57564F;
-  --ink-subtle: #5A5952;
+  /* Ink Tiers (All WCAG AA >= 4.5:1 on white & subtle) */
+  --ink: #0E100E;
+  --foreground: #0E100E;
+  --ink-muted: #5A5D59;
+  --muted-foreground: #5A5D59;
+  --ink-subtle: #666964;
 
   /* Hairlines & Dividers */
-  --border: #E6E1D7;
-  --input: #DDD7CA;
-  --border-strong: #CDC6B8;
-  --border-subtle: #ECE8E0;
+  --border: rgba(14, 16, 14, 0.095);
+  --input: rgba(14, 16, 14, 0.14);
+  --border-strong: rgba(14, 16, 14, 0.18);
+  --border-subtle: rgba(14, 16, 14, 0.06);
 
-  /* Primary Accent: Deep Forest Green */
-  --primary: #1A382B;
-  --primary-foreground: #FFFFFF;
-  --accent: #1A382B;
-  --accent-foreground: #FFFFFF;
-  --accent-hover: #12281E;
-  --accent-tint: rgba(26, 56, 43, 0.08);
-  --accent-border: rgba(26, 56, 43, 0.22);
-  --ring: #1A382B;
+  /* Primary Brand Accent: Neon Green (with high-contrast ink pairing) */
+  --neon: #22E568;
+  --neon-hover: #1AD45C;
+  --neon-ink: #05160B;
+  --neon-text: #0C7834;
+  --primary: #22E568;
+  --primary-foreground: #05160B;
+  --accent: #22E568;
+  --accent-foreground: #05160B;
+  --accent-hover: #1AD45C;
+  --accent-tint: rgba(34, 229, 104, 0.12);
+  --accent-border: rgba(18, 158, 68, 0.32);
+  --logo-symbol: #15C955;
+  --ring: #16B850;
+
+  /* Dark editorial band tokens (always obsidian for dark contrast chapters & footer) */
+  --obsidian-bg: #0C0D0C;
+  --obsidian-surface: #141514;
+  --obsidian-surface-2: #1C1E1C;
+  --obsidian-ink: #F4F4EF;
+  --obsidian-muted: #B6B8B1;
+  --obsidian-subtle: #848781;
+  --obsidian-border: rgba(244, 244, 239, 0.09);
+  --obsidian-border-strong: rgba(244, 244, 239, 0.18);
 
   /* Secondary & Muted Controls */
-  --secondary: #F0ECE3;
-  --secondary-foreground: #181816;
-  --muted: #F3EFE8;
+  --secondary: #F2F2EF;
+  --secondary-foreground: #0E100E;
+  --muted: #F6F6F4;
 
-  /* Destructive */
+  /* Destructive & Restricted */
   --destructive: #B91C1C;
   --destructive-foreground: #FFFFFF;
-  --danger-text: #B91C1C;
+  --danger-text: #A24A16;
 
-  /* Work Model Badges (WCAG AA/AAA verified on both cream/white and surface backgrounds) */
-  --tag-remote-bg: rgba(26, 56, 43, 0.09);
-  --tag-remote-text: #143023;
-  --tag-remote-border: rgba(26, 56, 43, 0.35);
-  --tag-remote-marker: #1A382B;
+  /* Work Model Badges (WCAG AA/AAA verified on white & subtle) */
+  --tag-remote-bg: rgba(34, 229, 104, 0.13);
+  --tag-remote-text: #0B6A2E;
+  --tag-remote-border: rgba(18, 158, 68, 0.30);
+  --tag-remote-marker: #15C955;
 
   --tag-hybrid-bg: #FDF3DC;
   --tag-hybrid-text: #6B2D06;
   --tag-hybrid-border: #C27803;
   --tag-hybrid-marker: #B45309;
 
-  --tag-inperson-bg: rgba(24, 24, 22, 0.05);
-  --tag-inperson-text: #262624;
-  --tag-inperson-border: #CDC6B8;
-  --tag-inperson-marker: #57564F;
+  --tag-inperson-bg: rgba(14, 16, 14, 0.05);
+  --tag-inperson-text: #262826;
+  --tag-inperson-border: rgba(14, 16, 14, 0.18);
+  --tag-inperson-marker: #5A5D59;
 
   /* Company Monogram Fallback Tiles (Light) */
-  --mono-0-bg: #F3EFE8; --mono-0-text: #181816; --mono-0-border: #DCD6CA;
-  --mono-1-bg: #EAE5DB; --mono-1-text: #181816; --mono-1-border: #D4CEBF;
-  --mono-2-bg: #EBF2ED; --mono-2-text: #1A382B; --mono-2-border: #CCD9CE;
-  --mono-3-bg: #E3ECE6; --mono-3-text: #1A382B; --mono-3-border: #C0D2C6;
-  --mono-4-bg: #EFEFEA; --mono-4-text: #2B2D2B; --mono-4-border: #D5D5CF;
-  --mono-5-bg: #F5F2EB; --mono-5-text: #3A3832; --mono-5-border: #DDD8CB;
-  --mono-6-bg: #E8E7DF; --mono-6-text: #252420; --mono-6-border: #CECCC2;
+  --mono-0-bg: #F4F4F1; --mono-0-text: #0E100E; --mono-0-border: #E2E2DD;
+  --mono-1-bg: #ECECE8; --mono-1-text: #0E100E; --mono-1-border: #D9D9D3;
+  --mono-2-bg: #EAF9EF; --mono-2-text: #0C7834; --mono-2-border: #C4EDD1;
+  --mono-3-bg: #E6F6EC; --mono-3-text: #0B6A2E; --mono-3-border: #BCE7CA;
+  --mono-4-bg: #F0F0ED; --mono-4-text: #262826; --mono-4-border: #DADAD4;
+  --mono-5-bg: #F5F5F2; --mono-5-text: #343633; --mono-5-border: #E0E0DA;
+  --mono-6-bg: #EBEBE6; --mono-6-text: #1F211E; --mono-6-border: #D5D5CE;
+
+  /* Layered Neutral Elevation */
+  --shadow-sm: 0 1px 2px rgba(14, 16, 14, 0.05);
+  --shadow-elevated: 0 14px 36px -10px rgba(14, 16, 14, 0.09), 0 2px 6px rgba(14, 16, 14, 0.04);
 
   /* Spacing Scale (4px base) */
   --space-1: 4px;
@@ -143,22 +162,22 @@
   --space-16: 64px;
 
   /* Scrollbar */
-  --scrollbar-thumb: #D5CEBE;
+  --scrollbar-thumb: rgba(14, 16, 14, 0.18);
   --scrollbar-track: transparent;
 
-  /* Motion & Easing (Emil Kowalski Design Engineering tokens) */
+  /* Motion & Easing */
   --duration-fast: 120ms;
   --duration-base: 180ms;
   --duration-press: 140ms;
-  --duration-drawer: 220ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-drawer: 240ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-press: cubic-bezier(0.23, 1, 0.32, 1);
 
   /* Z-Index Hierarchy */
-  --z-header: 30;
+  --z-header: 40;
   --z-summary: 25;
-  --z-dropdown: 40;
+  --z-dropdown: 50;
   --z-popover: 50;
   --z-sheet: 60;
   --z-dialog: 70;
@@ -166,93 +185,113 @@
 
 /* ==========================================================================
    DARK THEME TOKENS (.dark)
-   Rich obsidian dark canvas, re-tuned green contrast, AA contrast verified.
+   Rich obsidian canvas with calibrated neon green accents & AA/AAA contrast.
    ========================================================================== */
 
 .dark {
   --bg: #0C0D0C;
   --background: #0C0D0C;
-  --surface: #141614;
-  --card: #141614;
-  --card-foreground: #EDEDEA;
+  --surface: #141514;
+  --card: #141514;
+  --card-foreground: #F4F4EF;
   --popover: #161816;
-  --popover-foreground: #EDEDEA;
-  --surface-hover: #1C1E1C;
+  --popover-foreground: #F4F4EF;
+  --surface-hover: #1A1C1A;
   --surface-subtle: #181A18;
   --surface-raised: #202220;
-  --surface-selected: #252825;
+  --surface-selected: rgba(34, 229, 104, 0.085);
 
   /* Inks */
-  --ink: #EDEDEA;
-  --foreground: #EDEDEA;
-  --ink-muted: #A3A29B;
-  --muted-foreground: #A3A29B;
-  --ink-subtle: #98968E;
+  --ink: #F4F4EF;
+  --foreground: #F4F4EF;
+  --ink-muted: #B0B2AB;
+  --muted-foreground: #B0B2AB;
+  --ink-subtle: #8C8F88;
 
   /* Hairlines & Dividers */
-  --border: rgba(255, 255, 255, 0.12);
-  --input: rgba(255, 255, 255, 0.18);
-  --border-strong: rgba(255, 255, 255, 0.22);
-  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border: rgba(244, 244, 239, 0.10);
+  --input: rgba(244, 244, 239, 0.16);
+  --border-strong: rgba(244, 244, 239, 0.20);
+  --border-subtle: rgba(244, 244, 239, 0.07);
 
-  /* Green Accent (Re-tuned for dark mode contrast) */
-  --primary: #2E7D52;
-  --primary-foreground: #FFFFFF;
-  --accent: #2E7D52;
-  --accent-foreground: #FFFFFF;
-  --accent-hover: #3AA36B;
-  --accent-tint: rgba(46, 125, 82, 0.15);
-  --accent-border: rgba(46, 125, 82, 0.35);
-  --ring: #3AA36B;
+  /* Neon Green Accent (Obsidian dark mode) */
+  --neon: #22E568;
+  --neon-hover: #1AD45C;
+  --neon-ink: #05160B;
+  --neon-text: #54F08D;
+  --primary: #22E568;
+  --primary-foreground: #05160B;
+  --accent: #22E568;
+  --accent-foreground: #05160B;
+  --accent-hover: #1AD45C;
+  --accent-tint: rgba(34, 229, 104, 0.12);
+  --accent-border: rgba(34, 229, 104, 0.36);
+  --logo-symbol: #22E568;
+  --ring: #22E568;
 
   /* Secondary & Muted */
-  --secondary: #1F221F;
-  --secondary-foreground: #EDEDEA;
-  --muted: #1A1C1A;
+  --secondary: #1E201E;
+  --secondary-foreground: #F4F4EF;
+  --muted: #181A18;
 
   --destructive: #EF4444;
   --destructive-foreground: #FFFFFF;
-  --danger-text: #FCA5A5;
+  --danger-text: #E2AA6B;
 
   /* Work Model Badges in Dark Mode */
-  --tag-remote-bg: rgba(74, 222, 128, 0.14);
-  --tag-remote-text: #BBF7D0;
-  --tag-remote-border: rgba(74, 222, 128, 0.38);
-  --tag-remote-marker: #4ADE80;
+  --tag-remote-bg: rgba(34, 229, 104, 0.13);
+  --tag-remote-text: #6CF49E;
+  --tag-remote-border: rgba(34, 229, 104, 0.34);
+  --tag-remote-marker: #22E568;
 
-  --tag-hybrid-bg: rgba(217, 119, 6, 0.22);
+  --tag-hybrid-bg: rgba(217, 119, 6, 0.20);
   --tag-hybrid-text: #FDE68A;
-  --tag-hybrid-border: rgba(251, 191, 36, 0.45);
+  --tag-hybrid-border: rgba(251, 191, 36, 0.42);
   --tag-hybrid-marker: #FBBF24;
 
-  --tag-inperson-bg: rgba(255, 255, 255, 0.08);
+  --tag-inperson-bg: rgba(244, 244, 239, 0.08);
   --tag-inperson-text: #E5E5E0;
-  --tag-inperson-border: rgba(255, 255, 255, 0.22);
-  --tag-inperson-marker: #A3A3A3;
+  --tag-inperson-border: rgba(244, 244, 239, 0.20);
+  --tag-inperson-marker: #A3A59F;
 
   /* Company Monogram Fallback Tiles (Dark) */
-  --mono-0-bg: #1D1E1C; --mono-0-text: #E5E3DC; --mono-0-border: #2F312E;
-  --mono-1-bg: #22211E; --mono-1-text: #EAE6DC; --mono-1-border: #35332E;
-  --mono-2-bg: #17241D; --mono-2-text: #B7E4C7; --mono-2-border: #263D31;
-  --mono-3-bg: #192920; --mono-3-text: #C9EED6; --mono-3-border: #2A4536;
-  --mono-4-bg: #1F201E; --mono-4-text: #DFDDD6; --mono-4-border: #333532;
-  --mono-5-bg: #23211C; --mono-5-text: #E8E3D8; --mono-5-border: #38342D;
-  --mono-6-bg: #1C1D1B; --mono-6-text: #DDDAD2; --mono-6-border: #2E302C;
+  --mono-0-bg: #1C1E1C; --mono-0-text: #ECECE7; --mono-0-border: #2D302D;
+  --mono-1-bg: #20211E; --mono-1-text: #EEECE4; --mono-1-border: #333530;
+  --mono-2-bg: #13251A; --mono-2-text: #6CF49E; --mono-2-border: #1F3D2A;
+  --mono-3-bg: #15281C; --mono-3-text: #86F7B0; --mono-3-border: #244530;
+  --mono-4-bg: #1D1F1D; --mono-4-text: #E0E0DA; --mono-4-border: #303330;
+  --mono-5-bg: #22211D; --mono-5-text: #EAE5DC; --mono-5-border: #36342D;
+  --mono-6-bg: #1B1C1A; --mono-6-text: #DFDDD6; --mono-6-border: #2E302C;
 
-  --scrollbar-thumb: #333633;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated: 0 18px 44px -12px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.32);
+
+  --scrollbar-thumb: rgba(244, 244, 239, 0.18);
 }
 
 /* Optional Party Jollof session accent toggled via the 5% Bottom of the Pot easter egg */
 :root[data-easter-theme="jollof"] {
-  --accent: #9A3412;
-  --primary: #9A3412;
-  --ring: #9A3412;
-  --logo-symbol: #9A3412;
+  --accent: #EA580C;
+  --primary: #EA580C;
+  --accent-foreground: #FFFFFF;
+  --primary-foreground: #FFFFFF;
+  --neon: #EA580C;
+  --neon-hover: #C2410C;
+  --neon-ink: #FFFFFF;
+  --neon-text: #9A3412;
+  --ring: #EA580C;
+  --logo-symbol: #EA580C;
 }
 
 .dark[data-easter-theme="jollof"] {
-  --accent: #C2410C;
-  --primary: #C2410C;
+  --accent: #F97316;
+  --primary: #F97316;
+  --accent-foreground: #140802;
+  --primary-foreground: #140802;
+  --neon: #F97316;
+  --neon-hover: #EA580C;
+  --neon-ink: #140802;
+  --neon-text: #FDBA74;
   --ring: #FB923C;
   --logo-symbol: #FB923C;
 }
@@ -287,29 +326,34 @@
     background-color: var(--bg);
     font-family: var(--font-sans);
     font-size: var(--text-body);
-    line-height: 1.55;
+    line-height: 1.6;
     letter-spacing: -0.01em;
+    font-optical-sizing: auto;
+    font-synthesis: none;
+    font-feature-settings: "calt" 1;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-optical-sizing: auto;
+    text-rendering: optimizeLegibility;
     overflow-x: hidden;
   }
 
-  /* Selection tint */
   ::selection {
-    background: var(--accent-tint);
+    background: rgba(34, 229, 104, 0.26);
     color: var(--ink);
   }
 
-  /* High-contrast Focus Ring */
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
 
   button, input, select, textarea {
     font: inherit;
     color: inherit;
+  }
+
+  input, textarea {
+    caret-color: var(--neon-text);
   }
 
   ::-webkit-scrollbar {
@@ -327,70 +371,92 @@
 }
 
 /* ==========================================================================
-   TYPOGRAPHY SYSTEM UTILITIES
-   Strict 2-family system: Geist Sans for UI, DM Mono for data.
+   TYPOGRAPHY SYSTEM & SHELL (@layer components so Tailwind utilities override)
    ========================================================================== */
 
-.text-display {
-  font-family: var(--font-sans);
-  font-size: var(--text-display);
-  font-weight: 600;
-  line-height: 1.12;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-  color: var(--ink);
-}
+@layer components {
+  .text-display {
+    font-family: var(--font-sans);
+    font-size: var(--text-display);
+    font-weight: 600;
+    line-height: 1.03;
+    letter-spacing: -0.036em;
+    text-wrap: balance;
+    color: var(--ink);
+  }
 
-.text-title {
-  font-family: var(--font-sans);
-  font-size: var(--text-title);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-  color: var(--ink);
-}
+  .text-section {
+    font-family: var(--font-sans);
+    font-size: var(--text-section);
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.034em;
+    text-wrap: balance;
+    color: var(--ink);
+  }
 
-.text-lead {
-  font-family: var(--font-sans);
-  font-size: var(--text-lead);
-  font-weight: 400;
-  line-height: 1.55;
-  color: var(--ink-muted);
-  text-wrap: pretty;
-}
+  .text-title {
+    font-family: var(--font-sans);
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.024em;
+    text-wrap: balance;
+    color: var(--ink);
+  }
 
-.text-body {
-  font-family: var(--font-sans);
-  font-size: var(--text-body);
-  font-weight: 400;
-  line-height: 1.55;
-  color: var(--ink);
-  text-wrap: pretty;
-}
+  .text-lead {
+    font-family: var(--font-sans);
+    font-size: var(--text-lead);
+    font-weight: 400;
+    line-height: 1.56;
+    letter-spacing: -0.01em;
+    color: var(--ink-muted);
+    text-wrap: pretty;
+  }
 
-.text-small {
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  font-weight: 400;
-  line-height: 1.45;
-  color: var(--ink-muted);
-}
+  .text-body {
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    font-weight: 400;
+    line-height: 1.6;
+    color: var(--ink);
+    text-wrap: pretty;
+  }
 
-.text-caption {
-  font-family: var(--font-sans);
-  font-size: var(--text-caption);
-  font-weight: 400;
-  line-height: 1.4;
-  color: var(--ink-subtle);
-}
+  .text-small {
+    font-family: var(--font-sans);
+    font-size: var(--text-small);
+    font-weight: 400;
+    line-height: 1.48;
+    color: var(--ink-muted);
+  }
 
-.text-data {
-  font-family: var(--font-mono);
-  font-size: var(--text-data);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
+  .text-caption {
+    font-family: var(--font-sans);
+    font-size: var(--text-caption);
+    font-weight: 400;
+    line-height: 1.42;
+    color: var(--ink-subtle);
+  }
+
+  .text-data {
+    font-family: var(--font-mono);
+    font-size: var(--text-data);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+  }
+
+  /* Page Shell Container */
+  .page-shell {
+    width: 100%;
+    max-width: var(--page-max);
+    margin-left: auto;
+    margin-right: auto;
+    padding-left: var(--page-gutter);
+    padding-right: var(--page-gutter);
+  }
 }
 
 /* Visited post indicator */
@@ -398,37 +464,77 @@
   color: var(--ink-subtle) !important;
 }
 
-/* ==========================================================================
-   PAGE SHELL CONTAINER
-   Unified max-width and left-alignment across header, hero, summary, and lists.
-   ========================================================================== */
-
-.page-shell {
-  width: 100%;
-  max-width: var(--page-max);
-  margin-left: auto;
-  margin-right: auto;
-  padding-left: var(--page-gutter);
-  padding-right: var(--page-gutter);
-}
-
 @media (max-width: 767px) {
   :root {
-    --page-gutter: 16px;
+    --page-gutter: 18px;
+    --header-height: 64px;
   }
+}
+
+/* ==========================================================================
+   LOGO MARQUEE & MORPHING HAMBURGER UTILITIES
+   ========================================================================== */
+
+.bp-ticker-viewport {
+  position: relative;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, black 12%, black 88%, transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, black 12%, black 88%, transparent);
+}
+
+.bp-ticker-track {
+  display: flex;
+  width: max-content;
+  gap: 64px;
+  animation: bpTickerScroll 46s linear infinite;
+}
+
+.bp-ticker-viewport:hover .bp-ticker-track {
+  animation-play-state: paused;
+}
+
+@keyframes bpTickerScroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* 3-line morphing hamburger -> X */
+.bp-burger-line {
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 220ms var(--ease-out), opacity 140ms ease;
+}
+
+.bp-burger-open .bp-burger-top {
+  transform: translateY(4px) rotate(45deg);
+}
+
+.bp-burger-open .bp-burger-mid {
+  opacity: 0;
+  transform: scaleX(0);
+}
+
+.bp-burger-open .bp-burger-bot {
+  transform: translateY(-4px) rotate(-45deg);
 }
 
 /* ==========================================================================
    VIEW TRANSITIONS API SUPPORT
-   Subtle 180ms fade and 6px slide. Respects reduced-motion.
    ========================================================================== */
 
 @media (prefers-reduced-motion: no-preference) {
   ::view-transition-old(root) {
-    animation: 160ms cubic-bezier(0.16, 1, 0.3, 1) both fadeOut;
+    animation: 150ms cubic-bezier(0.23, 1, 0.32, 1) both fadeOut;
   }
   ::view-transition-new(root) {
-    animation: 180ms cubic-bezier(0.16, 1, 0.3, 1) both fadeIn;
+    animation: 170ms cubic-bezier(0.23, 1, 0.32, 1) both fadeIn;
   }
 }
 
@@ -443,10 +549,7 @@
 }
 
 /* ==========================================================================
-   DRAWER & MODAL MOTION (Emil Kowalski Design Engineering)
-   Hardware-accelerated transforms & opacity only.
-   Drawer slides from 100% offscreen with iOS-like curve.
-   Modals scale smoothly from 0.96 without zero-scale glitches.
+   DRAWER & MODAL MOTION (Desktop right slide-over, Mobile bottom slide-up sheet)
    ========================================================================== */
 
 .detail-sheet-backdrop {
@@ -464,6 +567,16 @@
 
   @starting-style {
     transform: translateX(100%);
+  }
+}
+
+@media (max-width: 767px) {
+  .detail-sheet {
+    transform: translateY(0);
+
+    @starting-style {
+      transform: translateY(100%);
+    }
   }
 }
 
@@ -488,6 +601,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bp-ticker-track {
+    animation: none !important;
+  }
+  .bp-burger-line {
+    transition: opacity 140ms ease !important;
+  }
   .detail-sheet {
     transform: none !important;
     transition: opacity var(--duration-base) ease !important;
@@ -509,7 +628,6 @@
 
 /* ==========================================================================
    SUBTLE MICRO-MOTION & RENDERING UTILITIES
-   GPU-only transforms/opacity, restrained custom ease-out, reduced-motion safe.
    ========================================================================== */
 
 @keyframes bpFadeUp {

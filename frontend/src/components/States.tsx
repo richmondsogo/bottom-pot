@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { AlertTriangle, AlertCircle, RefreshCw, Calendar, Edit2 } from 'lucide-react';
 import { getSafeErrorDescription } from '../lib/errorMessage';
 import { Button } from './ui/button';
+import { EyeTracker } from './EyeTracker';
 import {
   Empty,
   EmptyHeader,
@@ -203,9 +204,15 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
         data-testid="no-results-state"
         className="max-w-md p-8 border border-[var(--border)] bg-[var(--surface)]"
       >
-        <EmptyMedia variant="icon" className="bg-[var(--surface-subtle)] text-[var(--ink-muted)]">
-          <AlertCircle className="size-5" />
-        </EmptyMedia>
+        {mode === 'admin' ? (
+          <EmptyMedia variant="icon" className="bg-[var(--surface-subtle)] text-[var(--ink-muted)]">
+            <AlertCircle className="size-5" />
+          </EmptyMedia>
+        ) : (
+          <div className="mb-1 flex justify-center">
+            <EyeTracker />
+          </div>
+        )}
         <EmptyHeader>
           {eyebrow && (
             <p className="text-xs font-medium text-[var(--ink-muted)]">

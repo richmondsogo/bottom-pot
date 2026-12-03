@@ -61,13 +61,11 @@ describe('Multi-Page Router & Overlay Primitive Defaults', () => {
 
     expect(pages[0]).toContain('<form');
     expect(pages[0]).toContain('Role or keyword');
-    expect(pages[0]).toContain('How it works');
     expect(pages[0]).toContain('Find jobs you can actually apply to.');
-    expect(pages[1]).toContain('Find the role. Check the details. Apply at the source.');
+    expect(pages[1]).toContain('How Bottom Pot works');
     expect(pages[2]).toContain('Where Bottom Pot searches');
-    expect(pages[3]).toContain('Job search should start with what you&#x27;re looking for.');
-    expect(pages[3]).toContain('What we build around');
-    expect(pages[3]).toContain('Frequently asked questions');
+    expect(pages[3]).toContain('Why I built Bottom Pot');
+    expect(pages[3]).toContain('Common questions');
     expect(pages[4]).toContain('Get in touch.');
     expect(pages[4]).not.toContain('<form');
 
@@ -98,7 +96,7 @@ describe('Multi-Page Router & Overlay Primitive Defaults', () => {
     }
   });
 
-  it('uses square tactile active indicator instead of bottom underline in Header navigation', () => {
+  it('uses active pill state without bottom underline or duplicate Search link in Header navigation', () => {
     const headerHtml = renderToStaticMarkup(
       <Header
         activeRoute="sources"
@@ -111,9 +109,9 @@ describe('Multi-Page Router & Overlay Primitive Defaults', () => {
     );
     expect(headerHtml).toContain('aria-current="page"');
     expect(headerHtml).toContain('bg-[var(--surface-subtle)] border-[var(--border-strong)]');
-    expect(headerHtml).toContain('size-1.5 bg-[var(--accent)]');
     expect(headerHtml).not.toContain('border-b-2');
-    expect(headerHtml).toContain('Open search');
+    expect(headerHtml).toContain('Search jobs');
+    expect(headerHtml).not.toContain('>Search<');
 
     const homeHeaderHtml = renderToStaticMarkup(
       <Header
@@ -125,8 +123,8 @@ describe('Multi-Page Router & Overlay Primitive Defaults', () => {
         onToggleTheme={() => {}}
       />
     );
-    expect(homeHeaderHtml).toContain('>Search<');
-    expect(homeHeaderHtml).not.toContain('Open search');
+    expect(homeHeaderHtml).toContain('Search jobs');
+    expect(homeHeaderHtml).not.toContain('>Search<');
   });
 
   it('uses soft-square radius tokens and neutral hover surface tokens in overlay primitives', () => {

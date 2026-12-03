@@ -57,36 +57,31 @@ describe('Approved Copy Deck & Build-Time Route Metadata', () => {
     const contactHtml = renderToStaticMarkup(<ContactPage onNavigate={() => {}} />);
     const footerHtml = renderToStaticMarkup(<Footer onNavigate={() => {}} />);
 
-    // Homepage required copy (without removed pre-search intro heading/description)
+    // Homepage required copy (without removed pre-search intro heading/description or "13" count)
     expect(homeHtml).toContain('Find jobs you can actually apply to.');
     expect(homeHtml).toContain(
-      'Search company career pages and selected job boards in one place. Check the work setup and whether your country appears eligible before opening the original listing.'
+      'We pull live roles from company hiring pages and local job boards, and check if your country fits before you click.'
     );
     expect(homeHtml).not.toContain('What role are you looking for?');
     expect(homeHtml).not.toContain('Search by job title, skill or keyword.');
-    expect(homeHtml).toContain('How it works');
-    expect(homeHtml).toContain(
-      'No account needed. Save jobs and organise your shortlist in your browser.'
-    );
-    expect(homeHtml).toContain('Search with a purpose');
-    expect(homeHtml).toContain('Know where you stand');
-    expect(homeHtml).toContain('Go to the original listing');
-    expect(homeHtml).toContain(
-      'Posting dates and salary details appear when available. Missing information is left unknown, not guessed.'
-    );
-    expect(homeHtml).toContain('More places to search. One focused workspace.');
-    expect(homeHtml).toContain('Explore our sources');
-    expect(homeHtml).toContain('Make your next search count.');
-    expect(homeHtml).toContain('Free to use. No account required.');
+    expect(homeHtml).not.toContain('across 13');
+    expect(homeHtml).not.toContain('10 hiring platforms');
+    expect(homeHtml).toContain('Where we get jobs from');
+    expect(homeHtml).toContain('See what&#x27;s open where you live.');
+    expect(homeHtml).toContain('Company hiring pages and local boards in one place.');
+    expect(homeHtml).toContain('If an employer didn&#x27;t list a salary, we leave it blank.');
+    expect(homeHtml).toContain('How a normal search compares.');
+    expect(homeHtml).toContain('Start searching');
 
-    // Product page required copy + consistent eligibility labels
-    expect(productHtml).toContain('Find the role. Check the details. Apply at the source.');
-    expect(productHtml).toContain('A clearer way to search');
-    expect(productHtml).toContain('01 · Search');
-    expect(productHtml).toContain('02 · Review');
-    expect(productHtml).toContain('03 · Apply');
-    expect(productHtml).toContain('Useful details, without the guesswork');
-    expect(productHtml).toContain('Understand the eligibility labels');
+    // Product page required copy + consistent eligibility labels (zero 01/02/03 numbers)
+    expect(productHtml).toContain('How Bottom Pot works');
+    expect(productHtml).toContain('Search across direct sources');
+    expect(productHtml).toContain('Check your country label');
+    expect(productHtml).toContain('Apply on the company&#x27;s page');
+    expect(productHtml).not.toContain('01 ·');
+    expect(productHtml).not.toContain('02 ·');
+    expect(productHtml).not.toContain('03 ·');
+    expect(productHtml).toContain('What the three labels mean');
     expect(productHtml).toContain(
       'The available listing information indicates that applicants in your selected country may apply. Confirm the requirements with the employer.'
     );
@@ -96,7 +91,7 @@ describe('Approved Copy Deck & Build-Time Route Metadata', () => {
     expect(productHtml).toContain(
       'There is not enough reliable information in the listing to determine whether your country is accepted.'
     );
-    expect(productHtml).toContain('Keep promising roles close');
+    expect(productHtml).toContain('Keep promising roles in your browser.');
     expect(productHtml).toContain('Explore sources');
 
     // Sources page required copy + accurate 10 hiring platforms + 3 selected job boards distinction
@@ -115,6 +110,11 @@ describe('Approved Copy Deck & Build-Time Route Metadata', () => {
     expect(sourcesHtml).toContain('Search MyJobMag');
     expect(sourcesHtml).toContain('Search HotNigerianJobs');
 
+    // Footer must not expose source counts or Popular regions
+    const footerText = footerHtml.replace(/<[^>]+>/g, ' ');
+    expect(footerText).not.toContain('13');
+    expect(footerText).not.toContain('Popular regions');
+
     // Prohibited / contradictory claims absent everywhere in public marketing pages
     const prohibitedPatterns = [
       /No ghost jobs/i,
@@ -126,6 +126,7 @@ describe('Approved Copy Deck & Build-Time Route Metadata', () => {
       /all defeat is psychological/i,
       /diamondmeme\.jpg/i,
       /\(NG\)/,
+      /\u2014/,
     ];
     for (const html of [homeHtml, productHtml, sourcesHtml, aboutHtml, contactHtml, footerHtml]) {
       for (const pattern of prohibitedPatterns) {

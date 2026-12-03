@@ -156,8 +156,13 @@ const CappedFlickeringCanvas: React.FC<CappedCanvasProps> = ({
   );
 };
 
-export const FooterFlickeringGrid: React.FC = () => {
+export interface FooterFlickeringGridProps {
+  colorOverride?: string;
+}
+
+export const FooterFlickeringGrid: React.FC<FooterFlickeringGridProps> = ({ colorOverride }) => {
   const [inkColor, setInkColor] = useState<string>(() => resolveInkColor());
+  const effectiveColor = colorOverride || inkColor;
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -210,7 +215,7 @@ export const FooterFlickeringGrid: React.FC = () => {
     >
       {prefersReducedMotion || useCappedCanvas ? (
         <CappedFlickeringCanvas
-          color={inkColor}
+          color={effectiveColor}
           reducedMotion={prefersReducedMotion}
           squareSize={2}
           gridGap={7}
@@ -223,7 +228,7 @@ export const FooterFlickeringGrid: React.FC = () => {
           squareSize={2}
           gridGap={7}
           flickerChance={0.14}
-          color={inkColor}
+          color={effectiveColor}
           maxOpacity={0.22}
         />
       )}
