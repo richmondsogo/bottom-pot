@@ -40,6 +40,7 @@ interface ToolbarProps {
   searchInputRef: RefObject<HTMLInputElement | null>;
   onDownloadCsv?: () => void;
   onDownloadJson?: () => void;
+  fullWidth?: boolean;
 }
 
 const ELIGIBILITY_FILTER_LABELS: Record<EligibilityFilterMode, string> = {
@@ -70,8 +71,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   savedCount = 0,
   availableProviders,
   availableEmploymentTypes,
+  filteredCount,
   onClearFilters,
   searchInputRef,
+  fullWidth = false,
 }) => {
   const secondaryCount =
     (providerFilter ? 1 : 0) +
@@ -89,14 +92,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   );
 
   return (
-    <div className="w-full border-b border-[var(--border)] bg-[var(--bg)] py-3 max-md:py-2">
-      <div className="page-shell flex flex-col gap-2.5 max-md:gap-2">
+    <div className="w-full shrink-0 border-b border-[var(--border)] bg-[var(--bg)] py-3 max-md:py-2">
+      <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-2.5 max-md:gap-2`}>
         {/* Desktop: single horizontal bar via md:contents; Mobile (< md): 2 compact rows */}
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 md:gap-2.5">
           {/* Mobile Row 1: Filter input + compact Filters popover trigger */}
           <div className="flex items-center gap-2 w-full md:contents">
             {/* Keyword filter input */}
-            <div className="relative flex-1 min-w-0 md:flex-1 md:min-w-[220px] md:max-w-xs md:order-1">
+            <div className={`relative flex-1 min-w-0 md:flex-1 md:min-w-[220px] ${fullWidth ? 'md:max-w-lg' : 'md:max-w-xs'} md:order-1`}>
               <Search
                 className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[var(--ink-muted)] pointer-events-none"
                 aria-hidden="true"
@@ -316,7 +319,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   <SelectTrigger
                     id="eligibility-filter-trigger"
                     aria-label="Country eligibility"
-                    className="h-9 max-md:data-[size=default]:h-11 px-3 text-sm w-auto md:min-w-[160px] whitespace-nowrap"
+                    className={`h-9 max-md:data-[size=default]:h-11 px-3 text-sm w-auto md:min-w-[152px] whitespace-nowrap ${
+                      eligibilityFilter
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
+                        : ''
+                    }`}
                   >
                     <SelectValue placeholder="All statuses">
                       {ELIGIBILITY_FILTER_LABELS[eligibilityFilter]}
@@ -384,6 +391,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <X className="size-3.5 mr-1.5" aria-hidden="true" />
                 <span>Clear filters</span>
               </Button>
+            )}
+
+            {fullWidth && (
+              <span className="hidden lg:inline-block md:order-7 md:ml-auto text-[13px] font-mono tabular-nums text-[var(--ink-subtle)] whitespace-nowrap select-none">
+                {filteredCount} {filteredCount === 1 ? 'role' : 'roles'}
+              </span>
             )}
 
             {/* Keep sr-only selects mounted outside popover for assistive tech */}

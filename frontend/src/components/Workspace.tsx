@@ -230,8 +230,16 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
     onLogoEasterEgg,
   } = shell;
 
+  const isSplitPaneDelivery =
+    screen === 'delivery' && (rawResults.length > 0 || onlySavedJobs) && sortedResults.length > 0;
+  const activeDesktopJob = isSplitPaneDelivery ? selectedJob ?? sortedResults[0] ?? null : null;
+
   return (
-    <div className="app-container min-h-screen flex flex-col bg-[var(--bg)] text-[var(--ink)]">
+    <div
+      className={`app-container flex flex-col bg-[var(--bg)] text-[var(--ink)] ${
+        isSplitPaneDelivery ? 'min-h-screen lg:h-[100dvh] lg:overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       <Header
         activeRoute={activeRoute}
         onNavigate={onNavigate}
@@ -244,10 +252,15 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
         onLogout={onLogout}
         savedCount={savedCount}
         onOpenSavedShortlist={handleOpenSavedShortlist}
+        fullWidth={screen === 'delivery'}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 pb-16">
+      <main
+        className={`flex-1 ${
+          isSplitPaneDelivery ? 'flex flex-col min-h-0 pb-16 lg:pb-0' : 'pb-16'
+        }`}
+      >
         {screen === 'form' && (
           <div className="page-shell py-8 sm:py-12">
             <SearchForm
@@ -303,8 +316,8 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
         )}
 
         {screen === 'delivery' && (
-          <div>
-            {/* Sticky Compact Re-Query Bar + Quiet Summary Line */}
+          <div className={isSplitPaneDelivery ? 'flex-1 flex flex-col min-h-0' : ''}>
+            {/* Compact Re-Query Bar + Quiet Summary Line */}
             <CompactSearchBar
               searchParams={searchParams}
               setSearchParams={setSearchParams}
@@ -328,6 +341,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
               onDownloadCsv={handleDownloadCsv}
               onDownloadJson={handleDownloadJson}
               onCopyShareLink={handleCopyShareLink}
+              fullWidth
             />
 
             {/* Filter Toolbar with Kbd hint, Selects, Toggles, and Count */}
@@ -358,32 +372,15 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 searchInputRef={searchInputRef}
                 onDownloadCsv={handleDownloadCsv}
                 onDownloadJson={handleDownloadJson}
+                fullWidth
               />
             )}
 
-            <div className="page-shell py-4" ref={resultsContainerRef}>
-              {/* Collapsible Prompt Kit Telemetry Deck (Admin only) */}
-              {mode === 'admin' && (metrics || isStreaming) && (
-                <Suspense fallback={null}>
-                  <TelemetryDeck
-                    metrics={metrics}
-                    totalResults={rawResults.length}
-                    isStreaming={isStreaming}
-                    streamingMessage={isStreaming ? loadingMessage : undefined}
-                    onCancelStream={isStreaming ? handleCancelSearch : undefined}
-                    savedTimestamp={savedTimestamp}
-                    isOpen={telemetryOpen}
-                    onToggleOpen={() => setTelemetryOpen((prev) => !prev)}
-                    showSummaryStrip={false}
-                    onRunAgain={() => executeSearch()}
-                    onClearSaved={handleClearSavedResults}
-                  />
-                </Suspense>
-              )}
-              <WorkspaceStatusBanners
-                budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
-              />
-              {rawResults.length === 0 && !onlySavedJobs ? (
+            {rawResults.length === 0 && !onlySavedJobs ? (
+              <div className="page-shell py-4" ref={resultsContainerRef}>
+                <WorkspaceStatusBanners
+                  budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
+                />
                 <NoResultsState
                   onWidenDateRange={handleWidenDateRange}
                   onClearFilters={handleClearFilters}
@@ -391,86 +388,144 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                   mode={mode}
                   incomplete={metrics?.incomplete}
                 />
-              ) : (
-                <div className="mt-2">
-                  {sortedResults.length === 0 ? (
-                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--ink-muted)]">
-                      {mode !== 'admin' && (
-                        <div className="flex justify-center mb-3">
-                          <EyeTracker />
-                        </div>
-                      )}
-                      <p className="font-semibold text-body text-[var(--ink)] mb-2">
-                        No jobs match these filters.
-                      </p>
-                      <p className="text-small mb-4 text-[var(--ink-muted)]">
-                        Remove a filter or broaden your search to see more opportunities.
-                      </p>
-                      <button
-                        type="button"
-                        className="h-9 max-md:h-11 px-3 rounded-md text-small font-medium border border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
-                        onClick={handleClearFilters}
-                      >
-                        Clear filters
-                      </button>
+              </div>
+            ) : sortedResults.length === 0 ? (
+              <div className="page-shell py-6" ref={resultsContainerRef}>
+                <WorkspaceStatusBanners
+                  budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
+                />
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--ink-muted)]">
+                  {mode !== 'admin' && (
+                    <div className="flex justify-center mb-3">
+                      <EyeTracker />
                     </div>
-                  ) : (
-                    <>
-                      {/* Desktop quiet shortcut cue & fixed-layout table */}
-                      <div className="table-desktop-view hidden md:block">
-                        <div className="flex justify-end pb-1.5 text-[11px] text-[var(--ink-subtle)] select-none">
-                          <span>j/k navigate · s save · / filter</span>
-                        </div>
-                        <ResultsTable
-                          jobs={sortedResults}
-                          sortField={sortField}
-                          sortAsc={sortAsc}
-                          onSort={handleSort}
-                          selectedJobId={selectedJob?.id || null}
-                          onSelectJob={(job) => {
-                            setSelectedJob(job);
-                            handleMarkVisited(job.apply_url || job.id);
-                          }}
-                          activeRowIndex={activeRowIndex}
-                          savedJobsMap={savedJobsMap}
-                          mode={mode}
-                        />
-                      </div>
-
-                      {/* Mobile cards */}
-                      <div className="block md:hidden">
-                        <ResultsCards
-                          jobs={sortedResults}
-                          sortField={sortField}
-                          selectedJobId={selectedJob?.id || null}
-                          onSelectJob={(job) => {
-                            setSelectedJob(job);
-                            handleMarkVisited(job.apply_url || job.id);
-                          }}
-                          savedJobsMap={savedJobsMap}
-                          onToggleSave={handleToggleSave}
-                          mode={mode}
-                        />
-                      </div>
-                    </>
                   )}
+                  <p className="font-semibold text-body text-[var(--ink)] mb-2">
+                    No jobs match these filters.
+                  </p>
+                  <p className="text-small mb-4 text-[var(--ink-muted)]">
+                    Remove a filter or broaden your search to see more opportunities.
+                  </p>
+                  <button
+                    type="button"
+                    className="h-9 max-md:h-11 px-3.5 rounded-lg text-small font-medium border border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                    onClick={handleClearFilters}
+                  >
+                    Clear filters
+                  </button>
                 </div>
-              )}
-            </div>
+              </div>
+            ) : (
+              /* Full-Bleed Split-Pane Workspace: Scrollable List Left + Pinned 464px Detail Inspector Right */
+              <div
+                ref={resultsContainerRef}
+                data-testid="workspace-split-pane"
+                className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_464px]"
+              >
+                {/* Left Pane: Results List */}
+                <div className="flex flex-col min-h-0 min-w-0 lg:border-r lg:border-[var(--border)]">
+                  {(mode === 'admin' && (metrics || isStreaming)) ||
+                  metrics?.budget_exhausted ||
+                  metrics?.incomplete ? (
+                    <div className="px-4 sm:px-7 pt-3 shrink-0">
+                      {mode === 'admin' && (metrics || isStreaming) && (
+                        <Suspense fallback={null}>
+                          <TelemetryDeck
+                            metrics={metrics}
+                            totalResults={rawResults.length}
+                            isStreaming={isStreaming}
+                            streamingMessage={isStreaming ? loadingMessage : undefined}
+                            onCancelStream={isStreaming ? handleCancelSearch : undefined}
+                            savedTimestamp={savedTimestamp}
+                            isOpen={telemetryOpen}
+                            onToggleOpen={() => setTelemetryOpen((prev) => !prev)}
+                            showSummaryStrip={false}
+                            onRunAgain={() => executeSearch()}
+                            onClearSaved={handleClearSavedResults}
+                          />
+                        </Suspense>
+                      )}
+                      <WorkspaceStatusBanners
+                        budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
+                      />
+                    </div>
+                  ) : null}
+
+                  {/* Desktop scrollable full-bleed table */}
+                  <div className="table-desktop-view hidden md:flex md:flex-col flex-1 min-h-0 overflow-y-auto">
+                    <ResultsTable
+                      jobs={sortedResults}
+                      sortField={sortField}
+                      sortAsc={sortAsc}
+                      onSort={handleSort}
+                      selectedJobId={activeDesktopJob?.id || selectedJob?.id || null}
+                      onSelectJob={(job) => {
+                        setSelectedJob(job);
+                        handleMarkVisited(job.apply_url || job.id);
+                      }}
+                      activeRowIndex={activeRowIndex}
+                      savedJobsMap={savedJobsMap}
+                      mode={mode}
+                      splitPane
+                    />
+                  </div>
+
+                  {/* Mobile cards */}
+                  <div className="block md:hidden px-4 py-2">
+                    <ResultsCards
+                      jobs={sortedResults}
+                      sortField={sortField}
+                      selectedJobId={selectedJob?.id || null}
+                      onSelectJob={(job) => {
+                        setSelectedJob(job);
+                        handleMarkVisited(job.apply_url || job.id);
+                      }}
+                      savedJobsMap={savedJobsMap}
+                      onToggleSave={handleToggleSave}
+                      mode={mode}
+                    />
+                  </div>
+                </div>
+
+                {/* Right Pane (Desktop >= lg): Pinned 464px Job Detail Inspector */}
+                {activeDesktopJob && (
+                  <div className="hidden lg:flex flex-col min-h-0 bg-[var(--surface)] overflow-hidden">
+                    <Suspense fallback={null}>
+                      <DetailSheet
+                        variant="pane"
+                        job={activeDesktopJob}
+                        onClose={() => setSelectedJob(null)}
+                        onMarkVisited={handleMarkVisited}
+                        isSaved={isJobSaved(activeDesktopJob, savedJobsMap)}
+                        savedStage={getJobStage(activeDesktopJob, savedJobsMap)}
+                        onToggleSave={handleToggleSave}
+                        onChangeStage={handleChangeStage}
+                        applicantCountry={applicantCountry}
+                        mode={mode}
+                      />
+                    </Suspense>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
-        {/* Floating Scroll Button for seamless return-to-top */}
-        <ScrollButton />
+        {/* Floating Scroll Button for non-split screens / mobile */}
+        <div className={isSplitPaneDelivery ? 'lg:hidden' : ''}>
+          <ScrollButton />
+        </div>
       </main>
 
-      <Footer
-        activeRoute={activeRoute}
-        onNavigate={onNavigate}
-        onNewSearch={handleNewSearch}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onLogoEasterEgg={onLogoEasterEgg}
-      />
+      <div className={isSplitPaneDelivery ? 'lg:hidden' : ''}>
+        <Footer
+          activeRoute={activeRoute}
+          onNavigate={onNavigate}
+          onNewSearch={handleNewSearch}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onLogoEasterEgg={onLogoEasterEgg}
+        />
+      </div>
 
       {/* Command Palette (Cmd+K / Ctrl+K) (Admin only) */}
       {mode === 'admin' && (
@@ -499,21 +554,24 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
         </Suspense>
       )}
 
-      {/* Detail Sheet Overlay (lazy chunk loaded on demand) */}
+      {/* Mobile / Tablet (< lg) Detail Sheet Slide-Up Overlay */}
       {selectedJob && (
-        <Suspense fallback={null}>
-          <DetailSheet
-            job={selectedJob}
-            onClose={() => setSelectedJob(null)}
-            onMarkVisited={handleMarkVisited}
-            isSaved={Boolean(selectedJob && isJobSaved(selectedJob, savedJobsMap))}
-            savedStage={selectedJob ? getJobStage(selectedJob, savedJobsMap) : null}
-            onToggleSave={handleToggleSave}
-            onChangeStage={handleChangeStage}
-            applicantCountry={applicantCountry}
-            mode={mode}
-          />
-        </Suspense>
+        <div className="lg:hidden">
+          <Suspense fallback={null}>
+            <DetailSheet
+              variant="overlay"
+              job={selectedJob}
+              onClose={() => setSelectedJob(null)}
+              onMarkVisited={handleMarkVisited}
+              isSaved={Boolean(selectedJob && isJobSaved(selectedJob, savedJobsMap))}
+              savedStage={selectedJob ? getJobStage(selectedJob, savedJobsMap) : null}
+              onToggleSave={handleToggleSave}
+              onChangeStage={handleChangeStage}
+              applicantCountry={applicantCountry}
+              mode={mode}
+            />
+          </Suspense>
+        </div>
       )}
 
       {/* Keyboard Shortcuts Modal */}
@@ -527,8 +585,8 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
         </Suspense>
       )}
 
-      {/* Toast notifications */}
-      <Toaster theme={theme} />
+      {/* Toast notifications (bottom-center so they never cover the right inspector CTA) */}
+      <Toaster theme={theme} position="bottom-center" />
     </div>
   );
 }

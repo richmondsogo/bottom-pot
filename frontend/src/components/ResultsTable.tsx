@@ -18,6 +18,7 @@ interface ResultsTableProps {
   activeRowIndex: number;
   savedJobsMap?: Record<string, SavedJobEntry>;
   mode?: 'user' | 'admin';
+  splitPane?: boolean;
 }
 
 function renderWorkModelTag(model: string | null | undefined) {
@@ -95,7 +96,7 @@ function getEligibilityLine(job: NormalizedJob): {
     if (!stripped) return null;
     return {
       text: stripped,
-      toneClass: 'text-[var(--ink)] font-medium',
+      toneClass: 'text-[var(--neon-text)] font-medium',
       tooltip: elig.reason || elig.statusLabel,
     };
   }
@@ -308,6 +309,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   activeRowIndex,
   savedJobsMap,
   mode = 'user',
+  splitPane = false,
 }) => {
   const showSalary = jobs.some((j) => j.displaySalary && j.displaySalary !== '—');
   const showOlderDivider = sortField === null;
@@ -336,7 +338,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   };
 
   return (
-    <div className="w-full pb-20 overflow-x-auto">
+    <div className={`w-full ${splitPane ? 'pb-4' : 'pb-20'} overflow-x-auto`}>
       {/* Hidden accessible sort select for assistive tech */}
       <select
         id="sort-select"
@@ -363,15 +365,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         aria-label="Job search results"
       >
         <colgroup>
-          <col style={{ width: 'auto', minWidth: '220px' }} />
-          <col style={{ width: '195px' }} />
-          <col style={{ width: '165px' }} />
-          {showSalary && <col style={{ width: '195px' }} />}
-          <col style={{ width: '195px' }} />
-          <col style={{ width: '90px' }} />
+          <col style={{ width: 'auto', minWidth: splitPane ? '200px' : '220px' }} />
+          <col style={{ width: splitPane ? '160px' : '195px' }} />
+          <col style={{ width: splitPane ? '140px' : '165px' }} />
+          {showSalary && <col style={{ width: splitPane ? '155px' : '195px' }} />}
+          <col style={{ width: splitPane ? '170px' : '195px' }} />
+          <col style={{ width: splitPane ? '80px' : '90px' }} />
         </colgroup>
 
-        <thead>
+        <thead className="sticky top-0 z-10 bg-[var(--surface-subtle)]">
           <tr className="border-b border-[var(--border)] text-left text-xs font-medium text-[var(--ink-muted)]">
             <th
               scope="col"
