@@ -10,6 +10,7 @@ import {
   openPosting,
   preserveMarkdownLineBreaks,
 } from '../lib/normalize';
+import { getCountryByCode } from '../lib/countries';
 import { buildReportProblemUrl } from '../lib/reportLink';
 import { CompanyMark } from './CompanyMark';
 import {
@@ -41,6 +42,7 @@ interface DetailSheetProps {
   onChangeStage?: (job: NormalizedJob, stage: ApplicationStage) => void;
   applicantCountry?: string;
   mode?: 'user' | 'admin';
+  variant?: 'overlay' | 'pane';
 }
 
 const renderMarkdownHeading = ({ children }: { children?: React.ReactNode }) => (
@@ -99,11 +101,20 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   onChangeStage,
   applicantCountry = '',
   mode = 'user',
+  variant = 'overlay',
 }) => {
   const [copied, setCopied] = useState(false);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const isOpen = Boolean(job);
+  const isOverlay = variant === 'overlay';
+  const isOpen = isOverlay && Boolean(job);
+
+  useEffect(() => {
+    if (bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+  }, [job?.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -119,6 +130,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOverlay) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && job) {
         onClose();
@@ -126,11 +138,29 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [job, onClose]);
+  }, [isOverlay, job, onClose]);
 
   if (!job) return null;
 
   const domain = extractDomain(job.apply_url || job.source_url);
+  const countryEntry = applicantCountry ? getCountryByCode(applicantCountry) : null;
+  const workModelLabel =
+    formatWorkModelLabel(job.work_model) ?? formatWorkModelLabel(job.displayWorkModel);
+
+  const summaryEligStatus = job.displayEligibility?.status;
+  const summaryEligText =
+    summaryEligStatus === 'eligible'
+      ? 'Eligible'
+      : summaryEligStatus === 'restricted'
+        ? 'Restricted'
+        : job.displayEligibility?.scopeLabel ||
+          (applicantCountry ? 'Unverified' : 'Not checked');
+  const summaryEligTone =
+    summaryEligStatus === 'eligible'
+      ? 'text-[var(--neon-text)]'
+      : summaryEligStatus === 'restricted'
+        ? 'text-[var(--danger-text)]'
+        : 'text-[var(--ink-muted)]';
 
   const handleOpenPosting = () => {
     const targetUrl = job.apply_url || job.source_url;
@@ -148,63 +178,72 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     }
   };
 
-  return (
-    <div
-      className="detail-sheet-backdrop fixed inset-0 z-50 flex justify-end max-md:items-end max-md:justify-center backdrop-blur-[2px]"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.52)' }}
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="detail-title"
-    >
-      <div
-        ref={sheetRef}
-        className="detail-sheet w-full max-w-[520px] h-full md:rounded-none max-md:max-w-none max-md:h-[90dvh] max-md:rounded-t-2xl max-md:border-l-0 max-md:border-t overflow-y-auto p-6 sm:p-8 max-md:pt-3 flex flex-col gap-6 bg-[var(--surface)] border-l border-[var(--border)] text-[var(--ink)] focus:outline-none shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        tabIndex={-1}
-      >
-        {/* Mobile bottom-sheet pull handle */}
+  const innerContent = (
+    <>
+      {/* Mobile bottom-sheet pull handle (overlay only) */}
+      {isOverlay && (
         <div
-          className="md:hidden mx-auto w-10 h-1 rounded-full bg-[var(--border-strong)] shrink-0"
+          className="md:hidden mx-auto mt-3 mb-1 w-10 h-1 rounded-full bg-[var(--border-strong)] shrink-0"
           aria-hidden="true"
         />
+      )}
 
-        {/* Header: Company Monogram/Logo + Title + Close */}
-        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
-          <div className="flex items-center gap-3 min-w-0">
-            <CompanyMark company={job.company} logoUrl={job.company_logo_url} companyDomain={job.company_domain} size="lg" />
+      {/* Scrollable Inspector Body */}
+      <div
+        ref={bodyScrollRef}
+        className={`flex-1 overflow-y-auto flex flex-col gap-5 ${
+          isOverlay ? 'px-6 sm:px-7 pt-5 pb-6' : 'px-7 pt-6 pb-6'
+        }`}
+      >
+        {/* Top Row: Company Mark + Company Name + Overlay Close Button */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CompanyMark
+              company={job.company}
+              logoUrl={job.company_logo_url}
+              companyDomain={job.company_domain}
+              size={isOverlay ? 'lg' : 'md'}
+            />
             <div className="min-w-0">
-              <div className="text-body font-semibold text-[var(--ink)] truncate">
-                {job.displayCompany}
+              <div className="text-[13.5px] font-medium text-[var(--ink-muted)] truncate">
+                <span className="text-[var(--ink)] font-semibold">{job.displayCompany}</span>
+                {job.displayEmployment && job.displayEmployment !== EMPTY_VALUE && (
+                  <span> · {job.displayEmployment}</span>
+                )}
               </div>
               {mode === 'admin' && (
-                <div className="text-data text-[11px] text-[var(--ink-muted)] truncate">
+                <div className="text-data text-[11px] text-[var(--ink-subtle)] truncate">
                   via {job.provider} {domain && `· ${domain}`}
                 </div>
               )}
             </div>
           </div>
 
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close detail panel"
-            className="shrink-0 max-md:size-11 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] border border-transparent hover:border-[var(--border)]"
-          >
-            <X className="size-4" />
-          </Button>
+          {isOverlay && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close detail panel"
+              className="shrink-0 max-md:size-11 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] border border-transparent hover:border-[var(--border)] cursor-pointer"
+            >
+              <X className="size-4" />
+            </Button>
+          )}
         </div>
 
-        {/* Role Title */}
-        <div className="flex flex-col gap-2">
-          <h2 id="detail-title" className="text-title">
+        {/* Role Title + Inline Metadata Subtitle */}
+        <div className="flex flex-col gap-1.5">
+          <h2
+            id={isOverlay ? 'detail-title' : 'detail-pane-title'}
+            className="text-[22px] sm:text-[24px] font-semibold leading-[1.16] tracking-[-0.028em] text-[var(--ink)]"
+          >
             {job.displayTitle}
           </h2>
 
           <div
             data-testid="detail-meta-header"
-            className="flex flex-wrap items-center gap-2 pt-1 text-small text-[var(--ink-muted)]"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--ink-muted)]"
           >
             {(() => {
               const items: Array<{ key: string; node: React.ReactNode }> = [];
@@ -212,7 +251,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 items.push({
                   key: 'location',
                   node: (
-                    <span data-testid="detail-location" className="flex items-center gap-1">
+                    <span data-testid="detail-location" className="inline-flex items-center gap-1">
                       <MapPin className="size-3.5 text-[var(--ink-subtle)]" aria-hidden="true" />
                       <span>{job.displayLocation}</span>
                     </span>
@@ -220,8 +259,6 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 });
               }
 
-              const workModelLabel =
-                formatWorkModelLabel(job.work_model) ?? formatWorkModelLabel(job.displayWorkModel);
               items.push({
                 key: 'work-model',
                 node: workModelLabel ? (
@@ -243,20 +280,13 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 });
               }
 
-              if (job.displayEmployment && job.displayEmployment !== EMPTY_VALUE) {
-                items.push({
-                  key: 'employment',
-                  node: <span>{job.displayEmployment}</span>,
-                });
-              }
-
               if (job.ageBadgeLabel && job.ageBadgeLabel !== EMPTY_VALUE) {
                 items.push({
                   key: 'age',
                   node: (
                     <span
                       data-testid="detail-age-badge"
-                      className="inline-flex items-center px-1.5 py-0.5 rounded-sm text-[11px] font-mono tabular-nums font-medium border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
+                      className="font-mono tabular-nums text-[12px] text-[var(--ink-subtle)]"
                     >
                       {job.ageBadgeLabel}
                     </span>
@@ -278,92 +308,68 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons: Apply, Save to Shortlist, & Copy */}
-        <div className="flex flex-col gap-3 pt-1 pb-4 border-b border-[var(--border-subtle)]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              onClick={handleOpenPosting}
-              className="flex-1 min-w-[180px] h-10 max-md:h-11 rounded-lg font-semibold text-small transition-[opacity,transform] duration-140 ease-out motion-reduce:transform-none hover:opacity-95 cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
-            >
-              <span>Open employer listing</span>
-              <ExternalLink className="size-4 ml-2" aria-hidden="true" />
-            </Button>
-
-            {onToggleSave && (
-              <Button
-                variant="outline"
-                onClick={() => onToggleSave(job)}
-                aria-pressed={isSaved}
-                aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
-                title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
-                className={`h-10 max-md:h-11 px-3 rounded-lg border ${
-                  isSaved
-                    ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)] font-medium'
-                    : 'border-[var(--border)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
-                }`}
-              >
-                <Bookmark
-                  className={`size-4 mr-1.5 ${
-                    isSaved ? 'fill-[var(--ink)] text-[var(--ink)]' : 'text-[var(--ink-muted)]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{isSaved ? 'Remove from shortlist' : 'Save to shortlist'}</span>
-              </Button>
-            )}
-
-            <Button
-              variant="outline"
-              onClick={handleCopyLink}
-              className="h-10 max-md:h-11 max-md:min-w-11 px-3 rounded-lg border-[var(--border)] hover:bg-[var(--surface-hover)] text-[var(--ink)]"
-              title="Copy listing link"
-              aria-label="Copy listing link"
-            >
-              {copied ? (
-                <Check className="size-4 text-[var(--neon-text)]" />
-              ) : (
-                <Copy className="size-4 text-[var(--ink-muted)]" />
-              )}
-            </Button>
+        {/* 2x2 Key Facts Grid (matches prototype .ad-grid) */}
+        <div
+          data-testid="detail-summary-grid"
+          className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-4 py-3.5 rounded-xl bg-[var(--bg)] border border-[var(--border)]"
+        >
+          <div className="min-w-0">
+            <div className="text-[12px] text-[var(--ink-subtle)]">
+              {countryEntry ? countryEntry.name : 'Country fit'}
+            </div>
+            <div className={`text-[13.5px] font-semibold mt-0.5 truncate ${summaryEligTone}`}>
+              {summaryEligText}
+            </div>
           </div>
 
-          {isSaved && onChangeStage && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-caption font-medium text-[var(--ink-muted)]">
-                Application status
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Application status">
-                {APPLICATION_STAGES.map((stage) => {
-                  const active = (savedStage || 'saved') === stage;
-                  return (
-                    <button
-                      key={stage}
-                      type="button"
-                      onClick={() => onChangeStage(job, stage)}
-                      aria-pressed={active}
-                      className={`h-8 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-xs border transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
-                        active
-                          ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)] font-medium'
-                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]'
-                      }`}
-                    >
-                      {STAGE_LABELS[stage]}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="min-w-0">
+            <div className="text-[12px] text-[var(--ink-subtle)]">Pay</div>
+            <div
+              className={`text-[13.5px] font-medium mt-0.5 truncate ${
+                job.displaySalary && job.displaySalary !== EMPTY_VALUE
+                  ? 'text-[var(--ink)] font-mono tabular-nums'
+                  : 'text-[var(--ink-muted)]'
+              }`}
+              title={
+                job.displaySalary && job.displaySalary !== EMPTY_VALUE
+                  ? job.displaySalary
+                  : undefined
+              }
+            >
+              {job.displaySalary && job.displaySalary !== EMPTY_VALUE
+                ? job.displaySalary
+                : 'Not stated'}
             </div>
-          )}
+          </div>
+
+          <div className="min-w-0">
+            <div className="text-[12px] text-[var(--ink-subtle)]">Setup</div>
+            <div className="text-[13.5px] font-medium text-[var(--ink)] mt-0.5 truncate">
+              {workModelLabel || 'Not stated'}
+            </div>
+          </div>
+
+          <div className="min-w-0">
+            <div className="text-[12px] text-[var(--ink-subtle)]">
+              {mode === 'admin' ? 'Source' : 'Posted'}
+            </div>
+            <div className="text-[13.5px] font-medium text-[var(--ink)] mt-0.5 truncate">
+              {mode === 'admin'
+                ? job.provider
+                  ? job.provider.charAt(0).toUpperCase() + job.provider.slice(1)
+                  : 'Direct'
+                : job.ageBadgeLabel && job.ageBadgeLabel !== EMPTY_VALUE
+                  ? job.ageBadgeLabel
+                  : job.displayPostedDate || 'Recent'}
+            </div>
+          </div>
         </div>
 
         {/* Description & Requirements (Markdown-rendered) */}
-        <div className="flex flex-col gap-6 text-small text-[var(--ink)] leading-relaxed">
+        <div className="flex flex-col gap-5 text-small text-[var(--ink)] leading-relaxed">
           {job.description && (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-semibold text-small text-[var(--ink)]">
-                Job overview
-              </h3>
+            <div className="flex flex-col gap-1.5">
+              <h3 className="font-semibold text-[13px] text-[var(--ink)]">Job overview</h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -377,10 +383,8 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           )}
 
           {job.requirements && (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-semibold text-small text-[var(--ink)]">
-                Key requirements
-              </h3>
+            <div className="flex flex-col gap-1.5">
+              <h3 className="font-semibold text-[13px] text-[var(--ink)]">Key requirements</h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -394,7 +398,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           )}
 
           {!job.description && !job.requirements && (
-            <div className="p-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-small text-[var(--ink-muted)]">
+            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] text-small text-[var(--ink-muted)]">
               The full job details aren&apos;t available here. Open the employer listing to read the
               complete posting.
             </div>
@@ -403,10 +407,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           {(job.displayEligibility || applicantCountry) && (
             <section
               aria-label="Country eligibility"
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3.5 flex flex-col gap-2"
+              className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 flex flex-col gap-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold text-small text-[var(--ink)]">
+                <h3 className="font-semibold text-[13px] text-[var(--ink)]">
                   Country eligibility
                 </h3>
                 {job.displayEligibility?.scopeLabel && (
@@ -422,7 +426,9 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                     className={`text-small font-medium ${
                       job.displayEligibility.status === 'restricted'
                         ? 'text-[var(--danger-text)]'
-                        : 'text-[var(--ink)]'
+                        : job.displayEligibility.status === 'eligible'
+                          ? 'text-[var(--neon-text)]'
+                          : 'text-[var(--ink)]'
                     }`}
                   >
                     {job.displayEligibility.statusLabel}
@@ -441,15 +447,19 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                     </p>
                   )}
                   <p className="text-caption text-[var(--ink-subtle)]">
-                    Select &ldquo;Where can you work from?&rdquo; to check eligibility for your country.
+                    Select &ldquo;Where can you work from?&rdquo; to check eligibility for your
+                    country.
                   </p>
                 </div>
               )}
 
               {job.displayEligibility && job.displayEligibility.items.length > 0 && (
-                <dl className="grid grid-cols-[minmax(130px,auto)_1fr] max-md:grid-cols-1 gap-x-4 gap-y-1.5 max-md:gap-y-2.5 text-caption pt-1.5 border-t border-[var(--border-subtle)]">
+                <dl className="grid grid-cols-[minmax(124px,auto)_1fr] max-md:grid-cols-1 gap-x-4 gap-y-1.5 max-md:gap-y-2.5 text-caption pt-2 border-t border-[var(--border-subtle)]">
                   {job.displayEligibility.items.map((item) => (
-                    <div key={item.label} className="contents max-md:flex max-md:flex-col max-md:gap-0.5">
+                    <div
+                      key={item.label}
+                      className="contents max-md:flex max-md:flex-col max-md:gap-0.5"
+                    >
                       <dt className="text-[var(--ink-subtle)]">{item.label}</dt>
                       <dd className="text-[var(--ink)]">{item.value}</dd>
                     </div>
@@ -457,14 +467,15 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 </dl>
               )}
 
-              {(job.displayEligibility?.evidenceExcerpt || job.displayEligibility?.evidenceUrl) && (
-                <details className="pt-1.5 border-t border-[var(--border-subtle)] text-caption">
+              {(job.displayEligibility?.evidenceExcerpt ||
+                job.displayEligibility?.evidenceUrl) && (
+                <details className="pt-2 border-t border-[var(--border-subtle)] text-caption">
                   <summary className="cursor-pointer select-none max-md:min-h-11 max-md:flex max-md:items-center font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]">
                     Why this label?
                   </summary>
                   <div className="mt-1.5 flex flex-col gap-1 text-[var(--ink-muted)]">
                     {job.displayEligibility.evidenceExcerpt && (
-                      <blockquote className="border-l-2 border-[var(--border-strong)] pl-2.5 italic text-[var(--ink)]">
+                      <blockquote className="border-l-2 border-[var(--accent)] pl-2.5 italic text-[var(--ink)]">
                         {job.displayEligibility.evidenceExcerpt}
                       </blockquote>
                     )}
@@ -484,22 +495,62 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </section>
           )}
 
+          {/* Application Stage Selector (always available, auto-saves on click) */}
+          {onChangeStage && (
+            <div className="flex flex-col gap-2">
+              <span className="text-[13px] font-semibold text-[var(--ink)]">
+                Application status
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Application status"
+              >
+                {APPLICATION_STAGES.map((stage) => {
+                  const active = isSaved && (savedStage || 'saved') === stage;
+                  return (
+                    <button
+                      key={stage}
+                      type="button"
+                      onClick={() => onChangeStage(job, stage)}
+                      aria-pressed={active}
+                      className={`h-8 max-md:h-11 max-md:min-w-11 px-3 rounded-lg text-[12.5px] border transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
+                        active
+                          ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
+                          : 'border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {STAGE_LABELS[stage]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Verification & Provenance Trace (Prompt Kit Steps) (Admin only) */}
           {mode === 'admin' && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 space-y-2">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] p-3 space-y-2">
               <Steps defaultOpen={true}>
                 <StepsTrigger leftIcon={<ShieldCheck className="size-3.5 text-[var(--neon-text)]" />}>
-                  <span className="font-semibold text-xs text-[var(--ink)]">5-Stage Verification Pipeline</span>
+                  <span className="font-semibold text-xs text-[var(--ink)]">
+                    5-Stage Verification Pipeline
+                  </span>
                 </StepsTrigger>
                 <StepsContent>
                   <StepsItem>
-                    <span className="font-semibold text-[var(--ink)]">1. Discovery:</span> Indexed directly from employer career portal on{' '}
+                    <span className="font-semibold text-[var(--ink)]">1. Discovery:</span> Indexed
+                    directly from employer career portal on{' '}
                     <span className="font-mono text-[11px] text-[var(--ink)]">{job.provider}</span>.
                   </StepsItem>
                   <StepsItem>
-                    <span className="font-semibold text-[var(--ink)]">2. Fetch:</span> Requisition fetched from{' '}
+                    <span className="font-semibold text-[var(--ink)]">2. Fetch:</span> Requisition
+                    fetched from{' '}
                     <Source href={job.apply_url || job.source_url}>
-                      <SourceTrigger label={extractDomain(job.apply_url || job.source_url)} showFavicon={true} />
+                      <SourceTrigger
+                        label={extractDomain(job.apply_url || job.source_url)}
+                        showFavicon={true}
+                      />
                       <SourceContent
                         title={job.displayTitle}
                         description={`Direct job requisition hosted by ${job.displayCompany}. Verified direct to employer.`}
@@ -508,17 +559,23 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                     </Source>
                   </StepsItem>
                   <StepsItem>
-                    <span className="font-semibold text-[var(--ink)]">3. Extraction:</span> {job.work_model_source ? `Derived from ${job.work_model_source}` : 'Structured JSON-LD schema (ADR 0002)'}
+                    <span className="font-semibold text-[var(--ink)]">3. Extraction:</span>{' '}
+                    {job.work_model_source
+                      ? `Derived from ${job.work_model_source}`
+                      : 'Structured JSON-LD schema (ADR 0002)'}
                     {job.raw_location && job.raw_location !== job.location && (
                       <span className="block mt-1 text-caption text-[var(--ink-muted)]">
-                        Raw location: <span className="text-data text-[11px]">{job.raw_location}</span>
+                        Raw location:{' '}
+                        <span className="text-data text-[11px]">{job.raw_location}</span>
                       </span>
                     )}
                   </StepsItem>
                   <StepsItem>
                     <span className="font-semibold text-[var(--ink)]">4. Remote Policy:</span>{' '}
                     {job.work_model_evidence ? (
-                      <span className="font-mono text-[11px] italic text-[var(--ink)]">"{job.work_model_evidence}"</span>
+                      <span className="font-mono text-[11px] italic text-[var(--ink)]">
+                        &ldquo;{job.work_model_evidence}&rdquo;
+                      </span>
                     ) : (
                       <span>Policy specified by employer requisition.</span>
                     )}
@@ -526,52 +583,153 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                   <StepsItem>
                     <span className="font-semibold text-[var(--ink)]">5. Normalization:</span>{' '}
                     {job.displaySalary && job.displaySalary !== '—' ? (
-                      <span>Compensation normalized to <strong className="font-mono text-[11px] text-[var(--ink)]">{job.displaySalary}</strong> (ADR 0003).</span>
+                      <span>
+                        Compensation normalized to{' '}
+                        <strong className="font-mono text-[11px] text-[var(--ink)]">
+                          {job.displaySalary}
+                        </strong>{' '}
+                        (ADR 0003).
+                      </span>
                     ) : (
-                      <span>No salary range published in posting. Missing field preserved as null (ADR 0001).</span>
+                      <span>
+                        No salary range published in posting. Missing field preserved as null (ADR
+                        0001).
+                      </span>
                     )}
                   </StepsItem>
                 </StepsContent>
               </Steps>
             </div>
           )}
-        </div>
 
-        {/* Timestamp & Report Link Footer */}
-        <div className="mt-auto pt-6 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-caption text-[var(--ink-subtle)]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="flex items-center gap-1">
-              <Clock className="size-3" aria-hidden="true" />
-              <span>Posted {job.postingDateFull || job.displayPostedDate}</span>
-            </span>
-            {job.last_verified_at && !Number.isNaN(Date.parse(job.last_verified_at)) && (
-              <span>
-                Last checked {new Date(job.last_verified_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+          {/* Timestamp & Report Link */}
+          <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-caption text-[var(--ink-subtle)]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1">
+                <Clock className="size-3" aria-hidden="true" />
+                <span>Posted {job.postingDateFull || job.displayPostedDate}</span>
               </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            {(() => {
-              const reportHref = buildReportProblemUrl(job);
-              const isHttpsReport = reportHref?.startsWith('https://');
-              return reportHref ? (
-                <a
-                  href={reportHref}
-                  {...(isHttpsReport ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-                  data-testid="report-problem-link"
-                  className="py-1 max-md:min-h-11 max-md:inline-flex max-md:items-center text-xs underline underline-offset-2 text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
-                >
-                  Report a problem with this listing
-                </a>
-              ) : null;
-            })()}
-            {mode === 'admin' && (
-              <span className="text-data text-[11px] uppercase">
-                {job.data_source}
-              </span>
-            )}
+              {job.last_verified_at && !Number.isNaN(Date.parse(job.last_verified_at)) && (
+                <span>
+                  Last checked{' '}
+                  {new Date(job.last_verified_at).toLocaleDateString('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {(() => {
+                const reportHref = buildReportProblemUrl(job);
+                const isHttpsReport = reportHref?.startsWith('https://');
+                return reportHref ? (
+                  <a
+                    href={reportHref}
+                    {...(isHttpsReport ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                    data-testid="report-problem-link"
+                    className="py-1 max-md:min-h-11 max-md:inline-flex max-md:items-center text-xs underline underline-offset-2 text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
+                  >
+                    Report a problem with this listing
+                  </a>
+                ) : null;
+              })()}
+              {mode === 'admin' && (
+                <span className="text-data text-[11px] uppercase">{job.data_source}</span>
+              )}
+            </div>
           </div>
         </div>
+      </div>
+
+      {/* Pinned Bottom Action Footer (matches prototype .ad-actions) */}
+      <div
+        className={`shrink-0 border-t border-[var(--border)] bg-[var(--surface)] flex flex-col gap-2.5 ${
+          isOverlay ? 'px-6 sm:px-7 py-4' : 'px-7 py-4'
+        }`}
+      >
+        <Button
+          onClick={handleOpenPosting}
+          className="w-full h-11 rounded-[10px] font-semibold text-[14.5px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer"
+          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
+        >
+          <span>Open employer listing</span>
+          <ExternalLink className="size-4 ml-2" aria-hidden="true" />
+        </Button>
+
+        <div className="flex items-center gap-2">
+          {onToggleSave && (
+            <Button
+              variant="outline"
+              onClick={() => onToggleSave(job)}
+              aria-pressed={isSaved}
+              aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
+              title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
+              className={`flex-1 h-10 max-md:h-11 px-3.5 rounded-[10px] border text-[13.5px] font-medium cursor-pointer ${
+                isSaved
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] hover:opacity-95'
+                  : 'border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
+              }`}
+            >
+              <Bookmark
+                className={`size-4 mr-1.5 ${
+                  isSaved
+                    ? 'fill-[var(--neon-text)] text-[var(--neon-text)]'
+                    : 'text-[var(--ink-muted)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{isSaved ? 'Remove from shortlist' : 'Save to shortlist'}</span>
+            </Button>
+          )}
+
+          <Button
+            variant="outline"
+            onClick={handleCopyLink}
+            className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-[10px] border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer"
+            title="Copy listing link"
+            aria-label="Copy listing link"
+          >
+            {copied ? (
+              <Check className="size-4 text-[var(--neon-text)]" />
+            ) : (
+              <Copy className="size-4 text-[var(--ink-muted)]" />
+            )}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+
+  if (!isOverlay) {
+    return (
+      <aside
+        data-testid="detail-pane"
+        aria-label="Selected job details"
+        className="h-full w-full flex flex-col bg-[var(--surface)] text-[var(--ink)] min-h-0 overflow-hidden"
+      >
+        {innerContent}
+      </aside>
+    );
+  }
+
+  return (
+    <div
+      className="detail-sheet-backdrop fixed inset-0 z-50 flex justify-end max-md:items-end max-md:justify-center backdrop-blur-[2px]"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.54)' }}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-title"
+    >
+      <div
+        ref={sheetRef}
+        className="detail-sheet w-full max-w-[500px] h-full md:rounded-none max-md:max-w-none max-md:h-[90dvh] max-md:rounded-t-2xl max-md:border-l-0 max-md:border-t overflow-hidden flex flex-col bg-[var(--surface)] border-l border-[var(--border)] text-[var(--ink)] focus:outline-none shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        tabIndex={-1}
+      >
+        {innerContent}
       </div>
     </div>
   );

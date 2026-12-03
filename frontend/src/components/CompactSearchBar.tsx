@@ -60,6 +60,7 @@ export interface CompactSearchBarProps {
   onDownloadCsv?: () => void;
   onDownloadJson?: () => void;
   onCopyShareLink?: () => void;
+  fullWidth?: boolean;
 }
 
 export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
@@ -86,6 +87,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   onDownloadCsv,
   onDownloadJson,
   onCopyShareLink,
+  fullWidth = false,
 }) => {
   const [isEditingQuery, setIsEditingQuery] = useState(defaultEditing);
   const platformCount = metrics?.providers_searched?.length || ALL_PLATFORMS.length;
@@ -138,10 +140,12 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
 
   return (
     <div
-      className={`search-summary-bar ${mode === 'admin' ? 'status-strip ' : ''}sticky top-[var(--header-height)] z-20 w-full border-b border-[var(--border)] bg-[var(--bg)] py-3 max-md:py-1.5 transition-colors`}
+      className={`search-summary-bar ${mode === 'admin' ? 'status-strip ' : ''}${
+        fullWidth ? 'shrink-0 lg:static sticky top-[var(--header-height)]' : 'sticky top-[var(--header-height)]'
+      } z-20 w-full border-b border-[var(--border)] bg-[var(--bg)] py-2.5 max-md:py-1.5 transition-colors`}
       style={{ backdropFilter: 'none' }}
     >
-      <div className="page-shell flex flex-col gap-3 max-md:gap-2">
+      <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-3 max-md:gap-2`}>
         {/* Primary Sticky Bar: Clear Result Context + Immediate New Search / Edit / Export */}
         <div className="flex flex-wrap items-center justify-between gap-3 max-md:flex-nowrap max-md:gap-2">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-small text-[var(--ink-muted)] min-w-0 max-md:flex-1 max-md:flex-nowrap max-md:overflow-hidden">

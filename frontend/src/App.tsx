@@ -726,10 +726,18 @@ export function App() {
       if (screen === 'delivery' && sortedResults.length > 0) {
         if (e.key === 'j' || e.key === 'ArrowDown') {
           e.preventDefault();
-          setActiveRowIndex((prev) => Math.min(sortedResults.length - 1, prev + 1));
+          const nextIdx = Math.min(sortedResults.length - 1, activeRowIndex + 1);
+          setActiveRowIndex(nextIdx);
+          if (window.innerWidth >= 1024 && sortedResults[nextIdx]) {
+            setSelectedJob(sortedResults[nextIdx]);
+          }
         } else if (e.key === 'k' || e.key === 'ArrowUp') {
           e.preventDefault();
-          setActiveRowIndex((prev) => Math.max(0, prev - 1));
+          const nextIdx = Math.max(0, activeRowIndex - 1);
+          setActiveRowIndex(nextIdx);
+          if (window.innerWidth >= 1024 && sortedResults[nextIdx]) {
+            setSelectedJob(sortedResults[nextIdx]);
+          }
         } else if (e.key === 'Enter' || e.key === 'o') {
           if (activeRowIndex >= 0 && activeRowIndex < sortedResults.length) {
             e.preventDefault();

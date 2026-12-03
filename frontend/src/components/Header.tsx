@@ -18,6 +18,7 @@ export interface HeaderProps {
   onLogout?: () => void;
   savedCount?: number;
   onOpenSavedShortlist?: () => void;
+  fullWidth?: boolean;
 }
 
 const PRIMARY_NAV_ITEMS: Array<{ route: AppRoute; label: string }> = [
@@ -38,6 +39,7 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout,
   savedCount = 0,
   onOpenSavedShortlist,
+  fullWidth = false,
 }) => {
   const [mobileMenuRoute, setMobileMenuRoute] = useState<AppRoute | null>(null);
   const mobileMenuOpen = mobileMenuRoute === activeRoute;
@@ -87,9 +89,15 @@ export const Header: React.FC<HeaderProps> = ({
         className="sticky top-0 z-40 w-full border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-xl transition-colors duration-150"
         style={{ height: 'var(--header-height)' }}
       >
-        <div className="page-shell h-full grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-4">
-          {/* Left: Brand mark */}
-          <div className="flex items-center gap-3 min-w-0 justify-self-start">
+        <div
+          className={
+            fullWidth
+              ? 'w-full h-full px-4 sm:px-7 flex items-center justify-between gap-4'
+              : 'page-shell h-full grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-4'
+          }
+        >
+          {/* Left: Brand mark (+ inline nav in fullWidth workspace mode) */}
+          <div className="flex items-center gap-5 min-w-0 justify-self-start">
             <a
               href="/"
               onClick={handleLinkClick('home')}
@@ -105,6 +113,32 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </a>
 
+            {fullWidth && (
+              <nav
+                aria-label="Primary navigation"
+                className="hidden md:flex items-center gap-1"
+              >
+                {PRIMARY_NAV_ITEMS.map(({ route, label }) => {
+                  const isActive = activeRoute === route;
+                  return (
+                    <a
+                      key={route}
+                      href={routeToPath(route)}
+                      onClick={handleLinkClick(route)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`h-8 px-3 rounded-lg inline-flex items-center text-sm border transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[var(--surface-subtle)] border-[var(--border-strong)] text-[var(--ink)] font-medium'
+                          : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <span>{label}</span>
+                    </a>
+                  );
+                })}
+              </nav>
+            )}
+
             {mode === 'admin' && (
               <span
                 className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-sm border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink)] select-none shrink-0"
@@ -115,43 +149,45 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Center: Clean primary nav (no redundant Search link) */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-1 justify-self-center"
-          >
-            {PRIMARY_NAV_ITEMS.map(({ route, label }) => {
-              const isActive = activeRoute === route;
-              return (
-                <a
-                  key={route}
-                  href={routeToPath(route)}
-                  onClick={handleLinkClick(route)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`h-9 px-3.5 rounded-lg inline-flex items-center gap-2 text-sm border transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[var(--surface-subtle)] border-[var(--border-strong)] text-[var(--ink)] font-medium'
-                      : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  <span>{label}</span>
-                </a>
-              );
-            })}
+          {/* Center: Clean primary nav (standard non-fullWidth pages) */}
+          {!fullWidth && (
+            <nav
+              aria-label="Primary navigation"
+              className="hidden md:flex items-center gap-1 justify-self-center"
+            >
+              {PRIMARY_NAV_ITEMS.map(({ route, label }) => {
+                const isActive = activeRoute === route;
+                return (
+                  <a
+                    key={route}
+                    href={routeToPath(route)}
+                    onClick={handleLinkClick(route)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`h-9 px-3.5 rounded-lg inline-flex items-center gap-2 text-sm border transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[var(--surface-subtle)] border-[var(--border-strong)] text-[var(--ink)] font-medium'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <span>{label}</span>
+                  </a>
+                );
+              })}
 
-            {savedCount > 0 && onOpenSavedShortlist && !isWorkspaceRoute && (
-              <button
-                type="button"
-                onClick={onOpenSavedShortlist}
-                className="h-9 px-3.5 rounded-lg inline-flex items-center gap-2 text-sm border border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[color,background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap"
-              >
-                <span>Saved</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
-                  {savedCount}
-                </span>
-              </button>
-            )}
-          </nav>
+              {savedCount > 0 && onOpenSavedShortlist && !isWorkspaceRoute && (
+                <button
+                  type="button"
+                  onClick={onOpenSavedShortlist}
+                  className="h-9 px-3.5 rounded-lg inline-flex items-center gap-2 text-sm border border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[color,background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap"
+                >
+                  <span>Saved</span>
+                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
+                    {savedCount}
+                  </span>
+                </button>
+              )}
+            </nav>
+          )}
 
           {/* Right: Search CTA + Theme + Shortcuts + Morphing Mobile Menu */}
           <div className="flex items-center gap-1.5 justify-self-end shrink-0">
