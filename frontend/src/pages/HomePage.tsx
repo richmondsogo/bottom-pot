@@ -455,9 +455,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                     onNavigate('sources');
                   }
                 }}
-                className="inline-flex items-center gap-2.5 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--ink-muted)] hover:text-[var(--ink)] opacity-85 hover:opacity-100 transition-[color,opacity] duration-150 whitespace-nowrap select-none cursor-pointer"
+                className="inline-flex items-center gap-2.5 text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--ink-muted)] hover:text-[var(--ink)] opacity-90 hover:opacity-100 transition-[color,opacity] duration-150 whitespace-nowrap select-none cursor-pointer"
               >
-                <SourceLogoMark id={platform.id} className="size-4.5" />
+                <SourceLogoMark id={platform.id} name={platform.name} className="size-6 shrink-0" />
                 <span>{platform.name}</span>
               </button>
             ))}

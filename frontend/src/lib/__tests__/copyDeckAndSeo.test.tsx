@@ -348,11 +348,12 @@ describe('Approved Copy Deck & Build-Time Route Metadata', () => {
     expect(eggHtml).toContain('Bottom of the Pot');
     expect(eggHtml).toContain('You scraped all the way to the bottom.');
 
-    // Ensure no-results does not use diamond meme
+    // Verify diamond digging easter egg renders cleanly on normal user zero-results
     const noResultsHtml = renderToStaticMarkup(
       <NoResultsState onWidenDateRange={() => {}} onClearFilters={() => {}} onNewSearch={() => {}} />
     );
-    expect(noResultsHtml).not.toContain('diamondmeme');
+    expect(noResultsHtml).toContain('/easter/diamondmeme.jpg');
+    expect(noResultsHtml).toContain('Keep digging bro.');
   });
 
   it('resolves site origin precedence and generates built per-route HTML, robots.txt, and sitemap.xml hermetically', () => {

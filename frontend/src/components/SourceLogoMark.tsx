@@ -1,11 +1,29 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { buildLogoDevUrl } from '../lib/logo';
 
 interface SourceLogoMarkProps {
   id: string;
+  name?: string;
   className?: string;
 }
 
-export const SourceLogoMark: React.FC<SourceLogoMarkProps> = ({ id, className = 'size-4.5 shrink-0' }) => {
+const SOURCE_DOMAINS: Record<string, string> = {
+  greenhouse: 'greenhouse.io',
+  lever: 'lever.co',
+  ashby: 'ashbyhq.com',
+  workable: 'workable.com',
+  recruitee: 'recruitee.com',
+  smartrecruiters: 'smartrecruiters.com',
+  teamtailor: 'teamtailor.com',
+  personio: 'personio.com',
+  pinpointhq: 'pinpointhq.com',
+  workday: 'workday.com',
+  jobberman: 'jobberman.com',
+  myjobmag: 'myjobmag.com',
+  hotnigerianjobs: 'hotnigerianjobs.com',
+};
+
+const FallbackSvg: React.FC<{ id: string; className: string }> = ({ id, className }) => {
   switch (id) {
     case 'greenhouse':
       return (
@@ -109,4 +127,52 @@ export const SourceLogoMark: React.FC<SourceLogoMarkProps> = ({ id, className = 
         </svg>
       );
   }
+};
+
+export const SourceLogoMark: React.FC<SourceLogoMarkProps> = ({
+  id,
+  name,
+  className = 'size-5 shrink-0',
+}) => {
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const domain = SOURCE_DOMAINS[id];
+
+  const candidates: string[] = [];
+  if (domain) {
+    const logoDevUrl = buildLogoDevUrl(domain, undefined, 64);
+    if (logoDevUrl) {
+      candidates.push(logoDevUrl);
+    }
+    candidates.push(
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`
+    );
+  }
+
+  const activeUrl = candidates.find((url) => !failedUrls[url]) ?? null;
+
+  if (activeUrl) {
+    return (
+      <span
+        data-testid="source-logo-mark"
+        className={`${className} rounded-[5px] bg-white border border-[var(--border)] p-[2px] inline-flex items-center justify-center overflow-hidden`}
+      >
+        <img
+          src={activeUrl}
+          alt={name ? `${name} logo` : ''}
+          aria-hidden={!name}
+          width={24}
+          height={24}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="size-full object-contain rounded-[3px]"
+          onError={() =>
+            setFailedUrls((prev) => (prev[activeUrl] ? prev : { ...prev, [activeUrl]: true }))
+          }
+        />
+      </span>
+    );
+  }
+
+  return <FallbackSvg id={id} className={className} />;
 };

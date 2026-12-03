@@ -367,7 +367,7 @@ describe('PromptInput primitives', () => {
     expect(formHtml).toContain('Include Nigerian job boards');
     expect(formHtml).not.toContain('Try:');
     expect(formHtml).not.toContain('Recent:');
-    expect(formHtml).toContain('data-[size=default]:h-10 sm:data-[size=default]:h-9');
+    expect(formHtml).toContain('id="work-model-segmented"');
     expect(formHtml).toContain('HotNigerianJobs');
     expect(formHtml).toContain('Jobberman');
     expect(formHtml).toContain('MyJobMag');
@@ -544,11 +544,11 @@ describe('PromptInput primitives', () => {
     );
     expect(zeroHtml).toContain('data-testid="no-results-state"');
     expect(zeroHtml).toContain('No jobs matched this search');
-    expect(zeroHtml).toContain('Try a broader search.');
+    expect(zeroHtml).toContain('Keep digging bro.');
     expect(zeroHtml).toContain(
       'Try a related job title, a nearby role or a longer date range. You can also clear filters to widen your search.'
     );
-    expect(zeroHtml).not.toContain('diamondmeme.jpg');
+    expect(zeroHtml).toContain('/easter/diamondmeme.jpg');
     expect(zeroHtml).not.toContain('all defeat is psychological');
 
     const incompleteZeroHtml = renderToStaticMarkup(

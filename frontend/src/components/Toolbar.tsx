@@ -134,9 +134,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 type="button"
                 id="more-filters-trigger"
                 aria-label="More filters"
-                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 max-md:gap-1.5 shrink-0 w-auto md:order-5 transition-[background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none whitespace-nowrap ${
+                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 max-md:gap-1.5 shrink-0 w-auto md:order-5 transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none whitespace-nowrap ${
                   secondaryCount > 0
-                    ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)] font-medium'
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
                     : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
@@ -357,15 +357,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 role="switch"
                 aria-checked={onlySavedJobs}
                 onClick={() => setOnlySavedJobs(!onlySavedJobs)}
-                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 shrink-0 w-auto md:order-4 whitespace-nowrap transition-[background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
+                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 shrink-0 w-auto md:order-4 whitespace-nowrap transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
                   onlySavedJobs
-                    ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)] font-medium ring-1 ring-[var(--ink)]'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]'
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
                 <span
-                  className={`size-2 inline-block ${
-                    onlySavedJobs ? 'bg-[var(--ink)]' : 'bg-[var(--border-strong)]'
+                  className={`size-2 rounded-full inline-block ${
+                    onlySavedJobs ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
                   }`}
                 />
                 <span>{savedCount > 0 ? `Saved (${savedCount})` : 'Saved'}</span>

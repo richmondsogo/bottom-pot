@@ -19,13 +19,20 @@ interface Particle {
 const SYMBOL_PATH =
   'M171.05 116H236V140H171.05A76 76 0 1 1 171.05 116ZM52 114A44 44 0 0 1 140 114A44 44 0 0 1 52 114Z';
 
+function readJollofActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement.dataset.easterTheme === 'jollof';
+}
+
 export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className = '' }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const stage = stageRef.current;
     const canvas = canvasRef.current;
+    const cursorEl = cursorRef.current;
     const ctx = canvas?.getContext('2d') ?? null;
     if (!stage || !canvas || !ctx) return;
 
@@ -33,6 +40,15 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
     const reducedMotion =
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const finePointer =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(pointer: fine)').matches);
+    const useCustomCursor = finePointer && !reducedMotion;
+
+    const prevStageCursor = stage.style.cursor;
+    if (useCustomCursor) {
+      stage.style.cursor = 'none';
+    }
 
     let particles: Particle[] = [];
     let w = 0;
@@ -40,7 +56,30 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
     let dpr = 1;
     let rafId: number | null = null;
     let inView = true;
+    let isJollof = readJollofActive();
+    let stageHovered = false;
+    let cursorPressed = false;
     const pointer = { x: -9999, y: -9999, vx: 0, vy: 0, active: false };
+    const cursorPos = { x: 0, y: 0, initialized: false };
+
+    const updateCursorDom = () => {
+      if (!cursorEl || !useCustomCursor) return;
+      if (!stageHovered) {
+        cursorEl.style.opacity = '0';
+        return;
+      }
+      if (!cursorPos.initialized) {
+        cursorPos.x = pointer.x;
+        cursorPos.y = pointer.y;
+        cursorPos.initialized = true;
+      } else {
+        cursorPos.x += (pointer.x - cursorPos.x) * 0.32;
+        cursorPos.y += (pointer.y - cursorPos.y) * 0.32;
+      }
+      const scale = cursorPressed ? 0.72 : 1;
+      cursorEl.style.opacity = '1';
+      cursorEl.style.transform = `translate3d(${cursorPos.x}px, ${cursorPos.y}px, 0) translate(-50%, -50%) scale(${scale})`;
+    };
 
     const draw = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -51,10 +90,19 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
         const disp = Math.hypot(p.x - p.hx, p.y - p.hy);
         const energy = Math.min(1, disp / 32);
         if (p.accent || energy > 0.14) {
-          const gAlpha = p.accent ? 0.94 : 0.34 + energy * 0.66;
-          ctx.fillStyle = `rgba(34, 229, 104, ${gAlpha})`;
+          const alpha = p.accent ? 0.94 : 0.34 + energy * 0.66;
+          if (isJollof) {
+            ctx.fillStyle =
+              energy > 0.45
+                ? `rgba(253, 186, 116, ${alpha})`
+                : `rgba(249, 115, 22, ${alpha})`;
+          } else {
+            ctx.fillStyle = `rgba(34, 229, 104, ${alpha})`;
+          }
         } else {
-          ctx.fillStyle = 'rgba(244, 244, 239, 0.86)';
+          ctx.fillStyle = isJollof
+            ? 'rgba(255, 244, 232, 0.86)'
+            : 'rgba(244, 244, 239, 0.86)';
         }
         const radius = p.r + energy * 0.95;
         ctx.beginPath();
@@ -97,6 +145,7 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
 
       pointer.vx *= 0.6;
       pointer.vy *= 0.6;
+      updateCursorDom();
       draw();
       rafId = requestAnimationFrame(tick);
     };
@@ -200,15 +249,55 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
       pointer.active = false;
       pointer.vx = 0;
       pointer.vy = 0;
+      stageHovered = false;
+      cursorPressed = false;
+      updateCursorDom();
+    };
+    const handleStageEnter = (e: PointerEvent) => {
+      stageHovered = true;
+      cursorPos.initialized = false;
+      updatePointer(e.clientX, e.clientY);
+      updateCursorDom();
+    };
+    const handleStageLeave = () => {
+      stageHovered = false;
+      cursorPressed = false;
+      updateCursorDom();
     };
     const handleDown = (e: PointerEvent) => {
+      cursorPressed = true;
+      stageHovered = true;
       updatePointer(e.clientX, e.clientY);
       shockwave(e.clientX, e.clientY);
+      updateCursorDom();
+    };
+    const handleUp = () => {
+      cursorPressed = false;
+      updateCursorDom();
     };
 
     containerEl.addEventListener('pointermove', handleMove, { passive: true });
     containerEl.addEventListener('pointerleave', handleLeave);
+    stage.addEventListener('pointerenter', handleStageEnter);
+    stage.addEventListener('pointerleave', handleStageLeave);
     stage.addEventListener('pointerdown', handleDown);
+    window.addEventListener('pointerup', handleUp);
+
+    // Sync Party Jollof accent live when toggled on <html>
+    let themeObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      themeObserver = new MutationObserver(() => {
+        const nextJollof = readJollofActive();
+        if (nextJollof !== isJollof) {
+          isJollof = nextJollof;
+          draw();
+        }
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-easter-theme', 'class'],
+      });
+    }
 
     buildParticles();
     ensureRunning();
@@ -237,9 +326,14 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      stage.style.cursor = prevStageCursor;
       containerEl.removeEventListener('pointermove', handleMove);
       containerEl.removeEventListener('pointerleave', handleLeave);
+      stage.removeEventListener('pointerenter', handleStageEnter);
+      stage.removeEventListener('pointerleave', handleStageLeave);
       stage.removeEventListener('pointerdown', handleDown);
+      window.removeEventListener('pointerup', handleUp);
+      themeObserver?.disconnect();
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
     };
@@ -250,9 +344,16 @@ export const ParticlePot: React.FC<ParticlePotProps> = ({ sectionRef, className 
       ref={stageRef}
       data-testid="particle-pot"
       aria-hidden="true"
-      className={`relative w-full h-[260px] md:h-[400px] cursor-crosshair touch-none select-none ${className}`}
+      className={`relative w-full h-[260px] md:h-[400px] touch-none select-none ${className}`}
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
+      <div
+        ref={cursorRef}
+        data-testid="particle-pot-cursor"
+        className="pointer-events-none absolute top-0 left-0 z-20 size-7 rounded-full border border-[var(--neon)]/75 bg-[var(--neon)]/10 backdrop-blur-[2px] flex items-center justify-center opacity-0 transition-opacity duration-150 will-change-transform"
+      >
+        <span className="size-1 rounded-full bg-[var(--neon)]" />
+      </div>
     </div>
   );
 };
