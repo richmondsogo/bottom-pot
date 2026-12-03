@@ -42,7 +42,7 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
   it('renders unified Header navigation and AdminLogin LogoSymbol without BP monogram tile', () => {
     const headerHtml = renderToStaticMarkup(
       <Header
-        activeRoute="search"
+        activeRoute="home"
         onNavigate={() => {}}
         onOpenShortcuts={() => {}}
         onOpenCommand={() => {}}
@@ -60,6 +60,8 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
     expect(headerHtml).not.toContain('href="#');
     expect(headerHtml).toContain('viewBox="20 52 216 152"');
     expect(headerHtml).not.toContain('>BP<');
+    expect(headerHtml).toContain('Search jobs');
+    expect(headerHtml).toContain('bp-burger-line');
 
     const loginHtml = renderToStaticMarkup(<AdminLogin onLoginSuccess={() => {}} />);
     expect(loginHtml).toContain('viewBox="20 52 216 152"');
@@ -84,7 +86,9 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
     );
 
     expect(footerHtml).toContain('viewBox="20 52 216 152"');
-    expect(footerHtml).toContain('Search jobs with more context. Apply at the source.');
+    expect(footerHtml).toContain(
+      'We pull live roles from company hiring pages and local job boards, with country checks before you click.'
+    );
     expect(footerHtml).toContain('© 2026 Bottom Pot');
     expect(footerHtml).toContain('href="https://logo.dev"');
     expect(footerHtml).toContain('Logos provided by Logo.dev');
@@ -105,14 +109,13 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
     expect(footerHtml).toContain('>About<');
     expect(footerHtml).toContain('href="/contact"');
     expect(footerHtml).toContain('>Contact<');
-    expect(footerHtml).toContain('Shortcuts (?)');
-
-    expect(footerHtml).toContain('>Legal<');
     expect(footerHtml).toContain('href="/privacy"');
     expect(footerHtml).toContain('>Privacy<');
     expect(footerHtml).toContain('href="/terms"');
     expect(footerHtml).toContain('>Terms<');
+    expect(footerHtml).toContain('Shortcuts (?)');
 
+    expect(footerHtml).not.toContain('Popular regions');
     expect(footerHtml).not.toContain('>Project<');
     expect(footerHtml).not.toMatch(/github\.com/i);
     expect(footerHtml).not.toContain('>GitHub<');
@@ -133,8 +136,8 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
       expect(footerHtml).not.toContain(`>${deadLink}<`);
     }
 
-    // Compact 3-column mobile layout for footer link groups
-    expect(footerHtml).toContain('grid-cols-3');
+    // Compact 2-column layout for footer link groups (Product & Company)
+    expect(footerHtml).toContain('grid-cols-2');
 
     // All footer buttons include h-8 px-3 and mobile >=44px tap targets
     const buttonMatches = footerHtml.match(/<button[^>]*>/g) || [];

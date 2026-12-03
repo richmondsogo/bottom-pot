@@ -324,9 +324,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       return <ArrowUpDown className="size-3 opacity-30 ml-1 inline shrink-0" aria-hidden="true" />;
     }
     return sortAsc ? (
-      <ArrowUp className="size-3 text-[var(--accent)] ml-1 inline shrink-0" aria-hidden="true" />
+      <ArrowUp className="size-3 text-[var(--neon-text)] ml-1 inline shrink-0" aria-hidden="true" />
     ) : (
-      <ArrowDown className="size-3 text-[var(--accent)] ml-1 inline shrink-0" aria-hidden="true" />
+      <ArrowDown className="size-3 text-[var(--neon-text)] ml-1 inline shrink-0" aria-hidden="true" />
     );
   };
 

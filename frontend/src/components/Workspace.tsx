@@ -20,6 +20,7 @@ import { ResultsTable } from './ResultsTable';
 import { ResultsCards } from './ResultsCards';
 import { ScrollButton } from './prompt-kit/scroll-button';
 import { Toaster } from './ui/sonner';
+import { EyeTracker } from './EyeTracker';
 
 const DetailSheet = lazy(() => import('./DetailSheet').then((m) => ({ default: m.DetailSheet })));
 const ShortcutsModal = lazy(() => import('./ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
@@ -241,6 +242,8 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
         onToggleTheme={handleToggleTheme}
         mode={mode}
         onLogout={onLogout}
+        savedCount={savedCount}
+        onOpenSavedShortlist={handleOpenSavedShortlist}
       />
 
       {/* Main Content Area */}
@@ -392,6 +395,11 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 <div className="mt-2">
                   {sortedResults.length === 0 ? (
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--ink-muted)]">
+                      {mode !== 'admin' && (
+                        <div className="flex justify-center mb-3">
+                          <EyeTracker />
+                        </div>
+                      )}
                       <p className="font-semibold text-body text-[var(--ink)] mb-2">
                         No jobs match these filters.
                       </p>

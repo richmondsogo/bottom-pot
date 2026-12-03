@@ -520,7 +520,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                           }`}
                         >
                           <span className="truncate">{platform.name}</span>
-                          {isSelected && <Check className="size-3 text-[var(--accent)] shrink-0 ml-1" />}
+                          {isSelected && <Check className="size-3 text-[var(--neon-text)] shrink-0 ml-1" />}
                         </button>
                       );
                     })}
@@ -530,10 +530,10 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
 
               <Button
                 type="submit"
-                className="h-9 max-md:h-11 px-4 text-sm font-medium text-white hover:opacity-95 cursor-pointer shrink-0"
-                style={{ backgroundColor: 'var(--accent)' }}
+                className="h-9 max-md:h-11 px-4 text-sm font-semibold hover:opacity-95 cursor-pointer shrink-0"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
               >
-                <Search className="size-3.5 mr-1.5 text-white" aria-hidden="true" />
+                <Search className="size-3.5 mr-1.5" aria-hidden="true" />
                 <span>Update search</span>
               </Button>
 

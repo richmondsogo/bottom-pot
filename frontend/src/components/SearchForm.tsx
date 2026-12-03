@@ -151,7 +151,11 @@ export const SearchForm: React.FC<SearchFormProps> = ({
       <div className={`search-form-card bp-fade-up bp-delay-1 w-full ${variant === 'embedded' ? '' : 'max-w-[760px] mx-auto'}`}>
         <form onSubmit={onSubmit} className="flex flex-col gap-4">
           <Collapsible open={showMoreFilters} onOpenChange={setShowMoreFilters} className="flex flex-col gap-4">
-            <PromptInput className="border-[var(--border-strong)] bg-[var(--surface)]">
+            <PromptInput
+              className={`border-[var(--border-strong)] bg-[var(--surface)] ${
+                variant === 'embedded' ? 'shadow-[var(--shadow-elevated)]' : ''
+              }`}
+            >
               {/* Top Row: Role or keyword (~65% desktop) + Country (~35% desktop) split by 1px vertical hairline */}
               <div
                 data-testid="search-top-row"
@@ -312,10 +316,10 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                   {/* Row 4 on mobile: Search jobs full width, 44px tall (h-11). Desktop: md:w-auto, 36px tall (md:h-9) */}
                   <Button
                     type="submit"
-                    className="w-full md:w-auto h-11 md:h-9 px-5 font-medium text-sm transition-[background-color,opacity,transform] duration-140 ease-out active:scale-[0.98] hover:opacity-95 cursor-pointer select-none shrink-0 motion-reduce:transform-none motion-reduce:transition-none"
-                    style={{ backgroundColor: 'var(--accent)', color: '#FFFFFF' }}
+                    className="w-full md:w-auto h-11 md:h-9 px-5 font-semibold text-sm transition-[background-color,opacity,transform] duration-140 ease-out active:scale-[0.98] hover:opacity-95 cursor-pointer select-none shrink-0 motion-reduce:transform-none motion-reduce:transition-none"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
                   >
-                    <Search className="size-3.5 mr-1.5 text-white" aria-hidden="true" />
+                    <Search className="size-3.5 mr-1.5" aria-hidden="true" />
                     <span>Search jobs</span>
                   </Button>
                 </div>
@@ -457,7 +461,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                     <button
                       type="button"
                       onClick={selectAllPlatforms}
-                      className="h-8 max-md:h-11 px-3 rounded-md text-xs text-[var(--accent)] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
+                      className="h-8 max-md:h-11 px-3 rounded-md text-xs font-medium text-[var(--neon-text)] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
                     >
                       Select all
                     </button>
@@ -486,7 +490,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                         }`}
                       >
                         <span className="truncate">{platform.name}</span>
-                        {isSelected && <Check className="size-3.5 text-[var(--accent)] shrink-0 ml-1.5" />}
+                        {isSelected && <Check className="size-3.5 text-[var(--neon-text)] shrink-0 ml-1.5" />}
                       </button>
                     );
                   })}

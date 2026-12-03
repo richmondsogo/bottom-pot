@@ -150,8 +150,8 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
 
   return (
     <div
-      className="detail-sheet-backdrop fixed inset-0 z-50 flex justify-end"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
+      className="detail-sheet-backdrop fixed inset-0 z-50 flex justify-end max-md:items-end max-md:justify-center backdrop-blur-[2px]"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.52)' }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -159,10 +159,16 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     >
       <div
         ref={sheetRef}
-        className="detail-sheet w-full max-w-[500px] h-full rounded-none overflow-y-auto p-6 sm:p-8 flex flex-col gap-6 bg-[var(--surface)] border-l border-[var(--border)] text-[var(--ink)] focus:outline-none"
+        className="detail-sheet w-full max-w-[520px] h-full md:rounded-none max-md:max-w-none max-md:h-[90dvh] max-md:rounded-t-2xl max-md:border-l-0 max-md:border-t overflow-y-auto p-6 sm:p-8 max-md:pt-3 flex flex-col gap-6 bg-[var(--surface)] border-l border-[var(--border)] text-[var(--ink)] focus:outline-none shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         tabIndex={-1}
       >
+        {/* Mobile bottom-sheet pull handle */}
+        <div
+          className="md:hidden mx-auto w-10 h-1 rounded-full bg-[var(--border-strong)] shrink-0"
+          aria-hidden="true"
+        />
+
         {/* Header: Company Monogram/Logo + Title + Close */}
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
           <div className="flex items-center gap-3 min-w-0">
@@ -277,11 +283,11 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               onClick={handleOpenPosting}
-              className="flex-1 min-w-[180px] h-10 max-md:h-11 rounded-lg font-medium text-small text-white transition-[opacity,transform] duration-140 ease-out motion-reduce:transform-none hover:opacity-95"
-              style={{ backgroundColor: 'var(--accent)', color: '#FFFFFF' }}
+              className="flex-1 min-w-[180px] h-10 max-md:h-11 rounded-lg font-semibold text-small transition-[opacity,transform] duration-140 ease-out motion-reduce:transform-none hover:opacity-95 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
             >
-              <span style={{ color: '#FFFFFF' }}>Open employer listing</span>
-              <ExternalLink className="size-4 ml-2" style={{ color: '#FFFFFF' }} aria-hidden="true" />
+              <span>Open employer listing</span>
+              <ExternalLink className="size-4 ml-2" aria-hidden="true" />
             </Button>
 
             {onToggleSave && (
@@ -315,7 +321,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
               aria-label="Copy listing link"
             >
               {copied ? (
-                <Check className="size-4 text-[var(--accent)]" />
+                <Check className="size-4 text-[var(--neon-text)]" />
               ) : (
                 <Copy className="size-4 text-[var(--ink-muted)]" />
               )}
@@ -482,7 +488,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           {mode === 'admin' && (
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 space-y-2">
               <Steps defaultOpen={true}>
-                <StepsTrigger leftIcon={<ShieldCheck className="size-3.5 text-[var(--accent)]" />}>
+                <StepsTrigger leftIcon={<ShieldCheck className="size-3.5 text-[var(--neon-text)]" />}>
                   <span className="font-semibold text-xs text-[var(--ink)]">5-Stage Verification Pipeline</span>
                 </StepsTrigger>
                 <StepsContent>
