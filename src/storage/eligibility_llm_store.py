@@ -8,8 +8,10 @@ from typing import Any
 
 from loguru import logger
 
+from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.extraction.llm_eligibility import apply_facts, fingerprint_for_job, is_candidate
+from src.storage.db_conn import DB_ERRORS
 
 CREATE_SQL = (
     "CREATE TABLE IF NOT EXISTS eligibility_llm_cache ("
@@ -62,10 +64,14 @@ def merge_cached_into_jobs(conn: Any, jobs: dict[str, JobListing]) -> int:
         conn.execute("SAVEPOINT eligibility_llm_merge")
         cached = get_many(conn, sorted({fp for _, fp in pending.values()}))
         conn.execute("RELEASE SAVEPOINT eligibility_llm_merge")
-    except Exception as exc:  # table absent before first enrichment run, or transient DB error
+    except SafetyError:
+        raise
+    except DB_ERRORS as exc:  # table absent before first enrichment run, or transient DB error
         try:
             conn.execute("ROLLBACK TO SAVEPOINT eligibility_llm_merge")
-        except Exception:
+        except SafetyError:
+            raise
+        except DB_ERRORS:
             pass
         logger.debug(f"[llm-elig] cache merge skipped: {exc}")
         return 0

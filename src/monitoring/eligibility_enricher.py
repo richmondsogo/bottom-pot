@@ -41,7 +41,7 @@ def _load_candidates(registry: Any, limit: int) -> list[tuple[str, JobListing]]:
             job = deserialize_monitored_job(
                 cj, description=desc, requirements=reqs, first_discovered_at=first_ts, last_checked_at=checked_ts
             )
-        except Exception:  # skip rows that no longer validate
+        except (ValueError, TypeError):  # skip rows that no longer validate (pydantic errors are ValueErrors)
             continue
         if is_candidate(job):
             out.append((str(jid), job))
