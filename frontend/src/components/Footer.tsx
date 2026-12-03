@@ -59,10 +59,10 @@ export const Footer: React.FC<FooterProps> = ({
     <footer className="relative overflow-hidden w-full border-t border-[var(--obsidian-border)] bg-[var(--obsidian-bg)] text-[var(--obsidian-muted)] font-sans">
       <FooterFlickeringGrid colorOverride="#F4F4EF" />
 
-      <div className="page-shell relative z-10 py-16 md:py-24 flex flex-col gap-12 md:gap-16">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-10 md:gap-12 items-start">
+      <div className="page-shell relative z-10 pt-10 pb-8 md:py-24 flex flex-col gap-8 md:gap-16">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-7 md:gap-12 items-start">
           {/* Left: Brand summary + contact email */}
-          <div className="md:col-span-6 flex flex-col gap-4 items-start">
+          <div className="md:col-span-6 flex flex-col gap-3 md:gap-4 items-start">
             <div
               className="flex items-center gap-2.5 text-white w-fit select-none cursor-pointer"
               onClick={handleLogoTap}
@@ -90,12 +90,12 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
 
           {/* Right: Clean 2-column Product & Company link map */}
-          <div className="md:col-span-6 grid grid-cols-2 gap-8 sm:gap-12 items-start md:justify-self-end md:w-full md:max-w-[360px]">
+          <div className="md:col-span-6 grid grid-cols-2 gap-6 sm:gap-12 items-start md:justify-self-end md:w-full md:max-w-[360px]">
             <nav
               aria-label="Product pages"
               className="flex flex-col gap-1 md:gap-2.5 items-start min-w-0"
             >
-              <span className="text-[13px] font-medium text-[var(--obsidian-subtle)] mb-1">
+              <span className="text-[13px] font-medium text-[var(--obsidian-subtle)] mb-0 md:mb-1">
                 Product
               </span>
               <a
@@ -134,7 +134,7 @@ export const Footer: React.FC<FooterProps> = ({
               aria-label="Company pages"
               className="flex flex-col gap-1 md:gap-2.5 items-start min-w-0"
             >
-              <span className="text-[13px] font-medium text-[var(--obsidian-subtle)] mb-1">
+              <span className="text-[13px] font-medium text-[var(--obsidian-subtle)] mb-0 md:mb-1">
                 Company
               </span>
               <a
@@ -178,10 +178,10 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
-        <div className="pt-6 border-t border-[var(--obsidian-border)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[13px] text-[var(--obsidian-subtle)]">
+        <div className="pt-4 md:pt-6 border-t border-[var(--obsidian-border)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[13px] text-[var(--obsidian-subtle)]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="select-none">© 2026 Bottom Pot</span>
-            <span aria-hidden="true">·</span>
+            <span className="select-none">Â© 2026 Bottom Pot</span>
+            <span aria-hidden="true">Â·</span>
             <a
               href="https://logo.dev"
               target="_blank"

@@ -576,6 +576,35 @@ async def cron_monitor(
     }
 
 
+@app.api_route("/api/cron/enrich-eligibility", methods=["GET", "POST"])
+async def cron_enrich_eligibility(request: Request):
+    """Resolve ``unknown`` eligibility with Gemini. Separate lease and budget; never touches board polling."""
+    expected_secret = settings.cron_secret.strip()
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Cron disabled: CRON_SECRET is not configured")
+    auth_header = request.headers.get("authorization", "")
+    if not secrets.compare_digest(auth_header, f"Bearer {expected_secret}"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not settings.gemini_api_key.strip():
+        return {"ok": True, "skipped": "gemini_not_configured"}
+
+    from src.monitoring.eligibility_enricher import run_enrichment
+    from src.storage.company_board_registry import CompanyBoardRegistry
+
+    registry = CompanyBoardRegistry()
+    holder_id = f"enrich-{secrets.token_hex(4)}"
+    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0):
+        return {"ok": True, "skipped": "lease_busy"}
+    try:
+        stats = await run_enrichment(registry)
+    except Exception as exc:  # never fail the workflow on enrichment problems
+        logger.warning(f"[enrich-eligibility] run failed: {type(exc).__name__}: {exc}")
+        return {"ok": False, "error": type(exc).__name__}
+    finally:
+        registry.release_lease("eligibility_enricher", holder_id)
+    return {"ok": True, **stats}
+
+
 # ── Admin Authentication Endpoints ──────────────────────────────────────────
 
 
