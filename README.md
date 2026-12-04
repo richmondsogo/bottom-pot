@@ -24,8 +24,9 @@ Bottom Pot searches 13 company hiring boards and Nigerian job sites in one place
 
 - **Direct-to-company application links:** Every opening points straight to the employer's own career page or hiring portal rather than aggregator account walls or recycled tracking links.
 - **Work style separated from country rules:** `Remote`, `Hybrid`, and `In-person` classify day-to-day attendance, while `"Where can you work from?"` checks where an applicant can legally apply (`Eligible`, `Restricted`, or `Unverified`) via ISO 3166-1 alpha-2 country evaluation (`POST /api/eligibility/evaluate`).
-- **Real dates & honest unknown states:** Fresh roles from the last 90 days appear first; older evergreen listings move beneath a clear `"Older postings"` divider. Missing salaries stay blank, and unstated work arrangements display honestly as muted `"Not stated"` instead of being invented (`ADR 0001`, `ADR 0035`).
-- **Zero-account candidate workspace:** Fast keyboard triage (`j`/`k`, `s` to shortlist, `/` to filter), private browser shortlist with application stages, and one-click CSV/JSON export.
+- **Two-tier eligibility resolution (0ms search overhead):** Deterministic rules handle structured ATS fields, residence restrictions, and single-city on-site roles at ingest. A separate background enricher (`/api/cron/enrich-eligibility`) sends remaining `unknown` descriptions to Gemini (`gemini-3.5-flash-lite`), accepting answers only when they quote the listing verbatim and caching results by content fingerprint in `eligibility_llm_cache`.
+- **Real dates & honest unknown states:** Fresh roles from the last 90 days appear first; older evergreen listings move beneath an `"Older postings"` divider. Missing salaries stay blank, and unstated work arrangements display as `"Not stated"` instead of being guessed (`ADR 0001`, `ADR 0035`).
+- **Zero-account split-pane workspace:** Full-bleed desktop table + live detail inspector (`/app`) with light/dark themes, keyboard triage (`j`/`k` with live inspector sync, `s` to shortlist, `/` to filter), private browser shortlist with application stages, and one-click CSV/JSON export.
 
 ---
 
@@ -106,7 +107,7 @@ Routes:
 - `http://127.0.0.1:8000/product`, `/sources`, `/about`, `/contact`, `/privacy`, `/terms` : Dedicated multi-page guides, email-only contact (`richmondsogo@gmail.com` default; overridable via `VITE_CONTACT_EMAIL` / `VITE_REPORT_PROBLEM_URL`), and plain-language legal pages
 - `http://127.0.0.1:8000/admin` : Administrator search & telemetry (requires `ADMIN_PASSWORD`)
 - `http://127.0.0.1:8000/health` : Read-only API status & active provider summary
-- API endpoints (`src/api/main.py`): `GET /search` (`text/html` SPA or `text/event-stream` SSE via `Accept`), `GET /api/search`, `POST /api/eligibility/evaluate`, `POST /subscribe`, `GET`/`POST /api/cron/monitor`, `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/verify`
+- API endpoints (`src/api/main.py`): `GET /search` (`text/html` SPA or `text/event-stream` SSE via `Accept`), `GET /api/search`, `POST /api/eligibility/evaluate`, `POST /subscribe`, `GET`/`POST /api/cron/monitor`, `GET`/`POST /api/cron/enrich-eligibility`, `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/verify`
 
 The full environment-variable matrix (including code defaults vs. `.env.example` overrides and `VITE_*` build flags) lives in [`docs/operations/RUNBOOK.md`](docs/operations/RUNBOOK.md#8-configuration-reference).
 
@@ -118,10 +119,11 @@ Bottom Pot deploys cleanly inside **one Vercel Hobby project** backed by serverl
 
 1. **Unified Vercel Project (root `vercel.json` + `api/index.py` + `frontend/`):**
    - Import the repository in Vercel with **Root Directory** set to `.`. `vercel.json` builds `frontend/` to `frontend/dist`, deploys FastAPI at `api/index.py`, and serves same-origin `/api/*`, `/health`, `/subscribe`, and SSE `/search` alongside all SPA routes.
-   - Configure runtime secrets in Vercel: `DATABASE_URL` (Neon Postgres), `CRON_SECRET`, `SERPER_API_KEY`, `SERPER_MODE=fallback`, `RELEVANCE_MODE=filter` (set `RELEVANCE_MODE=off` to disable title-first relevance filtering without redeploying), `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, and `TRUST_PROXY_HEADERS=true`. Leave `VITE_API_BASE_URL` unset so API requests and admin cookies stay same-origin.
-2. **Scheduled Board Refreshes (`/api/cron/monitor`):**
-   - `vercel.json` runs one daily Hobby-tier cron (`0 6 * * *`) against `/api/cron/monitor?max_boards=10`.
-   - For 30-minute board polling on Hobby, add GitHub repository variable `BOTTOM_POT_URL` (`https://your-app.vercel.app`) and secret `CRON_SECRET` for [`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml).
+   - Configure runtime secrets in Vercel: `DATABASE_URL` (Neon Postgres), `CRON_SECRET`, `SERPER_API_KEY`, `SERPER_MODE=fallback`, `RELEVANCE_MODE=filter` (set `RELEVANCE_MODE=off` to disable title-first relevance filtering without redeploying), `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `TRUST_PROXY_HEADERS=true`, and optionally `GEMINI_API_KEY` (plus `GEMINI_MODEL`, default `gemini-3.5-flash-lite`) for background eligibility enrichment. Leave `VITE_API_BASE_URL` unset so API requests and admin cookies stay same-origin.
+2. **Scheduled Board Refreshes & Eligibility Enrichment:**
+   - `vercel.json` runs one daily Hobby-tier cron (`0 6 * * *`) against `/api/cron/monitor?max_boards=20`.
+   - For 2-hour board polling (`17 */2 * * *`), add GitHub repository variable `BOTTOM_POT_URL` (`https://your-app.vercel.app`) and secret `CRON_SECRET` for [`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml).
+   - [`.github/workflows/eligibility-enrich.yml`](.github/workflows/eligibility-enrich.yml) runs on a separate 3-hour offset (`47 */3 * * *`, `continue-on-error: true`) against `/api/cron/enrich-eligibility` with its own DB lease, so upstream model outages or free-tier quota limits never affect board polling.
 3. **Optional Container Self-Hosting (`Dockerfile`):**
    - When `DATABASE_URL` is unset, Bottom Pot stores WAL SQLite and `subscriptions.csv` in `BOTTOM_POT_DATA_DIR` with an in-process `BoardMonitor` loop (see [`docs/BETA.md`](docs/BETA.md)).
 
@@ -165,6 +167,8 @@ flowchart TB
   DISC -->|"FTS5 / Postgres tsvector & Cache"| STOR["Dual Storage Layer (src/storage/)"]
   DISC -->|"Direct ATS Enrichment"| ATS["ATS URL & Page Enrichers (src/ats/)"]
   MON["Board Monitor & /api/cron/monitor (src/monitoring/)"] -->|"Shared C1-C12 Contract"| PROV["9 Monitored Adapters (src/providers/)"]
+  ENR["Eligibility Enricher & /api/cron/enrich-eligibility"] -->|"Batched Verbatim-Quote Check"| GEM["Gemini API (Background Only)"]
+  ENR <-->|"eligibility_llm_cache"| STOR
   DISC --> EXT["Extraction, Freshness, Domain & Eligibility (src/extraction/)"]
   ATS --> EXT
   PROV --> EXT
