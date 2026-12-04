@@ -423,6 +423,10 @@ def execute_monitored_jobs_batch_upsert(
 ) -> int:
     """Execute one transactional batch upsert against SQLite or PostgreSQL and bump ``store_version``."""
     is_pg = getattr(conn, "is_postgres", False)
+    # Re-apply cached Gemini eligibility answers so re-polls neither undo them nor churn canonical_json.
+    from src.storage.eligibility_llm_store import merge_cached_into_jobs
+
+    merge_cached_into_jobs(conn, deduped_jobs)
     job_ids = list(deduped_jobs.keys())
     existing_rows: dict[str, _ExistingMonitoredRow] = {}
     for start in range(0, len(job_ids), 200):

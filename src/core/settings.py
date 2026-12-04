@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     cron_lease_ttl_seconds: float = 330.0
     greenhouse_max_detail_fetches_per_poll: int = 25
 
+    # Gemini eligibility enricher (background only, never on /search)
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_batch_size: int = 8
+    gemini_max_calls_per_run: int = 8
+    gemini_call_interval_seconds: float = 4.5
+    gemini_run_budget_seconds: float = 170.0
+
     # Timeouts
     ats_request_timeout_seconds: int = 5
     scraper_request_timeout_seconds: int = 10
