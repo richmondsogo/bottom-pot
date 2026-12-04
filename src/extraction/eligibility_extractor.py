@@ -1385,6 +1385,32 @@ def extract_eligibility(
             global_remote_explicit = True
             _add_fact(facts, "global_remote", "Worldwide", location, method, "location")
 
+    # A single specific city with no work model and no mention of remote anywhere is an on-site role:
+    # only people in that country are eligible (a remote exception would still include them).
+    if (
+        not work_model
+        and physical_country
+        and location
+        and not allowed_residence
+        and not residence_confirmed
+        and not global_remote_explicit
+        and not excluded_residence
+        and not payroll_reqs
+        and not re.search(r"[;|]|\bor\b|/", location, flags=re.IGNORECASE)
+        and not normalize_country_code(location)
+        and not normalize_region_name(location)
+        and description
+        and description.strip()
+        and not re.search(
+            r"\b(remote|remotely|work(?:ing)? from home|wfh|anywhere|distributed|telecommut\w*|virtual(?:ly)?)\b",
+            f"{location} {description}",
+            flags=re.IGNORECASE,
+        )
+    ):
+        allowed_residence = [physical_country]
+        residence_confirmed = True
+        _add_fact(facts, "allowed_residence", physical_country, location, method, "location")
+
     allowed_codes, allowed_regions = _split_countries_and_regions(allowed_residence)
     excluded_codes, excluded_regions = _split_countries_and_regions(excluded_residence)
     physical_country_code = normalize_country_code(physical_country) if physical_country else None
