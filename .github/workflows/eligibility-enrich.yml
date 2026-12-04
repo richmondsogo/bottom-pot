@@ -38,7 +38,7 @@ jobs:
             resp="$(curl -sS --max-time 280 -X POST \
               -H "Authorization: Bearer ${CRON_SECRET}" \
               "${BOTTOM_POT_URL%/}/api/cron/enrich-eligibility" || true)"
-            echo "run ${run}: ${resp}" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "run ${run}: ${resp}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
             python3 - "$resp" <<'PY' && break
           import json, sys
           try:
