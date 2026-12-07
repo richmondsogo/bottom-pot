@@ -31,7 +31,7 @@ Authoritative working agreement for autonomous and human contributors. Read this
 
 1. **Precedence:** Active user prompt -> `AGENTS.md` & [`BUILD_PROTOCOL.md`](BUILD_PROTOCOL.md) -> [`CONTEXT.md`](CONTEXT.md) & [`DESIGN.md`](DESIGN.md) -> `.agents/skills/` -> defaults.
 2. **Hosting scope (Unified Vercel + Neon Postgres, optional container self-host):** Production beta deploys cleanly inside **one Vercel project** ([`vercel.json`](vercel.json), `frontend/dist` static SPA + [`api/index.py`](api/index.py) FastAPI entrypoint) backed by serverless **Neon PostgreSQL** (`DATABASE_URL`), a daily Hobby cron (`/api/cron/monitor`), and 30-minute GitHub Actions refreshes ([`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml)). When `DATABASE_URL` is unset (local dev or root `Dockerfile`), FastAPI runs with an in-process `BoardMonitor` backed by persistent WAL SQLite and `subscriptions.csv` on `BOTTOM_POT_DATA_DIR`.
-3. **Primary branch protection:** Never commit directly to `main`. Work on isolated step/feature branches and merge via standard merge commits (`--no-ff`) only after CI is green.
+3. **Primary branch protection:** Never commit directly to `main`. Work on isolated step/feature branches and merge via standard merge commits (`--no-ff`) only after CI is green. Delete merged branches locally and on `origin` immediately after merging.
 4. **Provenance tracking:** Git history and merged PRs own provenance. Never write commit SHAs inside committed active markdown files (`scripts/check_repo_hygiene.py` fails on SHAs outside `docs/history/`).
 
 ---

@@ -55,7 +55,7 @@ Record
     ↓
 PR & Review
     ↓
-Merge & Checkpoint
+Merge, Cleanup & Checkpoint
 ```
 
 **Understand** — Read existing code, documentation, and constraints before forming an opinion.
@@ -76,7 +76,7 @@ Merge & Checkpoint
 
 **PR & Review** — Push the branch and open a Pull Request targeting the primary branch, starting the PR body by restating the assigned scope. Conduct diff review (using the `code-review` skill).
 
-**Merge & Checkpoint** — Land the PR into the primary branch via a standard merge commit (`--no-ff`) to preserve full granular commit history. Record the PR number and merge commit SHA in the **PR description after merge**, never inside a committed doc.
+**Merge, Cleanup & Checkpoint** — Land the PR into the primary branch via a standard merge commit (`--no-ff`) to preserve full granular commit history. Immediately delete the merged branch both locally (`git branch -d <branch>`) and remotely (`git push origin --delete <branch>` or `gh pr merge --delete-branch`). Record the PR number and merge commit SHA in the **PR description after merge**, never inside a committed doc.
 
 ---
 
@@ -87,6 +87,7 @@ Merge & Checkpoint
 - **Protect the primary branch**: Explicitly prefer `main`. If `main` exists, target `main`; otherwise, fall back to `master`. Direct commits to the primary branch are strictly prohibited.
 - **Step branches**: Every step operates on an isolated subbranch named `step/NN-<slug>` (e.g., `step/01-auth-flow`).
 - **Standard merge commits (`--no-ff`)**: PRs must merge with a standard merge commit (`git merge --no-ff`) rather than squashing or rebasing. This preserves the complete commit history and narrative on the primary branch.
+- **Delete merged branches**: Immediately after merging a PR into the primary branch, delete the merged branch locally (`git branch -d <branch>`) and remotely (`git push origin --delete <branch>` or `gh pr merge --delete-branch`).
 - **Provenance tracking**: Git history and the merged PR are the provenance record. Record the PR number and merge commit SHA in the **PR description after merge** — never write commit SHAs into any committed documentation file.
 
 ### Planning
