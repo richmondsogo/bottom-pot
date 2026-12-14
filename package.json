@@ -1,5 +1,7 @@
 {
   "name": "bottom-pot",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",

@@ -1,0 +1,118 @@
+"""Neon Free Tier storage pruning & TTL retention (SQLite & PostgreSQL compatible).
+
+Keeps Neon comfortably inside free-tier storage (0.5-1 GB) and egress limits by:
+- Pruning inactive/unseen monitored_jobs older than 7 days
+- Pruning RSS/feed monitored_jobs older than 21 days (or past closing_date)
+- Pruning expired eligibility_llm_cache entries (>90 days) and old terminal state rows (>30 days)
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import date, datetime, timezone
+from typing import Any
+
+from src.core.exceptions import SafetyError
+from src.storage.db_conn import DB_ERRORS
+
+RSS_FEED_PROVIDERS: tuple[str, ...] = ("rss", "feed", "atom")
+
+
+def _safe_delete_optional_table(conn: Any, savepoint: str, sql: str, params: tuple[Any, ...]) -> int:
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        cur = conn.execute(sql, params)
+        deleted = max(0, int(cur.rowcount or 0))
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return deleted
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            pass
+        return 0
+
+
+def prune_neon_storage(
+    conn: Any,
+    *,
+    now: float | None = None,
+    unseen_days: int = 7,
+    rss_ttl_days: int = 21,
+    cache_ttl_days: int = 90,
+    state_ttl_days: int = 30,
+) -> dict[str, int]:
+    """Run bounded retention deletes across monitored_jobs and additive enrichment tables."""
+    ts = time.time() if now is None else float(now)
+    today = datetime.fromtimestamp(ts, tz=timezone.utc).date()
+
+    unseen_cutoff = ts - max(1, int(unseen_days)) * 86400.0
+    rss_cutoff = ts - max(1, int(rss_ttl_days)) * 86400.0
+    cache_cutoff = ts - max(1, int(cache_ttl_days)) * 86400.0
+    state_cutoff = ts - max(1, int(state_ttl_days)) * 86400.0
+
+    # 1. Prune inactive/unseen monitored_jobs > 7 days
+    cur_unseen = conn.execute(
+        "DELETE FROM monitored_jobs WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        (unseen_cutoff,),
+    )
+    pruned_unseen = max(0, int(cur_unseen.rowcount or 0))
+
+    # 2. Prune RSS/feed jobs > 21-day TTL or past closing_date
+    marks = ",".join("?" for _ in RSS_FEED_PROVIDERS)
+    cur_rss_ttl = conn.execute(
+        f"DELETE FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        (*RSS_FEED_PROVIDERS, rss_cutoff),
+    )
+    pruned_rss = max(0, int(cur_rss_ttl.rowcount or 0))
+
+    # Also check RSS rows with explicit closing_date in canonical_json
+    rss_rows = conn.execute(
+        f"SELECT job_id, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        "AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
+        RSS_FEED_PROVIDERS,
+    ).fetchall()
+    expired_rss_ids: list[str] = []
+    for jid, raw_json in rss_rows:
+        try:
+            payload = json.loads(raw_json)
+        except ValueError:
+            continue
+        closing = (payload.get("closing_date") or (payload.get("eligibility") or {}).get("closing_date"))
+        if isinstance(closing, str):
+            try:
+                if date.fromisoformat(closing.strip()) < today:
+                    expired_rss_ids.append(str(jid))
+            except ValueError:
+                continue
+    for jid in expired_rss_ids:
+        cur_exp = conn.execute("DELETE FROM monitored_jobs WHERE job_id = ?", (jid,))
+        pruned_rss += max(0, int(cur_exp.rowcount or 0))
+
+    # 3. Prune expired enrichment cache & terminal state rows safely
+    pruned_cache = _safe_delete_optional_table(
+        conn,
+        "prune_llm_cache",
+        "DELETE FROM eligibility_llm_cache WHERE created_at < ?",
+        (cache_cutoff,),
+    )
+    pruned_states = _safe_delete_optional_table(
+        conn,
+        "prune_enrichment_states",
+        "DELETE FROM enrichment_job_states WHERE state IN ('published', 'dead_letter') AND updated_at < ?",
+        (state_cutoff,),
+    )
+
+    conn.commit()
+    return {
+        "pruned_unseen_jobs": pruned_unseen,
+        "pruned_rss_jobs": pruned_rss,
+        "pruned_cache_rows": pruned_cache,
+        "pruned_state_rows": pruned_states,
+    }
