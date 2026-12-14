@@ -3,8 +3,9 @@ name: Eligibility Enrichment
 # Isolated from board-monitor.yml on purpose: a Gemini outage or quota hit must never affect board polling.
 on:
   schedule:
-    # Offset from the board monitor (17 */2) so the two never compete for the same minute.
-    - cron: '47 */3 * * *'
+    # Burst cron every 4 hours off-the-hour (:23) to minimize Neon Free Tier CU wakeups
+    # and avoid colliding with board-monitor.yml (17 */2).
+    - cron: '23 */4 * * *'
   workflow_dispatch:
     inputs:
       max_runs:
@@ -46,7 +47,9 @@ jobs:
           except Exception:
               sys.exit(0)  # unparseable: stop looping
           stop = (
-              d.get("skipped") or d.get("rate_limited") or not d.get("ok", True)
+              d.get("skipped") or d.get("rate_limited") or d.get("budget_exhausted")
+              or d.get("circuit_open") or d.get("thinking_violation")
+              or not d.get("ok", True)
               or int(d.get("candidates") or 0) == 0 or int(d.get("llm_calls") or 0) == 0
           )
           sys.exit(0 if stop else 1)

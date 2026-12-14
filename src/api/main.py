@@ -20,15 +20,29 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from src.api.allowlist import serialize_event_for_user
+from src.api.allowlist import USER_JOB_FIELDS, serialize_event_for_user
 from src.api.auth import AdminLoginRequest, create_session_token, verify_admin_cookie
+from src.api.crawler_seo import (
+    extract_request_host,
+    is_ai_crawler,
+    is_vercel_app_host,
+    render_crawler_page,
+    render_llms_txt,
+    resolve_site_origin,
+)
 from src.core.countries import normalize_country_code
 from src.core.exceptions import SafetyError
 from src.core.models import (
@@ -55,6 +69,7 @@ from src.safety.db_safety import (
     is_test_or_disposable_context,
     revoke_operational_runtime,
 )
+from src.storage.company_board_registry import company_board_registry
 from src.storage.db_conn import is_postgres_enabled
 from src.storage.subscriptions import save_subscription
 
@@ -232,6 +247,33 @@ def _public_static_file_response(filename: str) -> FileResponse:
     raise HTTPException(status_code=404, detail="Not found")
 
 
+def _public_route_response(request: Request, route_slug: str | None = None) -> Response:
+    if is_ai_crawler(request.headers.get("user-agent")):
+        html_doc = render_crawler_page(route_slug or "", resolve_site_origin(request))
+        return HTMLResponse(
+            content=html_doc,
+            headers={
+                "Vary": "User-Agent",
+                "Cache-Control": "public, max-age=300, s-maxage=3600",
+            },
+        )
+    return _spa_index_response(route_slug)
+
+
+@app.get("/")
+async def serve_home(request: Request):
+    return _public_route_response(request, None)
+
+
+@app.get("/llms.txt")
+async def serve_llms_txt(request: Request):
+    return PlainTextResponse(
+        content=render_llms_txt(resolve_site_origin(request)),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
 @app.get("/robots.txt")
 async def serve_robots():
     return _public_static_file_response("robots.txt")
@@ -248,33 +290,33 @@ async def serve_app():
 
 
 @app.get("/product")
-async def serve_product():
-    return _spa_index_response("product")
+async def serve_product(request: Request):
+    return _public_route_response(request, "product")
 
 
 @app.get("/sources")
-async def serve_sources():
-    return _spa_index_response("sources")
+async def serve_sources(request: Request):
+    return _public_route_response(request, "sources")
 
 
 @app.get("/about")
-async def serve_about():
-    return _spa_index_response("about")
+async def serve_about(request: Request):
+    return _public_route_response(request, "about")
 
 
 @app.get("/contact")
-async def serve_contact():
-    return _spa_index_response("contact")
+async def serve_contact(request: Request):
+    return _public_route_response(request, "contact")
 
 
 @app.get("/privacy")
-async def serve_privacy():
-    return _spa_index_response("privacy")
+async def serve_privacy(request: Request):
+    return _public_route_response(request, "privacy")
 
 
 @app.get("/terms")
-async def serve_terms():
-    return _spa_index_response("terms")
+async def serve_terms(request: Request):
+    return _public_route_response(request, "terms")
 
 
 @app.get("/admin")
@@ -299,13 +341,22 @@ async def handle_search_page_navigation(request: Request, call_next):
     return response
 
 
+_PUBLIC_HTML_PATHS = frozenset({"/", "/product", "/sources", "/about", "/contact", "/privacy", "/terms"})
+
+
 @app.middleware("http")
 async def add_no_cache_headers(request: Request, call_next):
     response = await call_next(request)
+    is_crawler = is_ai_crawler(request.headers.get("user-agent"))
+    if request.url.path in _PUBLIC_HTML_PATHS:
+        existing_vary = response.headers.get("Vary", "")
+        if "user-agent" not in existing_vary.lower():
+            response.headers["Vary"] = f"{existing_vary}, User-Agent".lstrip(", ") if existing_vary else "User-Agent"
     if request.url.path in ("/", "/index.html", "/app", "/product", "/sources", "/about", "/contact", "/privacy", "/terms", "/admin"):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
+        if not (is_crawler and request.url.path in _PUBLIC_HTML_PATHS):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
     elif request.url.path.startswith("/assets/") and response.status_code == 200:
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     if request.url.path in ("/app", "/app/index.html"):
@@ -313,6 +364,8 @@ async def add_no_cache_headers(request: Request, call_next):
     elif request.url.path == "/search" and "text/html" in response.headers.get("content-type", "").lower():
         response.headers["X-Robots-Tag"] = "noindex, follow"
     elif request.url.path in ("/admin", "/admin/index.html"):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if is_vercel_app_host(extract_request_host(request)):
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -322,6 +375,7 @@ async def add_no_cache_headers(request: Request, call_next):
 
 
 orchestrator = SearchOrchestrator()
+board_registry = company_board_registry
 
 
 @app.get("/health")
@@ -365,6 +419,140 @@ async def evaluate_eligibility(
     return EligibilityEvaluateResponse(
         applicant_country_code=normalized_code,
         assessments=assessments,
+    )
+
+
+_SLIM_CARD_FIELDS = (
+    "id",
+    "provider",
+    "title",
+    "company",
+    "company_slug",
+    "company_domain",
+    "company_logo_url",
+    "location",
+    "work_model",
+    "employment_type",
+    "salary",
+    "posted_at",
+    "freshness",
+    "apply_url",
+    "listing_url",
+    "ats_source",
+)
+
+
+@app.get("/api/search/cards")
+@limiter.limit(settings.rate_limit_search)
+async def search_cards(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=120),
+    location: Optional[str] = Query(None, max_length=100),
+    remote: Optional[bool] = Query(None),
+    applicant_country: Optional[str] = Query(None, min_length=2, max_length=2),
+    limit: int = Query(25, ge=1, le=100),
+):
+    """CDN-cacheable slim search card payload (~500B/job) backed by the monitored index."""
+    cleaned_q, q_error = build_search_query_validation_error(q)
+    if q_error or not cleaned_q:
+        raise HTTPException(status_code=422, detail=q_error or "Invalid query")
+
+    norm_country: str | None = None
+    if applicant_country and applicant_country.strip():
+        norm_country = normalize_country_code(applicant_country)
+        if not norm_country:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported applicant_country code: {applicant_country!r}",
+            )
+
+    from src.extraction.relevance_classifier import filter_and_rank_by_relevance
+
+    jobs = await call_storage_offload(
+        board_registry,
+        board_registry.search_monitored_jobs,
+        cleaned_q,
+        location=location,
+        is_remote=remote,
+        limit=limit * 3,
+    )
+    ranked = filter_and_rank_by_relevance(cleaned_q, jobs)[:limit]
+    cards: list[dict[str, object]] = []
+    for job in ranked:
+        dumped = job.model_dump(mode="json", include=set(_SLIM_CARD_FIELDS), exclude_none=True)
+        if job.eligibility is not None:
+            dumped["eligibility"] = {
+                "classification": job.eligibility.classification,
+                "objective_scope_label": job.eligibility.objective_scope_label,
+                "allowed_country_codes": job.eligibility.allowed_country_codes,
+                "excluded_country_codes": job.eligibility.excluded_country_codes,
+                "allowed_regions": job.eligibility.allowed_regions,
+            }
+        if norm_country:
+            assessment = evaluate_eligibility_for_country(
+                job.eligibility,
+                norm_country,
+                work_model=job.work_model,
+                location=job.location,
+                provider=job.provider,
+            )
+            dumped["applicant_assessment"] = assessment.model_dump(mode="json")
+        cards.append(dumped)
+
+    return JSONResponse(
+        content={"query": cleaned_q, "count": len(cards), "jobs": cards},
+        headers={"Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=60"},
+    )
+
+
+@app.get("/api/jobs/{job_id:path}")
+@limiter.limit(settings.rate_limit_eligibility)
+async def get_job_detail(
+    request: Request,
+    job_id: str,
+    applicant_country: Optional[str] = Query(None, min_length=2, max_length=2),
+):
+    """CDN-cacheable full job detail payload split from slim search cards."""
+    norm_country: str | None = None
+    if applicant_country and applicant_country.strip():
+        norm_country = normalize_country_code(applicant_country)
+        if not norm_country:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported applicant_country code: {applicant_country!r}",
+            )
+
+    job = await call_storage_offload(
+        board_registry,
+        board_registry.get_monitored_job,
+        job_id,
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    is_admin = verify_admin_cookie(request)
+    payload = (
+        job.model_dump(mode="json")
+        if is_admin
+        else job.model_dump(mode="json", include=USER_JOB_FIELDS)
+    )
+    if norm_country:
+        assessment = evaluate_eligibility_for_country(
+            job.eligibility,
+            norm_country,
+            work_model=job.work_model,
+            location=job.location,
+            provider=job.provider,
+        )
+        payload["applicant_assessment"] = assessment.model_dump(mode="json")
+
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Cache-Control": "private, no-store"
+            if is_admin
+            else "public, max-age=300, s-maxage=3600, stale-while-revalidate=300"
+        },
     )
 
 

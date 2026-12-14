@@ -46,7 +46,7 @@ bottom-pot/
 ├── CONTRIBUTING.md          # Contributor setup & verification guide
 ├── DESIGN.md                # Soft-square visual system (`frontend/src/index.css` tokens & square table/panel rules)
 ├── Dockerfile               # Container image definition for backend/self-hosting
-├── LICENSE                  # MIT License
+├── LICENSE                  # Proprietary source-available license (All Rights Reserved)
 ├── main.py                  # Standalone SerperSearcher CLI entrypoint
 ├── package.json             # Root npm workspace/Playwright scripts
 ├── package-lock.json        # Root npm lockfile

@@ -52,6 +52,21 @@
       "destination": "/app/index.html"
     },
     {
+      "source": "/llms.txt",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/(product|about|sources|contact|privacy|terms)?",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(OAI-SearchBot|GPTBot|ChatGPT-User|ClaudeBot|Claude-Web|anthropic-ai|PerplexityBot|Perplexity-User|Google-Extended|Applebot-Extended|Meta-ExternalAgent|Cohere-ai).*"
+        }
+      ],
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/product",
       "destination": "/product/index.html"
     },
@@ -84,7 +99,7 @@
       "destination": "/admin/index.html"
     },
     {
-      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|api/|health$|subscribe$).*)",
+      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|llms\\.txt|api/|health$|subscribe$).*)",
       "destination": "/index.html"
     }
   ],
@@ -143,6 +158,21 @@
         {
           "key": "Permissions-Policy",
           "value": "camera=(), microphone=(), geolocation=()"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "(?i).*\\.vercel\\.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
         }
       ]
     }

@@ -48,7 +48,7 @@ Every top-level file and directory present on disk at the start of Phase 1 (`38`
 | `docs` | dir | Yes | ADRs, design references, agent guides, step logs | `README.md`, `AGENTS.md`, `docs/agents/*` | `2026-11-21` — Step 56 documentation | **Keep** (prune 442 unreferenced screenshots) |
 | `frontend` | dir | Yes | React 19 + Vite 8 + TypeScript + Tailwind v4 SPA | `package.json`, `.github/workflows/ci.yml`, `scripts/verify.ps1`, `src/api/main.py` | `2026-11-21` — Step 56 eligibility fixes | **Keep** |
 | `frontend-old` | dir | Yes | Legacy vanilla HTML/CSS/JS frontend (`3` files) | `src/api/main.py` (dead fallback), `README.md` (deferred cleanup note) | `2026-10-15` — pre-redesign fallback | **Delete** (Phase 1 safe cleanup) |
-| `LICENSE` | file | Yes | Repository license | Open source metadata | `2026-09-01` — initial commit | **Keep** |
+| `LICENSE` | file | Yes | Repository license | Proprietary source-available license (`All Rights Reserved`) | `2026-12-06` — source-available license | **Keep** |
 | `main.py` | file | Yes | Standalone CLI search entrypoint (`SerperSearcher`) | `README.md`, `docs/adr/0024*`, `docs/adr/0030*`, `docs/agents/file-structure.md` | `2026-09-01` — initial CLI + FastAPI | **Keep** (update config/module imports as codebase evolves) |
 | `node_modules` | dir | No | Root npm/pnpm dependencies (`@playwright/test`, `motion`) | `.gitignore`, `package.json`, `playwright.config.js` | — (local only) | **Keep** (gitignored) |
 | `outputs` | dir | No | CLI JSON/CSV output directory | `.gitignore`, `main.py`, `scripts/audit_jobs.py` | — (local only) | **Keep** (gitignored) |

@@ -1,4 +1,16 @@
-"""Background eligibility enricher: resolves ``unknown`` listings with Gemini, fully isolated from board polling."""
+"""Background universal eligibility enricher isolated from board polling.
+
+Implements:
+- SHA-256 content-hash dedupe ($0 cache hit copy)
+- Priority Queue (Tier 1 NG boards & remote tech -> Tier 2 global tech -> Tier 3 global non-tech)
+- Fast Lane (<48h sync) vs Bulk Lane (>=48h, 50% off pricing)
+- Single-job Gemini extraction (EEO stripped, thinkingBudget=0, thoughtsTokenCount==0)
+- Quote + 60-char Negation Guard + Hard Publish Gate
+- State machine (`raw -> hydrated -> in_batch -> published | retryable | dead_letter`) & 48h reaper
+- 5-failure Fast Lane 503 circuit breaker
+- Fail-closed $8.00/mo hard cap & ~$0.26/day throttle budget lock
+- Neon Free Tier slim SELECT & bounded retention pruning
+"""
 
 from __future__ import annotations
 
@@ -13,17 +25,43 @@ from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.llm_eligibility import (
     GeminiRateLimited,
-    apply_facts,
-    classify_batch,
+    GeminiTransientError,
+    ThinkingBudgetViolationError,
+    apply_single_job_facts,
+    classify_single,
+    content_hash_for_job,
     fingerprint_for_job,
     is_candidate,
-    verify_answer,
+    passes_hard_publish_gate,
+    strip_eeo_boilerplate,
+    verify_single_job_extraction,
 )
 from src.storage import eligibility_llm_store as store
+from src.storage.eligibility_budget import (
+    BudgetExhaustedError,
+    compute_usage_microusd,
+    ensure_budget_tables,
+    estimate_single_job_microusd,
+    get_spend_summary,
+    reap_expired_reservations,
+    reconcile_budget,
+    release_reservation,
+    reserve_budget,
+)
+from src.storage.eligibility_state_machine import (
+    FastLaneCircuitBreaker,
+    classify_priority_tier,
+    ensure_state_tables,
+    reap_stale_batches,
+    select_enrichment_lane,
+    transition_job_state,
+)
+from src.storage.neon_retention import prune_neon_storage
 from src.storage.registry_schema import deserialize_monitored_job, serialize_slim_canonical_json
 
+# Slim SELECT: omits heavy `requirements` blob to minimize Neon Free Tier egress & memory.
 _CANDIDATE_SQL = (
-    "SELECT job_id, description, requirements, canonical_json, first_discovered_at, last_checked_at "
+    "SELECT job_id, description, canonical_json, first_discovered_at, last_checked_at "
     "FROM monitored_jobs WHERE status = 'active' AND description IS NOT NULL AND length(description) >= 200 "
     "AND canonical_json IS NOT NULL AND canonical_json NOT LIKE '%llm_checked_fp%' "
     "AND (canonical_json NOT LIKE '%\"eligibility\"%' OR canonical_json LIKE '%\"classification\":\"unknown\"%') "
@@ -31,109 +69,269 @@ _CANDIDATE_SQL = (
 )
 
 
-def _load_candidates(registry: Any, limit: int) -> list[tuple[str, JobListing]]:
+def _prepare_and_load_candidates(
+    registry: Any, limit: int
+) -> tuple[list[tuple[str, JobListing]], dict[str, int], dict[str, int], dict[str, Any]]:
+    """Run startup maintenance (48h reaper, reservation reaper, Neon pruning) and load candidates."""
     out: list[tuple[str, JobListing]] = []
     with registry._get_connection() as conn:
         store.ensure_table(conn)
+        ensure_budget_tables(conn)
+        ensure_state_tables(conn)
+        reap_expired_reservations(conn)
+        reaped = reap_stale_batches(
+            conn, stale_after_seconds=float(settings.gemini_batch_stale_hours) * 3600.0
+        )
+        pruned = prune_neon_storage(
+            conn,
+            unseen_days=settings.neon_unseen_job_retention_days,
+            rss_ttl_days=settings.neon_rss_ttl_days,
+        )
+        spend = get_spend_summary(conn)
         rows = conn.execute(_CANDIDATE_SQL, (limit,)).fetchall()
-    for jid, desc, reqs, cj, first_ts, checked_ts in rows:
+
+    for jid, desc, cj, first_ts, checked_ts in rows:
         try:
             job = deserialize_monitored_job(
-                cj, description=desc, requirements=reqs, first_discovered_at=first_ts, last_checked_at=checked_ts
+                cj,
+                description=desc,
+                requirements=None,
+                first_discovered_at=first_ts,
+                last_checked_at=checked_ts,
             )
-        except (ValueError, TypeError):  # skip rows that no longer validate (pydantic errors are ValueErrors)
+        except (ValueError, TypeError):
             continue
         if is_candidate(job):
             out.append((str(jid), job))
-    return out
+    return out, reaped, pruned, spend
 
 
-def _cached_lookup(registry: Any, fps: list[str]) -> dict[str, dict[str, Any]]:
+def _cached_lookup(registry: Any, keys: list[str]) -> dict[str, dict[str, Any]]:
     with registry._get_connection() as conn:
-        return store.get_many(conn, fps)
+        return store.get_many(conn, keys)
 
 
-def _write(registry: Any, updated: list[tuple[str, JobListing]], cache_rows: dict[str, dict[str, Any]]) -> None:
+def _reserve_call_budget(registry: Any, est_microusd: int) -> str:
+    with registry._get_connection() as conn:
+        return reserve_budget(conn, estimated_microusd=est_microusd)
+
+
+def _reconcile_call_budget(
+    registry: Any, reservation_id: str, actual_microusd: int, in_tok: int, out_tok: int
+) -> None:
+    with registry._get_connection() as conn:
+        reconcile_budget(
+            conn,
+            reservation_id,
+            actual_microusd=actual_microusd,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+        )
+
+
+def _release_call_budget(registry: Any, reservation_id: str) -> None:
+    with registry._get_connection() as conn:
+        release_reservation(conn, reservation_id)
+
+
+def _persist_results(
+    registry: Any,
+    updated: list[tuple[str, JobListing, str, str, int, str]],
+    cache_rows: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Persist cache rows, updated monitored_jobs, and state transitions in one transaction."""
     with registry._get_connection() as conn:
         if cache_rows:
             store.put_many(conn, cache_rows)
-        for jid, job in updated:
+        for jid, job, content_hash, lane, tier, target_state in updated:
             conn.execute(
                 "UPDATE monitored_jobs SET canonical_json = ? WHERE job_id = ?",
                 (serialize_slim_canonical_json(job), jid),
             )
+            transition_job_state(
+                conn,
+                jid,
+                "hydrated",
+                content_hash=content_hash,
+                lane=lane,
+                priority_tier=tier,
+            )
+            transition_job_state(
+                conn,
+                jid,
+                target_state,
+                content_hash=content_hash,
+                lane=lane,
+                priority_tier=tier,
+            )
         if updated:
             conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
         conn.commit()
+        return get_spend_summary(conn)
 
 
-async def run_enrichment(registry: Any) -> dict[str, Any]:
+async def run_enrichment(
+    registry: Any,
+    *,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
     started = time.monotonic()
     stats: dict[str, Any] = {
-        "candidates": 0, "cache_applied": 0, "llm_calls": 0, "resolved": 0,
-        "unstated": 0, "rate_limited": False, "model": settings.gemini_model,
+        "candidates": 0,
+        "cache_applied": 0,
+        "llm_calls": 0,
+        "resolved": 0,
+        "unstated": 0,
+        "publish_gate_rejected": 0,
+        "rate_limited": False,
+        "budget_exhausted": False,
+        "circuit_open": False,
+        "thinking_violation": False,
+        "model": settings.gemini_model,
     }
-    pool_limit = settings.gemini_batch_size * settings.gemini_max_calls_per_run + 200
-    candidates = await asyncio.to_thread(_load_candidates, registry, pool_limit)
+    pool_limit = max(25, min(250, settings.gemini_max_calls_per_run * 4))
+    candidates, reaped, pruned, initial_spend = await asyncio.to_thread(
+        _prepare_and_load_candidates, registry, pool_limit
+    )
     stats["candidates"] = len(candidates)
+    stats["reaped"] = reaped
+    stats["pruned"] = pruned
+    stats["month_spent_usd"] = initial_spend["month_spent_usd"]
+    stats["day_spent_usd"] = initial_spend["day_spent_usd"]
+    stats["month_cap_usd"] = initial_spend["month_cap_usd"]
     if not candidates:
+        stats["jobs_updated"] = 0
+        stats["duration_ms"] = int((time.monotonic() - started) * 1000)
         return stats
 
-    fps = {jid: fingerprint_for_job(job) for jid, job in candidates}
-    cached = await asyncio.to_thread(_cached_lookup, registry, sorted(set(fps.values())))
-    updated: list[tuple[str, JobListing]] = []
+    hashes = {jid: content_hash_for_job(job) for jid, job in candidates}
+    legacy_fps = {jid: fingerprint_for_job(job) for jid, job in candidates}
+    lookup_keys = sorted(set(hashes.values()) | set(legacy_fps.values()))
+    cached = await asyncio.to_thread(_cached_lookup, registry, lookup_keys)
+
+    updated: list[tuple[str, JobListing, str, str, int, str]] = []
     cache_rows: dict[str, dict[str, Any]] = {}
-    todo: list[tuple[str, JobListing]] = []
+    todo: list[tuple[str, JobListing, str, str, int]] = []
+
     for jid, job in candidates:
-        facts = cached.get(fps[jid])
+        chash = hashes[jid]
+        fp = legacy_fps[jid]
+        lane = select_enrichment_lane(job)
+        tier = classify_priority_tier(job)
+        facts = cached.get(chash) or cached.get(fp)
         if facts is not None:
-            job.eligibility = apply_facts(job, facts, fps[jid])
-            updated.append((jid, job))
+            gate_ok, _ = passes_hard_publish_gate(job, facts)
+            job.eligibility = apply_single_job_facts(job, facts, chash)
+            target_state = "published" if gate_ok else "dead_letter"
+            if not gate_ok:
+                stats["publish_gate_rejected"] += 1
+            updated.append((jid, job, chash, lane, tier, target_state))
             stats["cache_applied"] += 1
         else:
-            todo.append((jid, job))
+            todo.append((jid, job, chash, lane, tier))
 
-    # Identical descriptions (reposts, same boilerplate) are classified once per fingerprint.
-    first_by_fp: dict[str, tuple[str, JobListing]] = {}
-    for jid, job in todo:
-        first_by_fp.setdefault(fps[jid], (jid, job))
-    unique = list(first_by_fp.values())
+    # Priority Queue order: Tier 1 (NG + remote tech) -> Tier 2 (global tech) -> Tier 3 (non-tech), Fast Lane first.
+    todo.sort(key=lambda item: (item[4], 0 if item[3] == "fast" else 1))
+
+    # Deduplicate net-new jobs in-batch by SHA-256 content_hash ($0 on duplicates!)
+    first_by_hash: dict[str, tuple[str, JobListing, str, str, int]] = {}
+    for item in todo:
+        first_by_hash.setdefault(item[2], item)
+    unique = list(first_by_hash.values())
+
+    breaker = FastLaneCircuitBreaker(failure_threshold=settings.gemini_fast_lane_circuit_threshold)
 
     if settings.gemini_api_key and unique:
-        bs = max(1, settings.gemini_batch_size)
-        async with httpx.AsyncClient() as client:
-            for call_no, start in enumerate(range(0, len(unique), bs)):
+        client_kwargs: dict[str, Any] = {}
+        if http_transport is not None:
+            client_kwargs["transport"] = http_transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            for call_no, (jid, job, chash, lane, _tier) in enumerate(unique):
                 if call_no >= settings.gemini_max_calls_per_run:
                     break
                 if time.monotonic() - started > settings.gemini_run_budget_seconds:
                     break
-                if call_no:
+                if breaker.is_open:
+                    stats["circuit_open"] = True
+                    break
+                if call_no and http_transport is None:
                     await asyncio.sleep(settings.gemini_call_interval_seconds)
-                batch = unique[start : start + bs]
+
+                clean_len = len(strip_eeo_boilerplate(job.description or ""))
+                est_microusd = estimate_single_job_microusd(input_chars=clean_len, lane=lane)
                 try:
-                    answers = await classify_batch(client, batch)
+                    res_id = await asyncio.to_thread(_reserve_call_budget, registry, est_microusd)
+                except BudgetExhaustedError as exc:
+                    logger.info(f"[llm-elig] Budget lock halted enrichment: {exc}")
+                    stats["budget_exhausted"] = True
+                    break
+
+                try:
+                    result = await classify_single(client, job)
                 except GeminiRateLimited:
+                    await asyncio.to_thread(_release_call_budget, registry, res_id)
                     stats["rate_limited"] = True
                     break
+                except GeminiTransientError as exc:
+                    await asyncio.to_thread(_release_call_budget, registry, res_id)
+                    logger.warning(f"[llm-elig] {exc}")
+                    if breaker.record_503_failure():
+                        stats["circuit_open"] = True
+                        break
+                    continue
+                except ThinkingBudgetViolationError as exc:
+                    await asyncio.to_thread(_release_call_budget, registry, res_id)
+                    logger.error(f"[llm-elig] Thinking budget invariant violated: {exc}")
+                    stats["thinking_violation"] = True
+                    break
                 except httpx.HTTPError as exc:
+                    await asyncio.to_thread(_release_call_budget, registry, res_id)
                     logger.warning(f"[llm-elig] Gemini transport error: {type(exc).__name__}")
                     break
+
+                if result is None:
+                    await asyncio.to_thread(_release_call_budget, registry, res_id)
+                    continue
+
+                raw_answer, usage = result
+                breaker.record_success()
+                actual_microusd = compute_usage_microusd(
+                    input_tokens=usage["promptTokenCount"],
+                    output_tokens=usage["candidatesTokenCount"],
+                    lane=lane,
+                ) or est_microusd
+                await asyncio.to_thread(
+                    _reconcile_call_budget,
+                    registry,
+                    res_id,
+                    actual_microusd,
+                    usage["promptTokenCount"],
+                    usage["candidatesTokenCount"],
+                )
                 stats["llm_calls"] += 1
-                for jid, job in batch:
-                    raw = answers.get(jid)
-                    if raw is None:
-                        continue  # no answer: retry next run, cache nothing
-                    cache_rows[fps[jid]] = verify_answer(raw, job)
-        for jid, job in todo:
-            facts = cache_rows.get(fps[jid])
+                verified = verify_single_job_extraction(raw_answer, job)
+                cache_rows[chash] = verified
+                cache_rows[legacy_fps[jid]] = verified
+
+        for jid, job, chash, lane, tier in todo:
+            facts = cache_rows.get(chash)
             if facts is None:
                 continue
-            job.eligibility = apply_facts(job, facts, fps[jid])
-            updated.append((jid, job))
-    for facts in cache_rows.values():
+            gate_ok, _ = passes_hard_publish_gate(job, facts)
+            job.eligibility = apply_single_job_facts(job, facts, chash)
+            target_state = "published" if gate_ok else "dead_letter"
+            if not gate_ok:
+                stats["publish_gate_rejected"] += 1
+            updated.append((jid, job, chash, lane, tier, target_state))
+
+    seen_unique_hashes = {chash for _, _, chash, _, _ in unique if chash in cache_rows}
+    for chash in seen_unique_hashes:
+        facts = cache_rows[chash]
         stats["resolved" if facts.get("scope") != "unstated" else "unstated"] += 1
 
-    await asyncio.to_thread(_write, registry, updated, cache_rows)
+    final_spend = await asyncio.to_thread(_persist_results, registry, updated, cache_rows)
+    stats["month_spent_usd"] = final_spend["month_spent_usd"]
+    stats["day_spent_usd"] = final_spend["day_spent_usd"]
     stats["jobs_updated"] = len(updated)
     stats["duration_ms"] = int((time.monotonic() - started) * 1000)
     return stats

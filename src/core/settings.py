@@ -49,9 +49,18 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_batch_size: int = 8
-    gemini_max_calls_per_run: int = 8
-    gemini_call_interval_seconds: float = 4.5
+    gemini_max_calls_per_run: int = 25
+    gemini_call_interval_seconds: float = 1.0
     gemini_run_budget_seconds: float = 170.0
+    gemini_monthly_budget_usd: float = 8.00
+    gemini_daily_budget_usd: float = 0.26
+    gemini_bulk_batch_max_size: int = 500
+    gemini_batch_stale_hours: int = 48
+    gemini_fast_lane_circuit_threshold: int = 5
+
+    # Neon Free Tier retention limits
+    neon_unseen_job_retention_days: int = 7
+    neon_rss_ttl_days: int = 21
 
     # Timeouts
     ats_request_timeout_seconds: int = 5
