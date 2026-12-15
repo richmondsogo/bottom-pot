@@ -158,6 +158,22 @@ def build_leaf_job_path(job: JobListing) -> str:
     return f"/jobs/{co_slug}/{title_slug}-{job_short_id(job.id)}"
 
 
+def canonical_job_url_for_fields(
+    job_id: str,
+    company: str | None,
+    title: str | None,
+    *,
+    origin: str | None = None,
+) -> str:
+    """Build an absolute canonical leaf job URL from lightweight DB fields (for push indexing)."""
+    from src.api.crawler_seo import resolve_site_origin
+
+    base = (origin or resolve_site_origin()).rstrip("/")
+    co_slug = slugify(company, fallback="company")
+    title_slug = slugify(title, fallback="role")
+    return f"{base}/jobs/{co_slug}/{title_slug}-{job_short_id(job_id)}"
+
+
 def ensure_short_link_table(conn: Any) -> None:
     conn.execute(_SHORT_LINKS_SQL)
     conn.commit()

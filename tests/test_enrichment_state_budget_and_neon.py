@@ -243,7 +243,10 @@ def test_run_enrichment_works_without_api_key_and_enforces_single_job_budget_and
     def fake_handler(request: httpx.Request) -> httpx.Response:
         calls["count"] += 1
         body = json.loads(request.content.decode("utf-8"))
-        assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        assert body["generationConfig"]["thinkingConfig"] in (
+            {"thinkingLevel": "minimal"},
+            {"thinkingBudget": 0},
+        )
         return httpx.Response(
             200,
             json={

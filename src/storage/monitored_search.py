@@ -106,6 +106,17 @@ def execute_monitored_jobs_search(
     where_clauses = ["m.status = 'active'"]
     params: list[Any] = []
 
+    if settings.enforce_hard_publish_gate:
+        where_clauses.append("m.description IS NOT NULL AND length(m.description) >= 120")
+        where_clauses.append(
+            "m.company_name IS NOT NULL AND TRIM(m.company_name) != '' "
+            "AND LOWER(TRIM(m.company_name)) NOT IN ('unknown', 'unknown company', 'confidential')"
+        )
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM enrichment_job_states e "
+            "WHERE e.job_id = m.job_id AND e.state = 'published')"
+        )
+
     if location and location.strip():
         where_clauses.append(f"(m.location {like_op} ? OR m.description {like_op} ?)")
         loc_param = f"%{location.strip()}%"

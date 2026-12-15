@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     gemini_bulk_batch_max_size: int = 500
     gemini_batch_stale_hours: int = 48
     gemini_fast_lane_circuit_threshold: int = 5
+    enforce_hard_publish_gate: bool = False
+
+    # Stage 2 & Stage 4 Feed Toggles
+    jobberman_enabled: bool = True
+    universal_feeds_enabled: bool = True
+    simplify_jobs_enabled: bool = True
+    stapply_parquet_enabled: bool = True
 
     # Neon Free Tier retention limits
     neon_unseen_job_retention_days: int = 7

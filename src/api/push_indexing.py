@@ -189,3 +189,24 @@ class PushIndexingDispatcher:
         g_res = await self.google.notify(urls, notification_type="URL_DELETED")
         i_res = await self.indexnow.submit_urls(urls)
         return {"google": g_res, "indexnow": i_res}
+
+
+async def notify_job_urls(
+    urls: list[str],
+    *,
+    action: str = "URL_UPDATED",
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Convenience wrapper dispatching publish (``URL_UPDATED``) or expiry (``URL_DELETED``) pings."""
+    import urllib.parse
+
+    from src.api.crawler_seo import resolve_site_origin
+
+    host = (urllib.parse.urlparse(resolve_site_origin()).hostname or "").strip()
+    dispatcher = PushIndexingDispatcher(
+        google=GoogleIndexingClient(transport=transport),
+        indexnow=IndexNowClient(host=host, transport=transport),
+    )
+    if action == "URL_DELETED":
+        return await dispatcher.notify_expired(urls)
+    return await dispatcher.notify_published(urls)

@@ -282,6 +282,11 @@ def fingerprint_for_job(job: JobListing) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
+def canonical_apply_url(url: str | None) -> str:
+    """Return canonicalized apply URL stripped of tracking parameters for deduplication."""
+    return normalize_job_url(url or "") or ""
+
+
 def canonical_display_dedupe_key(job: JobListing) -> str:
     """Deterministic display-dedupe key combining canonical apply URL and normalized (company, title, country)."""
     canonical_apply = normalize_job_url(job.apply_url or job.source_url or "") or ""
@@ -713,7 +718,20 @@ def _wrap_untrusted_job_posting(raw_json_str: str) -> str:
     return f"<job_posting>\n{neutralized}\n</job_posting>"
 
 
-def build_single_job_request_body(job: JobListing) -> dict[str, Any]:
+def _thinking_config_for_model(model_name: str | None) -> dict[str, Any]:
+    """Return the lowest-cost zero-thinking config supported by ``model_name``.
+
+    Gemini 3.5+ models reject ``thinkingBudget: 0`` with HTTP 400 and instead require
+    ``thinkingLevel: "minimal"`` (verified live to return ``thoughtsTokenCount == 0``).
+    Gemini 2.x and 3.1 models accept ``thinkingBudget: 0``.
+    """
+    m = (model_name or settings.gemini_model or "").strip().lower()
+    if any(tag in m for tag in ("gemini-3.5", "gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-3-")):
+        return {"thinkingLevel": "minimal"}
+    return {"thinkingBudget": 0}
+
+
+def build_single_job_request_body(job: JobListing, *, model: str | None = None) -> dict[str, Any]:
     """Build a single-job Gemini generateContent body with EEO stripped, prompt isolation, and thinking disabled."""
     clean_desc = strip_eeo_boilerplate(job.description or "")[:MAX_SINGLE_JOB_CHARS]
     payload = {
@@ -731,7 +749,7 @@ def build_single_job_request_body(job: JobListing) -> dict[str, Any]:
         "generationConfig": {
             "temperature": 0.0,
             "maxOutputTokens": 1024,
-            "thinkingConfig": {"thinkingBudget": 0},
+            "thinkingConfig": _thinking_config_for_model(model),
             "responseMimeType": "application/json",
             "responseSchema": SINGLE_JOB_RESPONSE_SCHEMA,
         },
@@ -767,8 +785,8 @@ async def classify_single(
     """One Gemini request for ONE job with thinking disabled and thoughtsTokenCount == 0 assertion."""
     if not settings.gemini_api_key:
         return None
-    body = build_single_job_request_body(job)
     eff_model = model or settings.gemini_model
+    body = build_single_job_request_body(job, model=eff_model)
     resp = await client.post(
         GEMINI_ENDPOINT.format(model=eff_model),
         headers={"x-goog-api-key": settings.gemini_api_key, "content-type": "application/json"},
