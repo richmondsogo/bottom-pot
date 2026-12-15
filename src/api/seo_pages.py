@@ -458,10 +458,14 @@ def render_leaf_job_html(
     site_origin: str,
     is_expired: bool = False,
     similar_jobs: list[JobListing] | None = None,
+    ghost_signals: dict[str, Any] | None = None,
 ) -> str:
     origin = site_origin.rstrip("/")
     canonical_url = f"{origin}{build_leaf_job_path(job)}"
     snapshot = build_fact_snapshot_line(job)
+    badges = list((ghost_signals or {}).get("badges") or [])
+    if badges:
+        snapshot = f"{snapshot} | Activity: {', '.join(badges)}"
     title = f"{job.title} at {job.company} · Bottom Pot"
     description = f"{job.title} at {job.company}. {snapshot}"
     robots = "noindex, follow" if is_expired else "index, follow"
@@ -661,9 +665,13 @@ def compute_hub_market_stats(
 
 
 def _load_active_monitored_jobs(registry: Any, *, limit: int = 2000) -> list[JobListing]:
+    from src.storage.companies_store import get_blocked_company_slugs
+
     out: list[JobListing] = []
+    blocked_slugs: set[str] = set()
     try:
         with registry._get_connection() as conn:
+            blocked_slugs = get_blocked_company_slugs(conn)
             rows = conn.execute(
                 "SELECT description, canonical_json, first_discovered_at, last_checked_at "
                 "FROM monitored_jobs WHERE status = 'active' AND canonical_json IS NOT NULL "
@@ -684,6 +692,8 @@ def _load_active_monitored_jobs(registry: Any, *, limit: int = 2000) -> list[Job
                 last_checked_at=checked_ts,
             )
         except (ValueError, TypeError):
+            continue
+        if slugify(job.company_slug or job.company, "") in blocked_slugs:
             continue
         if not is_job_expired(job):
             out.append(job)
