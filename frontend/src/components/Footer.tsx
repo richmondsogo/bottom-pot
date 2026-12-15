@@ -57,7 +57,7 @@ export const Footer: React.FC<FooterProps> = ({
 
   return (
     <footer className="relative overflow-hidden w-full border-t border-[var(--obsidian-border)] bg-[var(--obsidian-bg)] text-[var(--obsidian-muted)] font-sans">
-      <FooterFlickeringGrid colorOverride="#F4F4EF" />
+      <FooterFlickeringGrid colorOverride="#22E568" />
 
       <div className="page-shell relative z-10 py-6 md:py-24 flex flex-col gap-4 md:gap-16">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-12 items-start">
@@ -118,6 +118,13 @@ export const Footer: React.FC<FooterProps> = ({
                 className="py-1 max-md:py-0 max-md:-my-1.5 max-md:min-h-11 max-md:min-w-11 max-md:inline-flex max-md:items-center text-[14.5px] text-[var(--obsidian-muted)] hover:text-white transition-colors duration-140 ease-out whitespace-nowrap"
               >
                 Sources
+              </a>
+              <a
+                href={routeToPath('changelog')}
+                onClick={handleLinkClick('changelog')}
+                className="py-1 max-md:py-0 max-md:-my-1.5 max-md:min-h-11 max-md:min-w-11 max-md:inline-flex max-md:items-center text-[14.5px] text-[var(--obsidian-muted)] hover:text-white transition-colors duration-140 ease-out whitespace-nowrap"
+              >
+                Changelog
               </a>
               {onOpenSavedShortlist && (
                 <button

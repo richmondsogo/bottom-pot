@@ -55,6 +55,7 @@ const ProductPage = lazy(() => import('./pages/ProductPage').then((m) => ({ defa
 const SourcesPage = lazy(() => import('./pages/SourcesPage').then((m) => ({ default: m.SourcesPage })));
 const AboutPage = lazy(() => import('./pages/AboutPage').then((m) => ({ default: m.AboutPage })));
 const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })));
+const ChangelogPage = lazy(() => import('./pages/ChangelogPage').then((m) => ({ default: m.ChangelogPage })));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
 const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default: m.TermsPage })));
 const Workspace = lazy(() => import('./components/Workspace').then((m) => ({ default: m.Workspace })));
@@ -1223,13 +1224,14 @@ export function App() {
 
   let pageContent: React.ReactNode;
 
-  // Public Editorial & Info Pages (/, /product, /sources, /about, /contact, /privacy, /terms)
+  // Public Editorial & Info Pages (/, /product, /sources, /about, /contact, /changelog, /privacy, /terms)
   if (
     route === 'home' ||
     route === 'product' ||
     route === 'sources' ||
     route === 'about' ||
     route === 'contact' ||
+    route === 'changelog' ||
     route === 'privacy' ||
     route === 'terms'
   ) {
@@ -1281,6 +1283,9 @@ export function App() {
               <AboutPage onNavigate={navigateTo} onStartNewSearch={handleStartNewSearch} />
             )}
             {route === 'contact' && <ContactPage onNavigate={navigateTo} />}
+            {route === 'changelog' && (
+              <ChangelogPage onNavigate={navigateTo} onStartNewSearch={handleStartNewSearch} />
+            )}
             {route === 'privacy' && <PrivacyPage onNavigate={navigateTo} />}
             {route === 'terms' && <TermsPage onNavigate={navigateTo} />}
           </Suspense>
