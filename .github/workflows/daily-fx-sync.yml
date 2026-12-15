@@ -1,0 +1,30 @@
+name: Daily Free FX Sync
+
+on:
+  schedule:
+    # Run once daily off-the-hour (:13 UTC) to pull free ECB XML + open.er-api.com USD rates
+    - cron: '13 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: daily-fx-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-fx-rates:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Trigger Vercel /api/cron/sync-fx
+        env:
+          BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
+            echo "Skipping daily FX sync: set BOTTOM_POT_URL and CRON_SECRET first."
+            exit 0
+          fi
+          resp="$(curl -sS --max-time 60 -X POST \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${BOTTOM_POT_URL%/}/api/cron/sync-fx" || true)"
+          echo "fx sync: ${resp}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

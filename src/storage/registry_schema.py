@@ -577,6 +577,12 @@ def execute_monitored_jobs_batch_upsert(
 
     if content_mutated:
         conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+    if content_mutated:
+        from src.extraction.ghost_detector import record_job_repost_fingerprints
+        from src.storage.companies_store import upsert_companies_from_jobs
+
+        record_job_repost_fingerprints(conn, deduped_jobs.values(), now=now, use_savepoint=True)
+        upsert_companies_from_jobs(conn, deduped_jobs.values(), now=now, use_savepoint=True)
     if content_mutated or touch_checked_rows:
         conn.commit()
     return len(deduped_jobs)

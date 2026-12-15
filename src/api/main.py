@@ -80,6 +80,13 @@ from src.discovery.search_resilience import (
 )
 from src.extraction.eligibility_extractor import evaluate_eligibility_for_country
 from src.extraction.extraction_outcome import sanitize_error_text
+from src.extraction.fx_rates import (
+    fetch_daily_free_fx_rates,
+    load_fx_rates,
+    normalize_salary_usd_annual,
+    save_fx_rates,
+)
+from src.extraction.ghost_detector import get_ghost_signals_batch, get_ghost_signals_for_job
 from src.providers.board_adapters import BOARD_ADAPTERS
 from src.safety.db_safety import (
     assert_safe_sqlite_db_path,
@@ -88,6 +95,10 @@ from src.safety.db_safety import (
     is_operational_env_enabled,
     is_test_or_disposable_context,
     revoke_operational_runtime,
+)
+from src.storage.companies_store import (
+    get_blocked_company_slugs,
+    is_company_blocked,
 )
 from src.storage.company_board_registry import company_board_registry
 from src.storage.db_conn import is_postgres_enabled
@@ -366,6 +377,21 @@ async def serve_jobs_sitemap_shard(request: Request, page: int):
     )
 
 
+def _check_company_blocked(slug: str | None) -> bool:
+    if not slug:
+        return False
+    with board_registry._get_connection() as conn:
+        return is_company_blocked(conn, slug)
+
+
+def _load_runtime_fx_and_ghost(jobs: list) -> tuple[dict[str, float], dict[str, dict], set[str]]:
+    with board_registry._get_connection() as conn:
+        rates = load_fx_rates(conn)
+        ghost = get_ghost_signals_batch(conn, jobs)
+        blocked = get_blocked_company_slugs(conn)
+    return rates, ghost, blocked
+
+
 @app.get("/jobs/{short_id}.md")
 async def serve_job_markdown(request: Request, short_id: str):
     job, db_status = await call_storage_offload(
@@ -373,6 +399,10 @@ async def serve_job_markdown(request: Request, short_id: str):
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    if await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug or job.company
+    ):
+        raise HTTPException(status_code=410, detail="Listing removed at employer request")
     expired = is_job_expired(job, db_status=db_status)
     return PlainTextResponse(
         content=render_leaf_job_markdown(
@@ -395,6 +425,10 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    if await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug or job.company
+    ):
+        raise HTTPException(status_code=410, detail="Listing removed at employer request")
 
     canonical_path = build_leaf_job_path(job)
     requested_path = f"/jobs/{company_slug}/{title_and_short_id}"
@@ -418,12 +452,18 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
         if expired
         else []
     )
+    def _fetch_single_ghost():
+        with board_registry._get_connection() as conn:
+            return get_ghost_signals_for_job(conn, job)
+
+    ghost_signals = await call_storage_offload(board_registry, _fetch_single_ghost)
     rendered = render_leaf_job_html(
         job,
         template_html=_read_vite_shell_template(),
         site_origin=origin,
         is_expired=expired,
         similar_jobs=similar_jobs,
+        ghost_signals=ghost_signals,
     )
     headers = {
         "Vary": "Accept",
@@ -487,6 +527,8 @@ async def serve_company_hub_page(request: Request, company_slug: str):
     clean_slug = slugify(company_slug, fallback="")
     if not clean_slug:
         raise HTTPException(status_code=404, detail="Company not found")
+    if await call_storage_offload(board_registry, _check_company_blocked, clean_slug):
+        raise HTTPException(status_code=410, detail="Company listings removed at employer request")
     jobs = await call_storage_offload(
         board_registry, query_company_hub_jobs, board_registry, clean_slug
     )
@@ -711,6 +753,8 @@ async def search_cards(
     location: Optional[str] = Query(None, max_length=100),
     remote: Optional[bool] = Query(None),
     applicant_country: Optional[str] = Query(None, min_length=2, max_length=2),
+    min_salary_usd: Optional[float] = Query(None, ge=0),
+    sort: Optional[str] = Query(None, pattern="^(relevance|salary)$"),
     limit: int = Query(25, ge=1, le=100),
 ):
     """CDN-cacheable slim search card payload (~500B/job) backed by the monitored index."""
@@ -737,10 +781,28 @@ async def search_cards(
         is_remote=remote,
         limit=limit * 3,
     )
-    ranked = filter_and_rank_by_relevance(cleaned_q, jobs)[:limit]
+    ranked = filter_and_rank_by_relevance(cleaned_q, jobs)
+    fx_rates, ghost_map, blocked_slugs = await call_storage_offload(
+        board_registry, _load_runtime_fx_and_ghost, ranked
+    )
+
     cards: list[dict[str, object]] = []
     for job in ranked:
+        if slugify(job.company_slug or job.company, "") in blocked_slugs:
+            continue
+        usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
+        if min_salary_usd is not None:
+            effective_max = usd_max if usd_max is not None else usd_min
+            if effective_max is None or effective_max < min_salary_usd:
+                continue
         dumped = job.model_dump(mode="json", include=set(_SLIM_CARD_FIELDS), exclude_none=True)
+        if usd_min is not None:
+            dumped["salary_usd_annual_min"] = usd_min
+        if usd_max is not None:
+            dumped["salary_usd_annual_max"] = usd_max
+        ghost_sig = ghost_map.get(job.id)
+        if ghost_sig is not None:
+            dumped["ghost_signals"] = ghost_sig
         if job.eligibility is not None:
             dumped["eligibility"] = {
                 "classification": job.eligibility.classification,
@@ -759,6 +821,13 @@ async def search_cards(
             )
             dumped["applicant_assessment"] = assessment.model_dump(mode="json")
         cards.append(dumped)
+
+    if sort == "salary":
+        cards.sort(
+            key=lambda c: float(c.get("salary_usd_annual_max") or c.get("salary_usd_annual_min") or -1.0),
+            reverse=True,
+        )
+    cards = cards[:limit]
 
     return JSONResponse(
         content={"query": cleaned_q, "count": len(cards), "jobs": cards},
@@ -790,13 +859,27 @@ async def get_job_detail(
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    if await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug or job.company
+    ):
+        raise HTTPException(status_code=410, detail="Listing removed at employer request")
 
+    fx_rates, ghost_map, _ = await call_storage_offload(
+        board_registry, _load_runtime_fx_and_ghost, [job]
+    )
     is_admin = verify_admin_cookie(request)
     payload = (
         job.model_dump(mode="json")
         if is_admin
         else job.model_dump(mode="json", include=USER_JOB_FIELDS)
     )
+    usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
+    if usd_min is not None:
+        payload["salary_usd_annual_min"] = usd_min
+    if usd_max is not None:
+        payload["salary_usd_annual_max"] = usd_max
+    if job.id in ghost_map:
+        payload["ghost_signals"] = ghost_map[job.id]
     if norm_country:
         assessment = evaluate_eligibility_for_country(
             job.eligibility,
@@ -1052,6 +1135,26 @@ async def cron_enrich_eligibility(request: Request):
     finally:
         registry.release_lease("eligibility_enricher", holder_id)
     return {"ok": True, **stats}
+
+
+@app.api_route("/api/cron/sync-fx", methods=["GET", "POST"])
+async def cron_sync_fx(request: Request):
+    """Pull free daily FX rates (ECB XML + open.er-api.com USD) and persist to fx_rates."""
+    expected_secret = settings.cron_secret.strip()
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Cron disabled: CRON_SECRET is not configured")
+    auth_header = request.headers.get("authorization", "")
+    if not secrets.compare_digest(auth_header, f"Bearer {expected_secret}"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    rates = await fetch_daily_free_fx_rates()
+
+    def _persist_fx() -> int:
+        with board_registry._get_connection() as conn:
+            return save_fx_rates(conn, rates, source="ecb+er-api")
+
+    saved = await call_storage_offload(board_registry, _persist_fx)
+    return {"ok": True, "currencies_updated": saved}
 
 
 # ── Admin Authentication Endpoints ──────────────────────────────────────────
