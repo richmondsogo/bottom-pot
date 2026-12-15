@@ -95,18 +95,22 @@ def test_subscribe_endpoint(tmp_path):
     sub_file = str(tmp_path / "test_subs.csv")
     settings.subscriptions_file = sub_file
 
-    payload = {"email": "user@example.com", "search_query": "Data Scientist"}
+    payload = {"email": "user@example.com", "search_query": "Data Scientist", "consent": True}
     response = client.post("/subscribe", json=payload)
     assert response.status_code == 201
-    assert response.json() == {"subscribed": True}
+    body = response.json()
+    assert body["subscribed"] is True
+    assert isinstance(body.get("unsubscribe_token"), str) and len(body["unsubscribe_token"]) >= 16
 
     assert os.path.exists(sub_file)
     with open(sub_file, "r", encoding="utf-8") as f:
         reader = list(csv.reader(f))
         assert len(reader) == 2  # header + 1 row
-        assert reader[0] == ["email", "search_query", "subscribed_at"]
+        assert reader[0] == ["email", "search_query", "subscribed_at", "consent", "unsubscribe_token"]
         assert reader[1][0] == "user@example.com"
         assert reader[1][1] == "Data Scientist"
+        assert reader[1][3] == "true"
+        assert reader[1][4] == body["unsubscribe_token"]
 
 
 def test_search_endpoint_cached_stream():

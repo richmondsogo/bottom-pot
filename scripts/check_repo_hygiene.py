@@ -35,6 +35,7 @@ ALLOWED_TOP_LEVEL_ENTRIES: frozenset[str] = frozenset({
     ".gitignore",
     "AGENTS.md",
     "BUILD_PROTOCOL.md",
+    "CHANGELOG.md",
     "CONTEXT.md",
     "CONTRIBUTING.md",
     "DESIGN.md",

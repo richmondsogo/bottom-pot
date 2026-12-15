@@ -1,0 +1,27 @@
+name: Daily Health Digest & Dead-Man's Switch
+
+on:
+  schedule:
+    - cron: '37 7 * * *'
+  workflow_dispatch:
+
+jobs:
+  health-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch /api/cron/health-digest and alert Discord/Telegram on failure
+        env:
+          BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
+            echo "Skipping health digest: set BOTTOM_POT_URL and CRON_SECRET first."
+            exit 0
+          fi
+          resp="$(curl -sS --max-time 60 -X POST -H "Authorization: Bearer ${CRON_SECRET}" "${BOTTOM_POT_URL%/}/api/cron/health-digest")"
+          echo "${resp}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if ! echo "${resp}" | grep -q '"ok":true'; then
+            [ -n "${DISCORD_WEBHOOK_URL:-}" ] && curl -sS -H "Content-Type: application/json" -d "{\"content\":\"ALERT: Bottom Pot health digest failed\"}" "${DISCORD_WEBHOOK_URL}" || true
+            exit 1
+          fi

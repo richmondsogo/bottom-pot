@@ -1,4 +1,5 @@
 import type { NormalizedJob } from '../types';
+import { apiUrl } from './apiBase';
 import { getConfiguredContactEmail } from './contactConfig';
 
 export function isSafeReportTargetUrl(rawUrl?: string | null): boolean {
@@ -76,5 +77,41 @@ export function buildReportProblemUrl(
     return null;
   } catch {
     return null;
+  }
+}
+
+export type JobReportReason =
+  | 'broken_link'
+  | 'closed_role'
+  | 'wrong_eligibility'
+  | 'wrong_salary'
+  | 'wrong_work_model'
+  | 'spam_or_scam'
+  | 'other';
+
+export async function submitJobReport(params: {
+  jobId: string;
+  reason: JobReportReason;
+  details?: string;
+}): Promise<{ ok: boolean; reportCount?: number; autoHidden?: boolean }> {
+  try {
+    const res = await fetch(apiUrl('/api/reports'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        job_id: params.jobId,
+        reason: params.reason,
+        details: (params.details || '').trim().slice(0, 500),
+      }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json();
+    return {
+      ok: true,
+      reportCount: typeof data.report_count === 'number' ? data.report_count : undefined,
+      autoHidden: Boolean(data.auto_hidden),
+    };
+  } catch {
+    return { ok: false };
   }
 }
