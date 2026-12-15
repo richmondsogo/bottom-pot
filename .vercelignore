@@ -56,3 +56,4 @@ __pycache__/
 /package-lock.json
 /pr_body.md
 /*.md
+!/CHANGELOG.md
