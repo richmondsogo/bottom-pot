@@ -64,7 +64,16 @@ export const ROUTE_METADATA: Record<AppRoute, RouteMetadataEntry> = {
     path: '/changelog',
     title: 'Changelog · Bottom Pot',
     description:
-      'Follow product updates, search improvements, and reliability fixes shipped to Bottom Pot.',
+      'Follow product updates, search improvements, and fixes shipped to Bottom Pot.',
+    robots: 'index,follow',
+    includeInSitemap: true,
+  },
+  takedown: {
+    route: 'takedown',
+    path: '/takedown',
+    title: 'Listing Removal · Bottom Pot',
+    description:
+      'Request fast removal or correction of employer job listings on Bottom Pot.',
     robots: 'index,follow',
     includeInSitemap: true,
   },
@@ -112,6 +121,7 @@ export const PRERENDERED_SUBROUTES: Array<{ slug: string; route: AppRoute }> = [
   { slug: 'sources', route: 'sources' },
   { slug: 'contact', route: 'contact' },
   { slug: 'changelog', route: 'changelog' },
+  { slug: 'takedown', route: 'takedown' },
   { slug: 'privacy', route: 'privacy' },
   { slug: 'terms', route: 'terms' },
   { slug: 'app', route: 'search' },

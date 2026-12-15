@@ -167,7 +167,8 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onNavigate, contactEma
               hours. If you represent an employer and want listings removed or updated, you can
               review our{' '}
               <a
-                href="/takedown"
+                href={routeToPath('takedown')}
+                onClick={handleRouteClick('takedown')}
                 className="text-[var(--ink)] underline underline-offset-4 decoration-[var(--border-strong)] hover:text-[var(--neon-text)] transition-colors"
               >
                 listing removal page

@@ -1,6 +1,4 @@
-import React, { useMemo, useState } from 'react';
-import changelogRaw from '../../../CHANGELOG.md?raw';
-import { parseChangelog } from '../lib/changelogParser';
+import React from 'react';
 import { routeToPath, type AppRoute } from '../lib/router';
 
 export interface ChangelogPageProps {
@@ -8,30 +6,91 @@ export interface ChangelogPageProps {
   onStartNewSearch?: () => void;
 }
 
-const PRODUCT_CATEGORIES = new Set(['Features', 'Performance', 'Fixes']);
+interface ChangelogEntry {
+  date: string;
+  isoDate: string;
+  title: string;
+  items: string[];
+}
+
+const LAST_UPDATED = 'December 15, 2026';
+
+const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    date: 'December 15, 2026',
+    isoDate: '2026-12-15',
+    title: 'Smarter search, repost checks, and cleaner pages',
+    items: [
+      'Search now handles minor typos and accented letters, so searches work smoothly across English, French, German, and other languages.',
+      'Added tracking for reposted and long-running openings so you can spot roles that have been sitting open for months.',
+      'Added daily exchange-rate conversion behind the scenes so salary sorting compares offers fairly across currencies while still showing the employer\u2019s original pay.',
+      'Connected listing problem reports directly to a review queue so broken links and inaccurate postings get flagged and hidden faster.',
+      'Added a dedicated listing removal page for employers, along with one-click alert unsubscribe and instant deletion.',
+      'Tightened mobile footer spacing and made the green background dots clearer on dark surfaces.',
+    ],
+  },
+  {
+    date: 'December 4, 2026',
+    isoDate: '2026-12-04',
+    title: 'Split-pane desktop view and clearer work setup labels',
+    items: [
+      'Single-city listings with no remote mention are now clearly marked as on-site instead of left ambiguous.',
+      'Launched a full-width desktop split-pane workspace so you can browse results on the left and read full job details on the right without losing your place.',
+      'Redesigned the search panel with clearer filters, real company and source marks, and a smoother mobile detail drawer.',
+    ],
+  },
+  {
+    date: 'December 2, 2026',
+    isoDate: '2026-12-02',
+    title: 'Faster search streaming and fresher company boards',
+    items: [
+      'Search results now stream in immediately from tracked company career pages instead of waiting on slower live lookups.',
+      'Improved how city and country names in your search query are separated from the job title, cutting down off-topic matches.',
+      'Upgraded background board refreshes so large employers stay up to date more reliably throughout the day.',
+    ],
+  },
+  {
+    date: 'November 27, 2026',
+    isoDate: '2026-11-27',
+    title: 'Plain-English site pages and direct contact',
+    items: [
+      'Rewrote copy across the homepage, How it works, Sources, and About pages to be clear and direct for job seekers.',
+      'Published plain-English Privacy Policy, Terms of Service, and direct Contact pages with no account walls or tracking forms.',
+    ],
+  },
+  {
+    date: 'November 2026',
+    isoDate: '2026-11-15',
+    title: 'Freshness ranking, country checks, and browser shortlists',
+    items: [
+      'Added freshness ordering and visible posting dates so newer roles appear ahead of months-old evergreen postings.',
+      'Expanded country eligibility checks so applicants anywhere in the world can see whether a listing accepts their country before clicking through.',
+      'Added saved shortlists with application stages (Saved, Applied, Interviewing, Offer) and spreadsheet export right in your browser, with no sign-up required.',
+    ],
+  },
+  {
+    date: 'October 2026',
+    isoDate: '2026-10-22',
+    title: 'Deeper Nigerian job board support and clean job previews',
+    items: [
+      'Improved support for Jobberman, MyJobMag, and HotNigerianJobs, splitting bundled multi-job roundups into individual roles.',
+      'Formatted job descriptions into clean, readable previews with direct employer apply links and keyboard navigation.',
+    ],
+  },
+  {
+    date: 'September 2026',
+    isoDate: '2026-09-01',
+    title: 'First release of Bottom Pot',
+    items: [
+      'Launched Bottom Pot to search company hiring pages and selected Nigerian job boards from one place.',
+    ],
+  },
+];
 
 export const ChangelogPage: React.FC<ChangelogPageProps> = ({
   onNavigate,
   onStartNewSearch,
 }) => {
-  const [view, setView] = useState<'product' | 'all'>('product');
-  const [showAllDays, setShowAllDays] = useState(false);
-
-  const releases = useMemo(() => parseChangelog(changelogRaw), []);
-
-  const filteredReleases = useMemo(() => {
-    if (view === 'all') return releases;
-    return releases
-      .map((rel) => ({
-        ...rel,
-        sections: rel.sections.filter((s) => PRODUCT_CATEGORIES.has(s.category)),
-      }))
-      .filter((rel) => rel.sections.length > 0);
-  }, [releases, view]);
-
-  const visibleReleases = showAllDays ? filteredReleases : filteredReleases.slice(0, 12);
-  const latestDate = releases[0]?.dateLabel ?? 'December 15, 2026';
-
   const handleStartClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
@@ -47,98 +106,45 @@ export const ChangelogPage: React.FC<ChangelogPageProps> = ({
       <section className="pt-20 pb-12 sm:pt-32 sm:pb-16">
         <div className="page-shell max-w-[780px] bp-fade-up">
           <h1 className="text-display">Changelog</h1>
-          <p className="text-sm text-[var(--ink-subtle)] mt-4">Last updated: {latestDate}</p>
+          <p className="text-sm text-[var(--ink-subtle)] mt-4">Last updated: {LAST_UPDATED}</p>
           <p className="text-lead mt-5 max-w-[54ch]">
-            Product improvements, search speed upgrades, and fixes shipped to Bottom Pot.
+            A plain-English log of new features, search improvements, and fixes shipped to Bottom
+            Pot.
           </p>
-
-          <div
-            className="mt-7 flex items-center gap-5 border-b border-[var(--border)]"
-            role="tablist"
-            aria-label="Changelog scope"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'product'}
-              onClick={() => setView('product')}
-              className={`pb-3 text-sm font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
-                view === 'product'
-                  ? 'border-[var(--ink)] text-[var(--ink)]'
-                  : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
-              }`}
-            >
-              Product updates
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'all'}
-              onClick={() => setView('all')}
-              className={`pb-3 text-sm font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
-                view === 'all'
-                  ? 'border-[var(--ink)] text-[var(--ink)]'
-                  : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
-              }`}
-            >
-              Full history
-            </button>
-          </div>
         </div>
       </section>
 
       <section className="pb-28 sm:pb-36">
         <div className="page-shell max-w-[780px] flex flex-col gap-12">
-          {visibleReleases.map((rel, idx) => (
+          {CHANGELOG_ENTRIES.map((entry) => (
             <article
-              key={`${rel.isoDate}-${idx}`}
-              className="flex flex-col gap-5 pb-12 border-b border-[var(--border)] last:border-b-0 last:pb-0"
+              key={entry.isoDate}
+              className="flex flex-col gap-3 pb-12 border-b border-[var(--border)] last:border-b-0 last:pb-0"
             >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                  <time dateTime={rel.isoDate}>{rel.dateLabel}</time>
-                </h2>
-                {rel.commitNote && (
-                  <span className="text-sm text-[var(--ink-subtle)]">{rel.commitNote}</span>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-5">
-                {rel.sections.map((sec) => (
-                  <div key={`${rel.isoDate}-${sec.category}`} className="flex flex-col gap-2">
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">{sec.category}</h3>
-                    <ul className="list-disc pl-5 space-y-2 text-[16px] text-[var(--ink-muted)] leading-relaxed">
-                      {sec.items.map((item, itemIdx) => (
-                        <li key={itemIdx}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
+              <time
+                dateTime={entry.isoDate}
+                className="text-sm text-[var(--ink-subtle)]"
+              >
+                {entry.date}
+              </time>
+              <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                {entry.title}
+              </h2>
+              <ul className="list-disc pl-5 space-y-2 text-[16px] text-[var(--ink-muted)] leading-relaxed pt-1">
+                {entry.items.map((item, idx) => (
+                  <li key={idx}>{item}</li>
                 ))}
-              </div>
+              </ul>
             </article>
           ))}
 
-          {filteredReleases.length > 12 && (
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAllDays((prev) => !prev)}
-                className="h-10 max-md:h-11 px-5 rounded-full text-sm font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] cursor-pointer"
-              >
-                {showAllDays
-                  ? 'Show recent updates'
-                  : `Show all ${filteredReleases.length} release days`}
-              </button>
-            </div>
-          )}
-
-          <div className="flex flex-col gap-3 pt-6 border-t border-[var(--border)]">
+          <div className="flex flex-col gap-3 pt-4 border-t border-[var(--border)]">
             <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
               Ready to search?
             </h2>
             <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
-              Try the latest search and eligibility updates across company hiring pages and local
-              boards.
+              Try the latest search and country eligibility updates across company career pages and
+              local job boards.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <a
