@@ -122,6 +122,26 @@ _SHORT_LINKS_SQL = (
 )
 
 
+_DANGEROUS_HTML_BLOCK_RE = re.compile(
+    r"<\s*(script|style|iframe|object|embed|svg|math)[^>]*>.*?</\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_JS_SCHEME_RE = re.compile(r"\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:", re.IGNORECASE)
+_INLINE_EVENT_RE = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
+
+
+def sanitize_untrusted_html(raw: str | None) -> str:
+    """Strip executable HTML/XSS vectors from untrusted job descriptions before rendering."""
+    if not raw:
+        return ""
+    cleaned = _DANGEROUS_HTML_BLOCK_RE.sub(" ", raw)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = _JS_SCHEME_RE.sub("", cleaned)
+    cleaned = _INLINE_EVENT_RE.sub("", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
 def slugify(text: str | None, fallback: str = "role") -> str:
     cleaned = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
     return cleaned[:80] or fallback
@@ -335,7 +355,7 @@ def build_job_posting_jsonld(
     if job.company_logo_url and job.company_logo_url.startswith("https://"):
         org["logo"] = job.company_logo_url
 
-    desc_text = (job.description or "").strip()
+    desc_text = sanitize_untrusted_html(job.description or "")
     desc_html = f"<p>{html.escape(desc_text)}</p>" if desc_text else f"<p>{html.escape(job.title)} at {html.escape(job.company)}.</p>"
 
     payload: dict[str, Any] = {
@@ -490,9 +510,10 @@ def render_leaf_job_html(
         if is_expired
         else f'<p><a href="{html.escape(job.apply_url)}" rel="noopener noreferrer">Apply directly at {html.escape(job.company)}</a></p>'
     )
+    clean_desc = sanitize_untrusted_html(job.description or "")
     desc_paras = "".join(
         f"<p>{html.escape(line.strip())}</p>"
-        for line in (job.description or "").splitlines()
+        for line in clean_desc.splitlines()
         if line.strip()
     )
     body_html = (

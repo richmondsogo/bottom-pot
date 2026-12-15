@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     block_ai_training_crawlers: bool = False
     site_same_as_urls: str = ""
 
+    # Free Observability Webhooks (Discord / Telegram)
+    discord_webhook_url: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
     # Timeouts
     ats_request_timeout_seconds: int = 5
     scraper_request_timeout_seconds: int = 10

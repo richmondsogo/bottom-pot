@@ -11,7 +11,7 @@ import {
   preserveMarkdownLineBreaks,
 } from '../lib/normalize';
 import { getCountryByCode } from '../lib/countries';
-import { buildReportProblemUrl } from '../lib/reportLink';
+import { buildReportProblemUrl, submitJobReport } from '../lib/reportLink';
 import { CompanyMark } from './CompanyMark';
 import {
   APPLICATION_STAGES,
@@ -628,6 +628,13 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                   <a
                     href={reportHref}
                     {...(isHttpsReport ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                    onClick={() => {
+                      void submitJobReport({
+                        jobId: job.id,
+                        reason: 'other',
+                        details: `Reported via listing detail (${job.displayCompany} - ${job.displayTitle})`,
+                      });
+                    }}
                     data-testid="report-problem-link"
                     className="py-1 max-md:min-h-11 max-md:inline-flex max-md:items-center text-xs underline underline-offset-2 text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
                   >

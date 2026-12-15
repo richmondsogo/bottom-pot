@@ -34,6 +34,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+from src.api.admin_routes import router as admin_ops_router
 from src.api.allowlist import USER_JOB_FIELDS, serialize_event_for_user
 from src.api.auth import AdminLoginRequest, create_session_token, verify_admin_cookie
 from src.api.crawler_seo import (
@@ -201,6 +202,7 @@ limiter = Limiter(key_func=_get_client_ip)
 app = FastAPI(title="Bottom Pot API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _safe_rate_limit_handler)
+app.include_router(admin_ops_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -1017,11 +1019,22 @@ async def search(
 @limiter.limit(settings.rate_limit_subscribe)
 async def subscribe(request: Request, body: SubscribeRequest):
     """
-    Persists email and optional search query to PostgreSQL or subscriptions.csv.
-    Creates storage structures on demand if they do not exist.
+    Persists email and optional search query to PostgreSQL or subscriptions.csv
+    with NDPA/GDPR/PIPEDA explicit consent and one-click unsubscribe token.
     """
+    if not body.consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit opt-in consent is required to subscribe to job alerts.",
+        )
+    unsub_token = secrets.token_urlsafe(24)
     try:
-        save_subscription(str(body.email), body.search_query or "")
+        save_subscription(
+            str(body.email),
+            body.search_query or "",
+            consent=body.consent,
+            unsubscribe_token=unsub_token,
+        )
     except SafetyError:
         raise
     except Exception as exc:
@@ -1033,7 +1046,7 @@ async def subscribe(request: Request, body: SubscribeRequest):
                 "code": "STORAGE_UNAVAILABLE",
             },
         )
-    return {"subscribed": True}
+    return {"subscribed": True, "unsubscribe_token": unsub_token}
 
 
 @app.api_route("/api/cron/monitor", methods=["GET", "POST"])

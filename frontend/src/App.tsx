@@ -59,6 +59,7 @@ const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({ defa
 const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default: m.TermsPage })));
 const Workspace = lazy(() => import('./components/Workspace').then((m) => ({ default: m.Workspace })));
 const AdminLogin = lazy(() => import('./components/AdminLogin').then((m) => ({ default: m.AdminLogin })));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const BottomPotEasterEgg = lazy(() => import('./components/BottomPotEasterEgg').then((m) => ({ default: m.BottomPotEasterEgg })));
@@ -73,6 +74,15 @@ export function App() {
       return 'checking';
     }
     return 'anonymous';
+  });
+  const [adminView, setAdminView] = useState<'dashboard' | 'workspace'>(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.has('q') || sp.has('mock')) {
+        return 'workspace';
+      }
+    }
+    return 'dashboard';
   });
   const autoSearchDecidedRef = useRef(false);
   // Theme state: light or dark, synced with document.documentElement
@@ -1358,10 +1368,31 @@ export function App() {
         </Suspense>
       );
     }
+  } else if (mode === 'admin' && adminView === 'dashboard') {
+    pageContent = (
+      <Suspense fallback={null}>
+        <AdminDashboard
+          onOpenSearchWorkspace={() => setAdminView('workspace')}
+          onLogout={handleAdminLogout}
+        />
+      </Suspense>
+    );
   } else {
     // Deliverable B: Core Product Workspace (/app or ?view=app or ?mock=1 or authenticated /admin)
     pageContent = (
       <>
+        {mode === 'admin' && (
+          <div className="w-full border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2 flex items-center justify-between text-xs text-[var(--ink-muted)]">
+            <button
+              type="button"
+              onClick={() => setAdminView('dashboard')}
+              className="font-medium text-[var(--ink)] hover:underline cursor-pointer"
+            >
+              &larr; Back to Operations Dashboard
+            </button>
+            <span className="font-mono text-[11px] uppercase">Admin Search &amp; Telemetry</span>
+          </div>
+        )}
         <Suspense fallback={null}>
           <Workspace
             mode={mode}

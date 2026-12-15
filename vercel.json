@@ -56,6 +56,10 @@
       "destination": "/api/index.py"
     },
     {
+      "source": "/takedown",
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/robots.txt",
       "destination": "/api/index.py"
     },
@@ -123,7 +127,7 @@
       "destination": "/admin/index.html"
     },
     {
-      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
+      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|takedown$|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
       "destination": "/index.html"
     }
   ],

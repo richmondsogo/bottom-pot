@@ -400,4 +400,43 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 - Restore from the pre-migration Neon snapshot/branch, or re-add `search_vector` (`ALTER TABLE monitored_jobs ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (...) STORED` + `CREATE INDEX CONCURRENTLY`) if rolling back to an older application release that predates `title_search_vector`.
 
+---
+
+## 11. Migration 003: Multilingual & Typo-Tolerant Search (`pg_trgm` + `unaccent`)
+
+- SQL migration: [`src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql`](../../src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql)
+- Enables Neon's built-in `pg_trgm` and `unaccent` extensions with an immutable `bp_unaccent(text)` wrapper, a weighted `tsvector` (`title` weight A > `company` weight B > `requirements` weight C), and `gin_trgm_ops` GIN indexes so French/German accents (`infirmière` vs `infirmier`) and typos (`frontned`) resolve inside Postgres at `$0`.
+- SQLite dev/test environments use the identical accent-folding and character-trigram fallback in `src/extraction/multilingual_search.py`.
+
+---
+
+## 12. Observability, Dead-Man's Switch & User QA Loop
+
+- **Uptime probe (`/api/health`):** Public `GET /api/health` returns JSON health status (`200 OK` when DB is reachable, `503` on outage). Point Better Stack or UptimeRobot free-tier monitors at `https://<your-domain>/api/health` (5-minute interval).
+- **Daily digest & failure alerts:** [`.github/workflows/daily-health-digest.yml`](../../.github/workflows/daily-health-digest.yml) calls `POST /api/cron/health-digest` once daily (off-the-hour at `07:23 UTC`) and alerts immediately on failure to `DISCORD_WEBHOOK_URL` or `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. Reports active jobs per source, 0-job scraper alarms, hydration %, MTD Gemini spend, `thoughtsTokenCount`, publish-gate rejections, ghost-job count, and open user reports.
+- **User QA Loop (`job_reports`):** Clicking "Report a problem with this listing" fires `POST /api/reports`. Once **2 independent reporters** flag the same listing, it is automatically hidden (`flagged_review`) until an administrator resolves it via `/admin` (`Confirm & Hide` feeds `GET /api/admin/reports/export-eval` for the golden eval set; `Dismiss & Restore` returns it to live search).
+
+---
+
+## 13. Legal Compliance, Employer Takedowns & Email Deliverability
+
+- **10-Second Employer Takedown:** Public [`/takedown`](../../src/api/admin_routes.py) explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = true`, immediately hiding all listings from search and returning HTTP `410 Gone` on `/companies/{slug}` and leaf job pages.
+- **NDPA (Nigeria), GDPR (EU/France), PIPEDA (Canada):**
+  - Alert sign-ups (`POST /subscribe`) require explicit opt-in (`consent: true`), store an unguessable `unsubscribe_token`, and never store CVs or unconsented personal data.
+  - **One-click unsubscribe:** `GET/POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login.
+  - **Instant erasure:** `GET/POST /api/subscriptions/delete?token=<token>` (or `email=<email>`) permanently removes the subscriber record immediately.
+- **Email Deliverability (Dedicated Sending Subdomain — Day 1 Custom Domain Checklist):**
+  When connecting a custom domain (`yourdomain.com`) for job alerts, send exclusively from a dedicated subdomain such as `alerts.yourdomain.com` so transactional/alert reputation is isolated from root domain mail:
+  1. **SPF (`TXT` on `alerts.yourdomain.com`):** Authorize only your chosen ESP (e.g., Resend / Postmark / SES) and end with `-all` (hard fail):
+     ```text
+     v=spf1 include:<esp-spf-domain> -all
+     ```
+  2. **DKIM (`CNAME` or `TXT` selectors on `alerts.yourdomain.com`):** Publish 2048-bit DKIM keys issued by your ESP and verify aligned `d=alerts.yourdomain.com` signing before sending the first alert.
+  3. **DMARC (`TXT` on `_dmarc.alerts.yourdomain.com` and `_dmarc.yourdomain.com`):** Start with `p=quarantine` during week 1 monitoring, then enforce `p=reject`:
+     ```text
+     v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:dmarc@yourdomain.com; pct=100
+     ```
+  4. **List-Unsubscribe headers:** Include both `List-Unsubscribe: <https://yourdomain.com/api/subscriptions/unsubscribe?token=...>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on every alert email.
+
+
 

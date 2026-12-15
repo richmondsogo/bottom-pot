@@ -23,6 +23,7 @@ from src.extraction.freshness import (
     parse_freshness_timestamp,
     sort_jobs_by_freshness,
 )
+from src.extraction.multilingual_search import weighted_multilingual_score
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
 from src.storage.db_conn import DB_ERRORS
 from src.storage.registry_schema import build_monitored_search_plan, deserialize_monitored_job
@@ -378,10 +379,58 @@ def execute_monitored_jobs_search(
                     )
                     _run_plan_fetch(conn, alt_plan, alt_clauses, alt_params, use_title_vec)
 
+            fuzzy_fallback_used = False
+            if not candidates and query and query.strip():
+                # Multilingual (unaccent) & typo-tolerant (trigram) fallback for French/German/typos
+                narrow_where = " AND ".join(where_clauses)
+                fallback_rows = conn.execute(
+                    f"SELECT {_NARROW_JOB_COLS}, m.requirements FROM monitored_jobs m "
+                    f"WHERE {narrow_where} ORDER BY m.first_discovered_at DESC LIMIT 2000",
+                    tuple(params),
+                ).fetchall()
+                scored: list[tuple[float, _MonitoredCandidate]] = []
+                for row in fallback_rows:
+                    jid = str(row[0]).strip()
+                    if not jid or jid in seen_ids:
+                        continue
+                    score = weighted_multilingual_score(
+                        query,
+                        title=row[1],
+                        company=row[2],
+                        requirements=row[7] if len(row) > 7 else None,
+                    )
+                    if score >= 1.5:
+                        seen_ids.add(jid)
+                        posted_dt = parse_freshness_timestamp(row[3])
+                        first_dt = (
+                            datetime.fromtimestamp(float(row[4]), tz=timezone.utc)
+                            if row[4] is not None and float(row[4]) > 0
+                            else None
+                        )
+                        scored.append(
+                            (
+                                score,
+                                _MonitoredCandidate(
+                                    id=jid,
+                                    title=row[1] or "",
+                                    company=row[2],
+                                    posted_at=posted_dt,
+                                    first_seen_at=first_dt,
+                                    first_discovered_at=float(row[4]) if row[4] is not None else None,
+                                    last_checked_at=float(row[5]) if row[5] is not None else None,
+                                    location=row[6],
+                                ),
+                            )
+                        )
+                if scored:
+                    scored.sort(key=lambda item: item[0], reverse=True)
+                    candidates = [cand for _, cand in scored[:fetch_limit]]
+                    fuzzy_fallback_used = True
+
             if not candidates:
                 return []
 
-            if relevance_active:
+            if relevance_active and not fuzzy_fallback_used:
                 ranked_candidates = (
                     filter_and_rank_with_location_reading(
                         parsed_location, candidates, mode=settings.relevance_mode
@@ -389,6 +438,23 @@ def execute_monitored_jobs_search(
                     if alt is not None and parsed_location is not None
                     else filter_and_rank_by_relevance(query, candidates, mode=settings.relevance_mode)
                 )
+                if not ranked_candidates and query and query.strip():
+                    rescored = [
+                        (
+                            weighted_multilingual_score(
+                                query, title=c.title, company=c.company, requirements=None
+                            ),
+                            c,
+                        )
+                        for c in candidates
+                    ]
+                    rescored = [(s, c) for s, c in rescored if s >= 1.5]
+                    if rescored:
+                        rescored.sort(key=lambda item: item[0], reverse=True)
+                        ranked_candidates = [c for _, c in rescored]
+                        fuzzy_fallback_used = True
+            elif fuzzy_fallback_used:
+                ranked_candidates = candidates
             else:
                 ranked_candidates = sort_jobs_by_freshness(candidates)
             if not ranked_candidates:
@@ -456,7 +522,7 @@ def execute_monitored_jobs_search(
             filtered.append(j)
         results = filtered
 
-    if relevance_active:
+    if relevance_active and not fuzzy_fallback_used:
         results = (
             filter_and_rank_with_location_reading(
                 parsed_location,
@@ -470,6 +536,9 @@ def execute_monitored_jobs_search(
                 mode=settings.relevance_mode,
             )
         )
+        return results[:limit]
+
+    if fuzzy_fallback_used:
         return results[:limit]
 
     return sort_jobs_by_freshness(results)[:limit]
