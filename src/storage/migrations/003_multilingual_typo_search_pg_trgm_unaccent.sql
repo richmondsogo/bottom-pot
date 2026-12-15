@@ -14,7 +14,7 @@ IMMUTABLE
 PARALLEL SAFE
 STRICT
 AS $$
-  SELECT unaccent('unaccent', $1);
+  SELECT public.unaccent('public.unaccent'::regdictionary, $1);
 $$;
 
 -- Weighted multilingual tsvector using 'simple' config (works across EN, FR, DE, ES, etc.):
