@@ -148,12 +148,12 @@ describe('WS-A Contact, About Accordions, Footer Flickering Grid, and Vercel Ana
     expect(aboutHtml).not.toContain('href="#');
   });
 
-  it('renders FooterFlickeringGrid as quiet pointer-events-none aria-hidden background at 0.37 opacity without green accent', () => {
+  it('renders FooterFlickeringGrid as pointer-events-none aria-hidden background at 0.49 opacity', () => {
     const gridHtml = renderToStaticMarkup(<FooterFlickeringGrid />);
     expect(gridHtml).toContain('data-testid="footer-flickering-grid"');
     expect(gridHtml).toContain('aria-hidden="true"');
     expect(gridHtml).toContain('pointer-events-none');
-    expect(gridHtml).toContain('opacity-[0.37]');
+    expect(gridHtml).toContain('opacity-[0.49]');
     expect(gridHtml).not.toContain('opacity-40');
     expect(gridHtml).not.toContain('dark:opacity-50');
     expect(gridHtml).toContain('mask-image');

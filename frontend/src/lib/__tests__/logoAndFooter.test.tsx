@@ -149,9 +149,9 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
       expect(btnTag).toContain('max-md:min-w-11');
     }
 
-    // All footer anchor links include mobile >=44px tap targets
+    // All footer anchor links include mobile >=44px tap targets (including /changelog)
     const linkMatches = footerHtml.match(/<a[^>]*>/g) || [];
-    expect(linkMatches.length).toBe(8);
+    expect(linkMatches.length).toBe(9);
     for (const linkTag of linkMatches) {
       expect(linkTag).toContain('max-md:min-h-11');
       expect(linkTag).toContain('max-md:min-w-11');

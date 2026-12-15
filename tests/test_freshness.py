@@ -24,7 +24,7 @@ from src.extraction.freshness import (
 from src.safety.db_safety import UnsafeDatabasePathError
 from src.storage.company_board_registry import CompanyBoardRegistry
 
-REF_NOW = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
+REF_NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _days_ago(days: int) -> datetime:

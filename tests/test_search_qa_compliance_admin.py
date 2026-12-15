@@ -239,8 +239,8 @@ def test_observability_health_summary_webhooks_admin_endpoints_and_compliance_ta
     wh_res = asyncio.run(
         send_discord_or_telegram_alert(
             digest,
-            discord_webhook_url="https://discord.com/api/webhooks/1/test",
-            telegram_bot_token="123:abc",
+            discord_webhook_url="https://example.invalid/mock-webhook",
+            telegram_bot_token="mock-bot-token",
             telegram_chat_id="999",
             transport=httpx.MockTransport(wh_handler),
         )

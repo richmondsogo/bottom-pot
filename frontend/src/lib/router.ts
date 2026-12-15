@@ -5,6 +5,7 @@ export type AppRoute =
   | 'sources'
   | 'about'
   | 'contact'
+  | 'changelog'
   | 'privacy'
   | 'terms'
   | 'admin';
@@ -18,6 +19,7 @@ export function resolveRoute(pathname: string, search = ''): AppRoute {
   if (cleanPath === '/sources') return 'sources';
   if (cleanPath === '/about') return 'about';
   if (cleanPath === '/contact') return 'contact';
+  if (cleanPath === '/changelog') return 'changelog';
   if (cleanPath === '/privacy') return 'privacy';
   if (cleanPath === '/terms') return 'terms';
   if (cleanPath === '/app' || cleanPath === '/search') return 'search';
@@ -48,6 +50,8 @@ export function routeToPath(route: AppRoute): string {
       return '/about';
     case 'contact':
       return '/contact';
+    case 'changelog':
+      return '/changelog';
     case 'privacy':
       return '/privacy';
     case 'terms':

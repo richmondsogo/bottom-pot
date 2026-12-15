@@ -210,7 +210,7 @@ export const FooterFlickeringGrid: React.FC<FooterFlickeringGridProps> = ({ colo
     <div
       aria-hidden="true"
       data-testid="footer-flickering-grid"
-      className="pointer-events-none select-none absolute inset-0 overflow-hidden z-0 opacity-[0.37]"
+      className="pointer-events-none select-none absolute inset-0 overflow-hidden z-0 opacity-[0.49]"
       style={maskStyle}
     >
       {prefersReducedMotion || useCappedCanvas ? (
@@ -220,7 +220,7 @@ export const FooterFlickeringGrid: React.FC<FooterFlickeringGridProps> = ({ colo
           squareSize={2}
           gridGap={7}
           flickerChance={0.14}
-          maxOpacity={0.22}
+          maxOpacity={0.34}
         />
       ) : (
         <FlickeringGrid
@@ -229,7 +229,7 @@ export const FooterFlickeringGrid: React.FC<FooterFlickeringGridProps> = ({ colo
           gridGap={7}
           flickerChance={0.14}
           color={effectiveColor}
-          maxOpacity={0.22}
+          maxOpacity={0.34}
         />
       )}
     </div>
