@@ -107,7 +107,9 @@ def test_single_job_schema_and_thinking_budget_zero_enforcement():
 
     job = _make_job()
     req_body = build_single_job_request_body(job)
-    assert req_body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert req_body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    req_body_25 = build_single_job_request_body(job, model="gemini-2.5-flash-lite")
+    assert req_body_25["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
     assert req_body["generationConfig"]["responseSchema"] == SINGLE_JOB_RESPONSE_SCHEMA
     assert "Equal Opportunity Employer" not in req_body["contents"][0]["parts"][0]["text"]
 

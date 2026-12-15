@@ -16,7 +16,14 @@ from typing import Any
 from src.core.exceptions import SafetyError
 from src.storage.db_conn import DB_ERRORS
 
-RSS_FEED_PROVIDERS: tuple[str, ...] = ("rss", "feed", "atom")
+RSS_FEED_PROVIDERS: tuple[str, ...] = (
+    "rss",
+    "feed",
+    "atom",
+    "myjobmag",
+    "hotnigerianjobs",
+    "generic_rss",
+)
 
 
 def _safe_delete_optional_table(conn: Any, savepoint: str, sql: str, params: tuple[Any, ...]) -> int:
@@ -56,6 +63,18 @@ def prune_neon_storage(
     cache_cutoff = ts - max(1, int(cache_ttl_days)) * 86400.0
     state_cutoff = ts - max(1, int(state_ttl_days)) * 86400.0
 
+    # Collect canonical URLs of expiring/deleted rows for Push Indexing URL_DELETED notifications
+    from src.api.seo_pages import canonical_job_url_for_fields
+
+    deleted_urls: list[str] = []
+    unseen_preview = conn.execute(
+        "SELECT job_id, company_name, title FROM monitored_jobs "
+        "WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        (unseen_cutoff,),
+    ).fetchall()
+    for jid, comp, ttl in unseen_preview:
+        deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
+
     # 1. Prune inactive/unseen monitored_jobs > 7 days
     cur_unseen = conn.execute(
         "DELETE FROM monitored_jobs WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
@@ -65,6 +84,14 @@ def prune_neon_storage(
 
     # 2. Prune RSS/feed jobs > 21-day TTL or past closing_date
     marks = ",".join("?" for _ in RSS_FEED_PROVIDERS)
+    rss_ttl_preview = conn.execute(
+        f"SELECT job_id, company_name, title FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        (*RSS_FEED_PROVIDERS, rss_cutoff),
+    ).fetchall()
+    for jid, comp, ttl in rss_ttl_preview:
+        deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
+
     cur_rss_ttl = conn.execute(
         f"DELETE FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
         "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
@@ -74,12 +101,12 @@ def prune_neon_storage(
 
     # Also check RSS rows with explicit closing_date in canonical_json
     rss_rows = conn.execute(
-        f"SELECT job_id, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        f"SELECT job_id, company_name, title, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
         "AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
         RSS_FEED_PROVIDERS,
     ).fetchall()
     expired_rss_ids: list[str] = []
-    for jid, raw_json in rss_rows:
+    for jid, comp, ttl, raw_json in rss_rows:
         try:
             payload = json.loads(raw_json)
         except ValueError:
@@ -89,6 +116,7 @@ def prune_neon_storage(
             try:
                 if date.fromisoformat(closing.strip()) < today:
                     expired_rss_ids.append(str(jid))
+                    deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
             except ValueError:
                 continue
     for jid in expired_rss_ids:
@@ -115,4 +143,32 @@ def prune_neon_storage(
         "pruned_rss_jobs": pruned_rss,
         "pruned_cache_rows": pruned_cache,
         "pruned_state_rows": pruned_states,
+        "deleted_urls": list(dict.fromkeys(deleted_urls)),
     }
+
+
+async def prune_neon_and_notify_deleted(
+    conn: Any,
+    *,
+    now: float | None = None,
+    unseen_days: int = 7,
+    rss_ttl_days: int = 21,
+    transport: Any = None,
+) -> dict[str, Any]:
+    """Prune expired/unseen jobs and push ``URL_DELETED`` to Google Indexing API & IndexNow."""
+    from src.api.push_indexing import notify_job_urls
+
+    result = prune_neon_storage(
+        conn,
+        now=now,
+        unseen_days=unseen_days,
+        rss_ttl_days=rss_ttl_days,
+    )
+    deleted_urls = result.get("deleted_urls") or []
+    if deleted_urls:
+        result["push_indexing"] = await notify_job_urls(
+            deleted_urls,
+            action="URL_DELETED",
+            transport=transport,
+        )
+    return result

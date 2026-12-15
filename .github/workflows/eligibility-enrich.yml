@@ -1,15 +1,15 @@
 name: Eligibility Enrichment
 
 # Isolated from board-monitor.yml on purpose: a Gemini outage or quota hit must never affect board polling.
+# Runs directly against Neon DATABASE_URL when configured (zero Vercel 300s timeout).
 on:
   schedule:
-    # Burst cron every 4 hours off-the-hour (:23) to minimize Neon Free Tier CU wakeups
-    # and avoid colliding with board-monitor.yml (17 */2).
+    # Burst cron every 4 hours off-the-hour (:23) to minimize Neon Free Tier CU wakeups.
     - cron: '23 */4 * * *'
   workflow_dispatch:
     inputs:
       max_runs:
-        description: 'Maximum sequential enrichment calls to the endpoint'
+        description: 'Maximum sequential enrichment batches per workflow run'
         required: false
         default: '6'
 
@@ -20,20 +20,51 @@ concurrency:
 jobs:
   enrich-eligibility:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Never mark the repo red because of an upstream model/quota problem.
     continue-on-error: true
     steps:
-      - name: Trigger Vercel /api/cron/enrich-eligibility
+      - name: Checkout repository
+        if: ${{ secrets.DATABASE_URL != '' }}
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: ${{ secrets.DATABASE_URL != '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        if: ${{ secrets.DATABASE_URL != '' }}
+        run: pip install -r requirements.txt
+
+      - name: Run Universal Eligibility Enricher directly against Neon DATABASE_URL
+        if: ${{ secrets.DATABASE_URL != '' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          GOOGLE_INDEXING_ACCESS_TOKEN: ${{ secrets.GOOGLE_INDEXING_ACCESS_TOKEN }}
+          INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
+          MAX_RUNS: ${{ inputs.max_runs || '6' }}
+        run: |
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "GEMINI_API_KEY unset: running maintenance/reaper/pruning only."
+          fi
+          python -m src.monitoring.eligibility_enricher --max-runs "${MAX_RUNS}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Fallback to Vercel /api/cron/enrich-eligibility when DATABASE_URL secret is unset
+        if: ${{ secrets.DATABASE_URL == '' }}
         env:
           BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           MAX_RUNS: ${{ inputs.max_runs || '6' }}
         run: |
           if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
-            echo "Skipping eligibility enrichment: set BOTTOM_POT_URL and CRON_SECRET first."
+            echo "Skipping eligibility enrichment: set DATABASE_URL (preferred) or BOTTOM_POT_URL + CRON_SECRET."
             exit 0
           fi
-          echo "### Eligibility enrichment" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           run=1
           while [ "$run" -le "$MAX_RUNS" ]; do
             resp="$(curl -sS --max-time 280 -X POST \
@@ -45,7 +76,7 @@ jobs:
           try:
               d = json.loads(sys.argv[1])
           except Exception:
-              sys.exit(0)  # unparseable: stop looping
+              sys.exit(0)
           stop = (
               d.get("skipped") or d.get("rate_limited") or d.get("budget_exhausted")
               or d.get("circuit_open") or d.get("thinking_violation")

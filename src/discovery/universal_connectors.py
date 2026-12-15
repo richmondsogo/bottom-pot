@@ -1,0 +1,678 @@
+"""Reusable config-driven Universal Connectors (Generic RSS + Generic Sitemap/JSON-LD).
+
+Powers:
+- Stage 2: Background RSS discovery + single detail-page hydration for MyJobMag & HotNigerianJobs
+  (with 21-day TTL or explicit closing_date expiration via ``neon_retention.py``) and
+  Jobberman ``@graph`` ``JobPosting`` JSON-LD resolution.
+- Stage 4: Config-driven onboarding of French healthcare boards, Canadian creative/media
+  boards, and regional job aggregators without writing custom per-site scrapers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import urllib.parse
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+from bs4 import BeautifulSoup
+from loguru import logger
+
+from src.core.models import JobEligibility, JobListing, JobSalary
+from src.extraction.eligibility_extractor import extract_eligibility
+from src.safety.url_safety import is_safe_public_https_url_async
+
+
+def build_job_eligibility(job: JobListing) -> JobEligibility:
+    """Compute conservative deterministic eligibility for a newly ingested JobListing."""
+    elig = extract_eligibility(
+        provider=job.provider or "unknown",
+        work_model=job.work_model,
+        location=job.location,
+        description=job.description,
+    )
+    return elig if elig is not None else JobEligibility()
+
+_CLOSING_DATE_RE = re.compile(
+    r"(?:application\s+closing\s+date|closing\s+date|application\s+deadline|deadline|valid\s*through)"
+    r"\s*[:\-]?\s*([A-Za-z0-9,/\-\s]{6,32})",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+_DMY_MONTH_RE = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+"
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"[,]?\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+_MDY_MONTH_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_SAFE_USER_AGENT = "Mozilla/5.0 (compatible; BottomPotBot/1.0; +https://bottom-pot-puce.vercel.app)"
+
+
+def _parse_human_date(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    m_iso = _ISO_DATE_RE.search(text)
+    if m_iso:
+        try:
+            return date.fromisoformat(m_iso.group(1)).isoformat()
+        except ValueError:
+            pass
+    m_dmy = _DMY_MONTH_RE.search(text)
+    if m_dmy:
+        day, mon, yr = int(m_dmy.group(1)), _MONTH_MAP.get(m_dmy.group(2)[:3].lower(), 0), int(m_dmy.group(3))
+        if mon:
+            try:
+                return date(yr, mon, day).isoformat()
+            except ValueError:
+                pass
+    m_mdy = _MDY_MONTH_RE.search(text)
+    if m_mdy:
+        mon, day, yr = _MONTH_MAP.get(m_mdy.group(1)[:3].lower(), 0), int(m_mdy.group(2)), int(m_mdy.group(3))
+        if mon:
+            try:
+                return date(yr, mon, day).isoformat()
+            except ValueError:
+                pass
+    return None
+
+
+def extract_closing_date(text: str | None) -> str | None:
+    """Extract an ISO YYYY-MM-DD closing/deadline date from posting prose."""
+    if not text:
+        return None
+    for m in _CLOSING_DATE_RE.finditer(text):
+        parsed = _parse_human_date(m.group(1))
+        if parsed:
+            return parsed
+    return None
+
+
+def _clean_html_to_text(raw_html: str | None) -> str:
+    if not raw_html:
+        return ""
+    soup = BeautifulSoup(raw_html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "iframe", "nav", "footer"]):
+        tag.decompose()
+    lines = [ln.strip() for ln in soup.get_text("\n").splitlines() if ln.strip()]
+    return "\n".join(lines)
+
+
+def _iter_jsonld_nodes(obj: Any) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+    if isinstance(obj, dict):
+        nodes.append(obj)
+        graph = obj.get("@graph")
+        if isinstance(graph, list):
+            for item in graph:
+                nodes.extend(_iter_jsonld_nodes(item))
+    elif isinstance(obj, list):
+        for item in obj:
+            nodes.extend(_iter_jsonld_nodes(item))
+    return nodes
+
+
+def _resolve_ref(val: Any, id_index: dict[str, dict[str, Any]]) -> Any:
+    if isinstance(val, dict) and "@id" in val and len(val) <= 2:
+        ref = id_index.get(str(val["@id"]))
+        if ref:
+            return ref
+    return val
+
+
+def _extract_domain(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower().strip()
+        if host.startswith("www."):
+            host = host[4:]
+        return host or None
+    except ValueError:
+        return None
+
+
+def _extract_salary_from_jsonld(raw_sal: Any) -> tuple[str | None, JobSalary | None]:
+    if not isinstance(raw_sal, dict):
+        return None, None
+    currency = str(raw_sal.get("currency") or "").strip().upper() or None
+    val = raw_sal.get("value")
+    min_v: float | None = None
+    max_v: float | None = None
+    period: str | None = None
+    if isinstance(val, dict):
+        for k, target in (("minValue", "min"), ("maxValue", "max"), ("value", "single")):
+            raw_num = val.get(k)
+            if raw_num is not None:
+                try:
+                    num = float(raw_num)
+                except (ValueError, TypeError):
+                    continue
+                if target == "min":
+                    min_v = num
+                elif target == "max":
+                    max_v = num
+                elif min_v is None:
+                    min_v = num
+                    max_v = num
+        unit = str(val.get("unitText") or "").strip().lower()
+        unit_map = {"year": "year", "month": "month", "week": "week", "day": "day", "hour": "hour"}
+        period = unit_map.get(unit)
+    if min_v is None and max_v is None:
+        return None, None
+    lo = min_v if min_v is not None else max_v
+    hi = max_v if max_v is not None else min_v
+    raw_txt = f"{currency or ''} {int(lo):,}" + (f" - {int(hi):,}" if hi and hi != lo else "")
+    if period:
+        raw_txt = f"{raw_txt}/{period}"
+    raw_txt = raw_txt.strip()
+    return raw_txt, JobSalary(minimum=lo, maximum=hi, currency=currency, period=period, raw=raw_txt)
+
+
+def extract_job_posting_jsonld(html_text: str, page_url: str = "") -> dict[str, Any] | None:
+    """Extract normalized ground-truth fields from schema.org ``JobPosting`` JSON-LD.
+
+    Handles both standalone ``JobPosting`` blocks and ``@graph`` documents with
+    ``@id`` references (such as Jobberman's ``hiringOrganization: {"@id": ...}``).
+    """
+    if not html_text:
+        return None
+    soup = BeautifulSoup(html_text, "html.parser")
+    all_nodes: list[dict[str, Any]] = []
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.IGNORECASE)}):
+        raw_body = (script.string or script.get_text() or "").strip()
+        if not raw_body:
+            continue
+        try:
+            parsed = json.loads(raw_body)
+        except ValueError:
+            continue
+        all_nodes.extend(_iter_jsonld_nodes(parsed))
+
+    id_index: dict[str, dict[str, Any]] = {
+        str(n["@id"]): n for n in all_nodes if isinstance(n, dict) and n.get("@id")
+    }
+    job_node: dict[str, Any] | None = None
+    for n in all_nodes:
+        t = n.get("@type")
+        if t == "JobPosting" or (isinstance(t, list) and "JobPosting" in t):
+            job_node = n
+            break
+    if job_node is None:
+        return None
+
+    org = _resolve_ref(job_node.get("hiringOrganization"), id_index)
+    company = None
+    company_domain = None
+    if isinstance(org, dict):
+        company = str(org.get("name") or "").strip() or None
+        company_domain = _extract_domain(str(org.get("sameAs") or org.get("url") or ""))
+    elif isinstance(org, str):
+        company = org.strip() or None
+
+    # Location extraction
+    loc_parts: list[str] = []
+    raw_locs = job_node.get("jobLocation")
+    if isinstance(raw_locs, dict):
+        raw_locs = [raw_locs]
+    if isinstance(raw_locs, list):
+        for loc_item in raw_locs:
+            loc_obj = _resolve_ref(loc_item, id_index)
+            if not isinstance(loc_obj, dict):
+                continue
+            addr = _resolve_ref(loc_obj.get("address"), id_index)
+            if isinstance(addr, dict):
+                parts = [
+                    str(addr.get(k) or "").strip()
+                    for k in ("addressLocality", "addressRegion", "addressCountry")
+                    if addr.get(k)
+                ]
+                if parts:
+                    loc_parts.append(", ".join(parts))
+            elif isinstance(addr, str) and addr.strip():
+                loc_parts.append(addr.strip())
+
+    # Remote / applicantLocationRequirements
+    job_loc_type = str(job_node.get("jobLocationType") or "").strip().upper()
+    work_model: str | None = "remote" if job_loc_type == "TELECOMMUTE" else None
+    alr = job_node.get("applicantLocationRequirements")
+    alr_names: list[str] = []
+    if isinstance(alr, dict):
+        alr = [alr]
+    if isinstance(alr, list):
+        for item in alr:
+            resolved = _resolve_ref(item, id_index)
+            if isinstance(resolved, dict) and resolved.get("name"):
+                alr_names.append(str(resolved["name"]).strip())
+            elif isinstance(resolved, str) and resolved.strip():
+                alr_names.append(resolved.strip())
+    if work_model == "remote" and not loc_parts:
+        loc_parts = [f"Remote ({', '.join(alr_names)})"] if alr_names else ["Remote"]
+
+    emp_raw = job_node.get("employmentType")
+    if isinstance(emp_raw, list) and emp_raw:
+        emp_raw = emp_raw[0]
+    emp_str = str(emp_raw or "").strip().lower().replace("_", "-") or None
+
+    desc_clean = _clean_html_to_text(str(job_node.get("description") or ""))
+    sal_text, sal_obj = _extract_salary_from_jsonld(job_node.get("baseSalary"))
+    closing_iso = _parse_human_date(str(job_node.get("validThrough") or "")) or extract_closing_date(desc_clean)
+
+    return {
+        "title": str(job_node.get("title") or "").strip() or None,
+        "company": company,
+        "company_domain": company_domain,
+        "location": "; ".join(dict.fromkeys(loc_parts)) if loc_parts else None,
+        "work_model": work_model,
+        "employment_type": emp_str,
+        "description": desc_clean or None,
+        "posted_at": str(job_node.get("datePosted") or "").strip() or None,
+        "closing_date": closing_iso,
+        "salary": sal_text,
+        "salary_obj": sal_obj,
+        "apply_url": str(job_node.get("url") or page_url or "").strip() or None,
+        "applicant_locations": alr_names,
+    }
+
+
+def _parse_feed_datetime(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = raw.strip()
+    try:
+        return parsedate_to_datetime(s).astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return _parse_human_date(s)
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _deterministic_job_id(source_id: str, url: str) -> str:
+    digest = hashlib.sha256(f"{source_id}:{url}".encode("utf-8")).hexdigest()[:16]
+    return f"{source_id}:{digest}"
+
+
+@dataclass(frozen=True)
+class RssFeedConfig:
+    """Configuration for one RSS 2.0 / Atom job feed."""
+
+    source_id: str
+    feed_url: str
+    provider_name: str = "generic_rss"
+    default_country: str | None = None
+    category_hint: str | None = None
+    language_hint: str | None = None
+    hydrate_detail: bool = True
+    max_items_per_run: int = 40
+    ttl_days: int = 21
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class SitemapJsonLdConfig:
+    """Configuration for one XML Sitemap + schema.org JobPosting JSON-LD board."""
+
+    source_id: str
+    sitemap_url: str
+    provider_name: str = "generic_sitemap"
+    url_include_regex: str = r"/(?:jobs?|careers?|listings?|offres?|emplois?)/"
+    url_exclude_regex: str = r"(?:/tag/|/category/|/page/\d+)"
+    default_country: str | None = None
+    category_hint: str | None = None
+    max_urls_per_run: int = 40
+    max_age_days: int = 14
+    enabled: bool = False
+
+
+def parse_rss_or_atom_xml(xml_bytes: bytes | str) -> list[dict[str, str]]:
+    """Parse RSS 2.0 or Atom XML into lightweight ``{title, link, summary, published}`` items."""
+    raw_bytes = xml_bytes.encode("utf-8", errors="replace") if isinstance(xml_bytes, str) else xml_bytes
+    root = ET.fromstring(raw_bytes)
+    items: list[dict[str, str]] = []
+
+    for elem in root.iter():
+        tag = _strip_ns(elem.tag).lower()
+        if tag not in ("item", "entry"):
+            continue
+        title = ""
+        link = ""
+        summary = ""
+        published = ""
+        company = ""
+        for child in elem:
+            ctag = _strip_ns(child.tag).lower()
+            text = (child.text or "").strip()
+            if ctag == "title" and not title:
+                title = text
+            elif ctag == "link":
+                href = (child.attrib.get("href") or text).strip()
+                if href and not link:
+                    link = href
+            elif ctag in ("description", "summary", "content") and not summary:
+                summary = text
+            elif ctag in ("pubdate", "published", "updated", "date") and not published:
+                published = text
+            elif ctag in ("author", "creator", "company") and not company:
+                company = text
+        if title and link:
+            items.append(
+                {
+                    "title": title,
+                    "link": link,
+                    "summary": summary,
+                    "published": published,
+                    "company": company,
+                }
+            )
+    return items
+
+
+def _split_title_company(raw_title: str, fallback_company: str | None = None) -> tuple[str, str]:
+    clean = re.sub(r"\s+", " ", (raw_title or "").strip())
+    if fallback_company and fallback_company.strip():
+        return clean, fallback_company.strip()
+    m = re.match(r"^(.+?)\s+at\s+([^|\-\u2013\u2014]+)$", clean, re.IGNORECASE)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return clean, "Unknown Company"
+
+
+class GenericRssConnector:
+    """Reusable RSS 2.0 / Atom connector with optional single detail-page hydration."""
+
+    def __init__(self, config: RssFeedConfig, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.config = config
+        self._transport = transport
+
+    async def fetch_jobs(
+        self,
+        *,
+        known_urls: set[str] | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[JobListing]:
+        if not self.config.enabled:
+            return []
+        known = known_urls or set()
+        headers = {"User-Agent": _SAFE_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
+        own_client = client is None
+        if own_client:
+            kwargs: dict[str, Any] = {"headers": headers, "follow_redirects": True, "timeout": 20.0}
+            if self._transport is not None:
+                kwargs["transport"] = self._transport
+            client = httpx.AsyncClient(**kwargs)
+
+        try:
+            if self._transport is None and not await is_safe_public_https_url_async(self.config.feed_url):
+                raise ValueError(f"Unsafe feed URL: {self.config.feed_url}")
+            resp = await client.get(self.config.feed_url)
+            if resp.status_code >= 400:
+                logger.warning(f"[rss:{self.config.source_id}] feed HTTP {resp.status_code}")
+                return []
+            feed_items = parse_rss_or_atom_xml(resp.content)
+            candidates = [it for it in feed_items if it["link"] not in known][: self.config.max_items_per_run]
+
+            sem = asyncio.Semaphore(4)
+
+            async def _build_one(item: dict[str, str]) -> JobListing | None:
+                url = item["link"]
+                title, company = _split_title_company(item["title"], item.get("company"))
+                desc = _clean_html_to_text(item.get("summary"))
+                posted_at = _parse_feed_datetime(item.get("published"))
+                location = self.config.default_country
+                work_model: str | None = None
+                employment_type: str | None = None
+                salary: str | None = None
+                salary_obj: JobSalary | None = None
+                company_domain: str | None = None
+                closing_date = extract_closing_date(desc)
+
+                if self.config.hydrate_detail:
+                    async with sem:
+                        try:
+                            if self._transport is None and not await is_safe_public_https_url_async(url):
+                                raise ValueError(f"Unsafe detail URL: {url}")
+                            dr = await client.get(url)
+                            if dr.status_code < 400 and dr.text:
+                                jld = extract_job_posting_jsonld(dr.text, page_url=url)
+                                if jld:
+                                    title = jld.get("title") or title
+                                    company = jld.get("company") or company
+                                    company_domain = jld.get("company_domain") or company_domain
+                                    desc = jld.get("description") or desc
+                                    location = jld.get("location") or location
+                                    work_model = jld.get("work_model") or work_model
+                                    employment_type = jld.get("employment_type") or employment_type
+                                    posted_at = jld.get("posted_at") or posted_at
+                                    closing_date = jld.get("closing_date") or closing_date
+                                    salary = jld.get("salary") or salary
+                                    salary_obj = jld.get("salary_obj") or salary_obj
+                                else:
+                                    page_text = _clean_html_to_text(dr.text)
+                                    if len(page_text) > len(desc):
+                                        desc = page_text[:12000]
+                                    closing_date = closing_date or extract_closing_date(page_text)
+                        except (httpx.HTTPError, ValueError) as exc:
+                            logger.debug(f"[rss:{self.config.source_id}] detail hydrate skipped {url}: {exc}")
+
+                job = JobListing(
+                    id=_deterministic_job_id(self.config.source_id, url),
+                    title=title,
+                    company=company,
+                    company_domain=company_domain,
+                    location=location,
+                    work_model=work_model,
+                    employment_type=employment_type,
+                    salary=salary,
+                    salary_obj=salary_obj,
+                    description=desc or None,
+                    apply_url=url,
+                    source_url=url,
+                    query_used=self.config.source_id,
+                    ats_source=self.config.provider_name,
+                    posted_at=posted_at,
+                    provider=self.config.provider_name,
+                    data_source="scrape",
+                    scraped_at=datetime.now(timezone.utc),
+                )
+                elig = build_job_eligibility(job)
+                if closing_date:
+                    elig.closing_date = closing_date
+                if self.config.category_hint:
+                    elig.category = self.config.category_hint
+                job.eligibility = elig
+                return job
+
+            built = await asyncio.gather(*(_build_one(it) for it in candidates))
+            return [j for j in built if j is not None]
+        finally:
+            if own_client:
+                await client.aclose()
+
+
+def parse_sitemap_xml(xml_bytes: bytes | str) -> tuple[list[tuple[str, str | None]], list[str]]:
+    """Parse a sitemap ``<urlset>`` or ``<sitemapindex>`` returning ``(urls_with_lastmod, child_sitemaps)``."""
+    raw_bytes = xml_bytes.encode("utf-8", errors="replace") if isinstance(xml_bytes, str) else xml_bytes
+    root = ET.fromstring(raw_bytes)
+    root_tag = _strip_ns(root.tag).lower()
+    urls: list[tuple[str, str | None]] = []
+    children: list[str] = []
+
+    if root_tag == "sitemapindex":
+        for elem in root:
+            if _strip_ns(elem.tag).lower() != "sitemap":
+                continue
+            for child in elem:
+                if _strip_ns(child.tag).lower() == "loc" and (child.text or "").strip():
+                    children.append(child.text.strip())
+        return urls, children
+
+    for elem in root:
+        if _strip_ns(elem.tag).lower() != "url":
+            continue
+        loc = ""
+        lastmod: str | None = None
+        for child in elem:
+            ctag = _strip_ns(child.tag).lower()
+            text = (child.text or "").strip()
+            if ctag == "loc":
+                loc = text
+            elif ctag == "lastmod" and text:
+                lastmod = text
+        if loc:
+            urls.append((loc, lastmod))
+    return urls, children
+
+
+@dataclass
+class SitemapCrawlStats:
+    urls_scanned: int = 0
+    jobs_extracted: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+class GenericSitemapJsonLdConnector:
+    """Reusable XML Sitemap + ``schema.org/JobPosting`` JSON-LD connector."""
+
+    def __init__(
+        self,
+        config: SitemapJsonLdConfig,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.config = config
+        self._transport = transport
+
+    async def fetch_jobs(
+        self,
+        *,
+        known_urls: set[str] | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[JobListing]:
+        if not self.config.enabled:
+            return []
+        known = known_urls or set()
+        inc_re = re.compile(self.config.url_include_regex, re.IGNORECASE)
+        exc_re = re.compile(self.config.url_exclude_regex, re.IGNORECASE) if self.config.url_exclude_regex else None
+        cutoff = datetime.now(timezone.utc).timestamp() - max(1, self.config.max_age_days) * 86400.0
+
+        headers = {"User-Agent": _SAFE_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
+        own_client = client is None
+        if own_client:
+            kwargs: dict[str, Any] = {"headers": headers, "follow_redirects": True, "timeout": 20.0}
+            if self._transport is not None:
+                kwargs["transport"] = self._transport
+            client = httpx.AsyncClient(**kwargs)
+
+        try:
+            url_entries: list[tuple[str, str | None]] = []
+            queue = [self.config.sitemap_url]
+            visited: set[str] = set()
+            while queue and len(visited) < 5:
+                sm_url = queue.pop(0)
+                if sm_url in visited:
+                    continue
+                visited.add(sm_url)
+                if self._transport is None and not await is_safe_public_https_url_async(sm_url):
+                    continue
+                resp = await client.get(sm_url)
+                if resp.status_code >= 400:
+                    continue
+                entries, sub_sitemaps = parse_sitemap_xml(resp.content)
+                url_entries.extend(entries)
+                queue.extend(sub_sitemaps[:4])
+
+            selected: list[str] = []
+            for loc, lastmod in url_entries:
+                if loc in known:
+                    continue
+                if not inc_re.search(loc):
+                    continue
+                if exc_re and exc_re.search(loc):
+                    continue
+                if lastmod:
+                    parsed_iso = _parse_feed_datetime(lastmod)
+                    if parsed_iso:
+                        try:
+                            dt = datetime.fromisoformat(parsed_iso.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            if dt.timestamp() < cutoff:
+                                continue
+                        except ValueError:
+                            pass
+                selected.append(loc)
+                if len(selected) >= self.config.max_urls_per_run:
+                    break
+
+            sem = asyncio.Semaphore(4)
+
+            async def _fetch_one(url: str) -> JobListing | None:
+                async with sem:
+                    try:
+                        if self._transport is None and not await is_safe_public_https_url_async(url):
+                            return None
+                        dr = await client.get(url)
+                        if dr.status_code >= 400 or not dr.text:
+                            return None
+                    except (httpx.HTTPError, ValueError):
+                        return None
+                jld = extract_job_posting_jsonld(dr.text, page_url=url)
+                if not jld or not jld.get("title") or not jld.get("description"):
+                    return None
+                job = JobListing(
+                    id=_deterministic_job_id(self.config.source_id, url),
+                    title=jld["title"],
+                    company=jld.get("company") or "Unknown Company",
+                    company_domain=jld.get("company_domain"),
+                    location=jld.get("location") or self.config.default_country,
+                    work_model=jld.get("work_model"),
+                    employment_type=jld.get("employment_type"),
+                    salary=jld.get("salary"),
+                    salary_obj=jld.get("salary_obj"),
+                    description=jld["description"],
+                    apply_url=jld.get("apply_url") or url,
+                    source_url=url,
+                    query_used=self.config.source_id,
+                    ats_source=self.config.provider_name,
+                    posted_at=jld.get("posted_at"),
+                    provider=self.config.provider_name,
+                    data_source="scrape",
+                    scraped_at=datetime.now(timezone.utc),
+                )
+                elig = build_job_eligibility(job)
+                if jld.get("closing_date"):
+                    elig.closing_date = jld["closing_date"]
+                if self.config.category_hint:
+                    elig.category = self.config.category_hint
+                job.eligibility = elig
+                return job
+
+            built = await asyncio.gather(*(_fetch_one(u) for u in selected))
+            return [j for j in built if j is not None]
+        finally:
+            if own_client:
+                await client.aclose()

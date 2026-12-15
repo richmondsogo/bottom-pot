@@ -21,6 +21,8 @@ from typing import Any
 import httpx
 from loguru import logger
 
+from src.api.push_indexing import notify_job_urls
+from src.api.seo_pages import canonical_job_url_for_fields
 from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.llm_eligibility import (
@@ -330,8 +332,74 @@ async def run_enrichment(
         stats["resolved" if facts.get("scope") != "unstated" else "unstated"] += 1
 
     final_spend = await asyncio.to_thread(_persist_results, registry, updated, cache_rows)
+
+    # Push Indexing trigger for newly published jobs (no-ops cleanly when credentials are unset)
+    published_urls = [
+        canonical_job_url_for_fields(jid, job.company, job.title)
+        for jid, job, _chash, _lane, _tier, target_state in updated
+        if target_state == "published"
+    ]
+    if published_urls:
+        try:
+            idx_res = await notify_job_urls(published_urls, action="URL_UPDATED")
+            stats["push_indexing"] = idx_res
+        except httpx.HTTPError as exc:
+            logger.warning(f"[llm-elig] push indexing notify failed: {type(exc).__name__}")
+
     stats["month_spent_usd"] = final_spend["month_spent_usd"]
     stats["day_spent_usd"] = final_spend["day_spent_usd"]
     stats["jobs_updated"] = len(updated)
     stats["duration_ms"] = int((time.monotonic() - started) * 1000)
     return stats
+
+
+def main() -> None:
+    """CLI entrypoint for GitHub Actions direct Neon execution (no Vercel 300s timeout)."""
+    import argparse
+    import json
+    import os
+    import secrets
+
+    from src.safety.db_safety import cli_operational_runtime
+    from src.storage.company_board_registry import CompanyBoardRegistry
+
+    parser = argparse.ArgumentParser(description="Bottom Pot Universal Eligibility Enricher")
+    parser.add_argument("--max-runs", type=int, default=6, help="Sequential enrichment batches per run")
+    parser.add_argument(
+        "--allow-operational-db",
+        action="store_true",
+        help="Explicitly authorize opening operational SQLite outside test contexts.",
+    )
+    args = parser.parse_args()
+
+    with cli_operational_runtime(
+        "src.monitoring.eligibility_enricher:main",
+        allow_operational_db=args.allow_operational_db,
+    ):
+        registry = CompanyBoardRegistry()
+        holder_id = f"gh-enrich-{os.getpid()}-{secrets.token_hex(4)}"
+        if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=600.0):
+            print(json.dumps({"ok": True, "skipped": "lease_busy"}))
+            return
+        try:
+            runs = []
+            for _ in range(max(1, args.max_runs)):
+                res = asyncio.run(run_enrichment(registry))
+                runs.append(res)
+                if (
+                    res.get("skipped")
+                    or res.get("rate_limited")
+                    or res.get("budget_exhausted")
+                    or res.get("circuit_open")
+                    or res.get("thinking_violation")
+                    or int(res.get("candidates") or 0) == 0
+                    or int(res.get("llm_calls") or 0) == 0
+                ):
+                    break
+            print(json.dumps({"ok": True, "runs": len(runs), "summary": runs[-1] if runs else {}}, default=str))
+        finally:
+            registry.release_lease("eligibility_enricher", holder_id)
+
+
+if __name__ == "__main__":
+    main()
