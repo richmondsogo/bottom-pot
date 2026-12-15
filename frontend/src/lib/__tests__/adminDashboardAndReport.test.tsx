@@ -83,18 +83,20 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
 
     const html = renderToStaticMarkup(<ChangelogPage onNavigate={() => {}} />);
     expect(html).toContain('data-testid="changelog-page"');
-    expect(html).toContain('Changelog.');
+    expect(html).toContain('Changelog');
+    expect(html).toContain('Product updates');
+    expect(html).toContain('Full history');
     expect(html).toContain('Start searching');
     expect(html).not.toContain('\u2014');
     expect(html).not.toMatch(/github/i);
   });
 
-  it('renders spiced-up ContactPage with topic shortcuts, takedown link, and all compliance invariants', () => {
+  it('renders clean editorial ContactPage with pre-filled shortcuts, takedown link, and all compliance invariants', () => {
     const html = renderToStaticMarkup(<ContactPage onNavigate={() => {}} />);
     expect(html).toContain('data-testid="contact-page"');
     expect(html).toContain('data-testid="contact-direct-email"');
     expect(html).toContain('Get in touch.');
-    expect(html).toContain('Quick pre-filled subject starter');
+    expect(html).toContain('Common reasons to write');
     expect(html).toContain('Report a broken link');
     expect(html).toContain('Wrong country label');
     expect(html).toContain('Suggest a hiring board');
