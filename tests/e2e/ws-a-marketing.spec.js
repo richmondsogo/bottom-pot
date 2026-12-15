@@ -365,14 +365,20 @@ test.describe('WS-A Marketing Pages, Footer, Contact, and Analytics Guard', () =
     const sitemapRes = await request.get('/sitemap.xml');
     expect(sitemapRes.status()).toBe(200);
     const sitemapText = await sitemapRes.text();
+    expect(sitemapText).toContain('<sitemapindex');
+    expect(sitemapText).toContain(`${origin}/sitemaps/pages.xml`);
+
+    const pagesSitemapRes = await request.get('/sitemaps/pages.xml');
+    expect(pagesSitemapRes.status()).toBe(200);
+    const pagesSitemapText = await pagesSitemapRes.text();
     for (const entry of expectedRoutes) {
       const expectedLoc = entry.path === '/' ? `${origin}/` : `${origin}${entry.path}`;
       if (entry.inSitemap) {
-        expect(sitemapText).toContain(`<loc>${expectedLoc}</loc>`);
+        expect(pagesSitemapText).toContain(`<loc>${expectedLoc}</loc>`);
       } else {
-        expect(sitemapText).not.toContain(`<loc>${expectedLoc}</loc>`);
+        expect(pagesSitemapText).not.toContain(`<loc>${expectedLoc}</loc>`);
       }
     }
-    expect(sitemapText).not.toMatch(/<loc>[^<]*\?/);
+    expect(pagesSitemapText).not.toMatch(/<loc>[^<]*\?/);
   });
 });

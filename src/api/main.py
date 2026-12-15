@@ -25,6 +25,7 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
+    RedirectResponse,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
@@ -36,12 +37,31 @@ from slowapi.util import get_remote_address
 from src.api.allowlist import USER_JOB_FIELDS, serialize_event_for_user
 from src.api.auth import AdminLoginRequest, create_session_token, verify_admin_cookie
 from src.api.crawler_seo import (
+    build_ai_robots_txt,
     extract_request_host,
     is_ai_crawler,
     is_vercel_app_host,
     render_crawler_page,
     render_llms_txt,
     resolve_site_origin,
+)
+from src.api.seo_pages import (
+    build_hubs_sitemap_xml,
+    build_jobs_sitemap_xml,
+    build_leaf_job_path,
+    build_pages_sitemap_xml,
+    build_sitemap_index_xml,
+    find_similar_live_jobs,
+    is_job_expired,
+    parse_role_hub_slug,
+    query_company_hub_jobs,
+    query_role_hub_jobs,
+    render_hub_page_html,
+    render_hub_page_markdown,
+    render_leaf_job_html,
+    render_leaf_job_markdown,
+    resolve_job_by_short_id,
+    slugify,
 )
 from src.core.countries import normalize_country_code
 from src.core.exceptions import SafetyError
@@ -274,14 +294,253 @@ async def serve_llms_txt(request: Request):
     )
 
 
+def _read_vite_shell_template() -> str | None:
+    for candidate in (frontend_dir / "index.html", dist_dir / "index.html"):
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    return None
+
+
+def _wants_markdown(request: Request) -> bool:
+    accept = request.headers.get("accept", "").lower()
+    return "text/markdown" in accept
+
+
 @app.get("/robots.txt")
-async def serve_robots():
-    return _public_static_file_response("robots.txt")
+async def serve_robots(request: Request):
+    return PlainTextResponse(
+        content=build_ai_robots_txt(resolve_site_origin(request)),
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
 
 
 @app.get("/sitemap.xml")
-async def serve_sitemap():
-    return _public_static_file_response("sitemap.xml")
+async def serve_sitemap(request: Request):
+    xml = await call_storage_offload(
+        board_registry, build_sitemap_index_xml, board_registry, resolve_site_origin(request)
+    )
+    return Response(
+        content=xml,
+        media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
+@app.get("/sitemaps/pages.xml")
+async def serve_pages_sitemap(request: Request):
+    return Response(
+        content=build_pages_sitemap_xml(resolve_site_origin(request)),
+        media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
+@app.get("/sitemaps/hubs.xml")
+async def serve_hubs_sitemap(request: Request):
+    xml = await call_storage_offload(
+        board_registry, build_hubs_sitemap_xml, board_registry, resolve_site_origin(request)
+    )
+    return Response(
+        content=xml,
+        media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
+@app.get("/sitemaps/jobs-{page}.xml")
+async def serve_jobs_sitemap_shard(request: Request, page: int):
+    if page < 1:
+        raise HTTPException(status_code=404, detail="Not found")
+    xml = await call_storage_offload(
+        board_registry,
+        build_jobs_sitemap_xml,
+        board_registry,
+        resolve_site_origin(request),
+        page,
+    )
+    return Response(
+        content=xml,
+        media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
+@app.get("/jobs/{short_id}.md")
+async def serve_job_markdown(request: Request, short_id: str):
+    job, db_status = await call_storage_offload(
+        board_registry, resolve_job_by_short_id, board_registry, short_id
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    expired = is_job_expired(job, db_status=db_status)
+    return PlainTextResponse(
+        content=render_leaf_job_markdown(
+            job, site_origin=resolve_site_origin(request), is_expired=expired
+        ),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"},
+    )
+
+
+@app.get("/jobs/{company_slug}/{title_and_short_id}")
+async def serve_leaf_job_page(request: Request, company_slug: str, title_and_short_id: str):
+    short_id = (
+        title_and_short_id.rsplit("-", 1)[-1]
+        if "-" in title_and_short_id
+        else title_and_short_id
+    )
+    job, db_status = await call_storage_offload(
+        board_registry, resolve_job_by_short_id, board_registry, short_id
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    canonical_path = build_leaf_job_path(job)
+    requested_path = f"/jobs/{company_slug}/{title_and_short_id}"
+    if requested_path != canonical_path:
+        return RedirectResponse(url=canonical_path, status_code=301)
+
+    origin = resolve_site_origin(request)
+    expired = is_job_expired(job, db_status=db_status)
+    if _wants_markdown(request):
+        return PlainTextResponse(
+            content=render_leaf_job_markdown(job, site_origin=origin, is_expired=expired),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Vary": "Accept",
+                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+            },
+        )
+
+    similar_jobs = (
+        await call_storage_offload(board_registry, find_similar_live_jobs, board_registry, job, limit=5)
+        if expired
+        else []
+    )
+    rendered = render_leaf_job_html(
+        job,
+        template_html=_read_vite_shell_template(),
+        site_origin=origin,
+        is_expired=expired,
+        similar_jobs=similar_jobs,
+    )
+    headers = {
+        "Vary": "Accept",
+        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+    }
+    if expired:
+        headers["X-Robots-Tag"] = "noindex, follow"
+    return HTMLResponse(content=rendered, headers=headers)
+
+
+@app.get("/roles/{hub_slug}")
+async def serve_role_hub_page(request: Request, hub_slug: str):
+    parsed = parse_role_hub_slug(hub_slug)
+    if parsed is None:
+        raise HTTPException(status_code=404, detail="Hub not found")
+    jobs = await call_storage_offload(board_registry, query_role_hub_jobs, board_registry, parsed)
+    prefix = "Remote " if parsed.remote_only else ""
+    visa = "Visa-Sponsored " if parsed.visa_only else ""
+    heading = f"{visa}{prefix}{parsed.category_label} Jobs in {parsed.geo_label}"
+    subject = f"{visa.lower()}{prefix.lower()}{parsed.category_label.lower()} roles"
+    canonical_path = f"/roles/{parsed.slug}"
+    origin = resolve_site_origin(request)
+
+    if _wants_markdown(request):
+        return PlainTextResponse(
+            content=render_hub_page_markdown(
+                heading=heading,
+                subject=subject,
+                canonical_path=canonical_path,
+                jobs=jobs,
+                target_country=parsed.country_code,
+                site_origin=origin,
+            ),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Vary": "Accept",
+                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+            },
+        )
+
+    rendered, is_thin = render_hub_page_html(
+        heading=heading,
+        subject=subject,
+        canonical_path=canonical_path,
+        jobs=jobs,
+        target_country=parsed.country_code,
+        template_html=_read_vite_shell_template(),
+        site_origin=origin,
+    )
+    headers = {
+        "Vary": "Accept",
+        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+    }
+    if is_thin:
+        headers["X-Robots-Tag"] = "noindex, follow"
+    return HTMLResponse(content=rendered, headers=headers)
+
+
+@app.get("/companies/{company_slug}")
+async def serve_company_hub_page(request: Request, company_slug: str):
+    clean_slug = slugify(company_slug, fallback="")
+    if not clean_slug:
+        raise HTTPException(status_code=404, detail="Company not found")
+    jobs = await call_storage_offload(
+        board_registry, query_company_hub_jobs, board_registry, clean_slug
+    )
+    company_name = jobs[0].company if jobs else clean_slug.replace("-", " ").title()
+    heading = f"{company_name} Jobs"
+    subject = f"open roles at {company_name}"
+    canonical_path = f"/companies/{clean_slug}"
+    origin = resolve_site_origin(request)
+
+    if _wants_markdown(request):
+        return PlainTextResponse(
+            content=render_hub_page_markdown(
+                heading=heading,
+                subject=subject,
+                canonical_path=canonical_path,
+                jobs=jobs,
+                target_country=None,
+                site_origin=origin,
+            ),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Vary": "Accept",
+                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+            },
+        )
+
+    rendered, is_thin = render_hub_page_html(
+        heading=heading,
+        subject=subject,
+        canonical_path=canonical_path,
+        jobs=jobs,
+        target_country=None,
+        template_html=_read_vite_shell_template(),
+        site_origin=origin,
+    )
+    headers = {
+        "Vary": "Accept",
+        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+    }
+    if is_thin:
+        headers["X-Robots-Tag"] = "noindex, follow"
+    return HTMLResponse(content=rendered, headers=headers)
+
+
+@app.get("/{key_candidate}.txt")
+async def serve_indexnow_key_or_static_txt(key_candidate: str):
+    configured = settings.indexnow_key.strip()
+    if configured and secrets.compare_digest(key_candidate, configured):
+        return PlainTextResponse(
+            content=f"{configured}\n",
+            media_type="text/plain; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    return _public_static_file_response(f"{key_candidate}.txt")
 
 
 @app.get("/app")
@@ -360,6 +619,8 @@ async def add_no_cache_headers(request: Request, call_next):
     elif request.url.path.startswith("/assets/") and response.status_code == 200:
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     if request.url.path in ("/app", "/app/index.html"):
+        response.headers["X-Robots-Tag"] = "noindex, follow"
+    elif request.url.path == "/" and request.query_params.get("q"):
         response.headers["X-Robots-Tag"] = "noindex, follow"
     elif request.url.path == "/search" and "text/html" in response.headers.get("content-type", "").lower():
         response.headers["X-Robots-Tag"] = "noindex, follow"

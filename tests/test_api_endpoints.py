@@ -1410,7 +1410,12 @@ def test_route_specific_html_headers_and_crawl_files(monkeypatch, tmp_path):
     sitemap_res = client.get("/sitemap.xml")
     assert sitemap_res.status_code == 200
     assert "xml" in sitemap_res.headers.get("content-type", "")
-    assert "<urlset" in sitemap_res.text
+    assert "<sitemapindex" in sitemap_res.text
+    assert "/sitemaps/pages.xml" in sitemap_res.text
+
+    pages_sitemap_res = client.get("/sitemaps/pages.xml")
+    assert pages_sitemap_res.status_code == 200
+    assert "<urlset" in pages_sitemap_res.text
 
 
 
