@@ -17,7 +17,7 @@ const LAST_UPDATED = 'December 15, 2026';
 
 const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    date: 'December 15, 2026',
+    date: 'Dec 15, 2026',
     isoDate: '2026-12-15',
     title: 'Smarter search, repost checks, and cleaner pages',
     items: [
@@ -30,7 +30,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'December 4, 2026',
+    date: 'Dec 4, 2026',
     isoDate: '2026-12-04',
     title: 'Split-pane desktop view and clearer work setup labels',
     items: [
@@ -40,7 +40,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'December 2, 2026',
+    date: 'Dec 2, 2026',
     isoDate: '2026-12-02',
     title: 'Faster search streaming and fresher company boards',
     items: [
@@ -50,7 +50,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'November 27, 2026',
+    date: 'Nov 27, 2026',
     isoDate: '2026-11-27',
     title: 'Plain-English site pages and direct contact',
     items: [
@@ -59,7 +59,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'November 2026',
+    date: 'Nov 2026',
     isoDate: '2026-11-15',
     title: 'Freshness ranking, country checks, and browser shortlists',
     items: [
@@ -69,7 +69,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'October 2026',
+    date: 'Oct 2026',
     isoDate: '2026-10-22',
     title: 'Deeper Nigerian job board support and clean job previews',
     items: [
@@ -78,7 +78,7 @@ const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    date: 'September 2026',
+    date: 'Sep 2026',
     isoDate: '2026-09-01',
     title: 'First release of Bottom Pot',
     items: [
@@ -108,52 +108,57 @@ export const ChangelogPage: React.FC<ChangelogPageProps> = ({
           <h1 className="text-display">Changelog</h1>
           <p className="text-sm text-[var(--ink-subtle)] mt-4">Last updated: {LAST_UPDATED}</p>
           <p className="text-lead mt-5 max-w-[54ch]">
-            A plain-English log of new features, search improvements, and fixes shipped to Bottom
-            Pot.
+            New features, search improvements, and fixes shipped to Bottom Pot.
           </p>
         </div>
       </section>
 
       <section className="pb-28 sm:pb-36">
-        <div className="page-shell max-w-[780px] flex flex-col gap-12">
+        <div className="page-shell max-w-[780px] flex flex-col gap-14 sm:gap-16">
           {CHANGELOG_ENTRIES.map((entry) => (
             <article
               key={entry.isoDate}
-              className="flex flex-col gap-3 pb-12 border-b border-[var(--border)] last:border-b-0 last:pb-0"
+              className="grid grid-cols-1 sm:grid-cols-[132px_1fr] gap-2 sm:gap-8 items-baseline"
             >
               <time
                 dateTime={entry.isoDate}
-                className="text-sm text-[var(--ink-subtle)]"
+                className="text-sm text-[var(--ink-subtle)] tabular-nums sm:sticky sm:top-24"
               >
                 {entry.date}
               </time>
-              <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                {entry.title}
-              </h2>
-              <ul className="list-disc pl-5 space-y-2 text-[16px] text-[var(--ink-muted)] leading-relaxed pt-1">
-                {entry.items.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
+
+              <div className="flex flex-col gap-3">
+                <h2 className="text-[20px] sm:text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-snug">
+                  {entry.title}
+                </h2>
+                <ul className="list-disc pl-5 space-y-2.5 text-[16px] text-[var(--ink-muted)] leading-relaxed">
+                  {entry.items.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
             </article>
           ))}
 
-          <div className="flex flex-col gap-3 pt-4 border-t border-[var(--border)]">
-            <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-              Ready to search?
-            </h2>
-            <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
-              Try the latest search and country eligibility updates across company career pages and
-              local job boards.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <a
-                href={routeToPath('search')}
-                onClick={handleStartClick}
-                className="h-10 max-md:h-11 px-5 rounded-full inline-flex items-center text-sm font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97]"
-              >
-                Start searching
-              </a>
+          <div className="grid grid-cols-1 sm:grid-cols-[132px_1fr] gap-2 sm:gap-8 pt-6">
+            <div className="hidden sm:block" aria-hidden="true" />
+            <div className="flex flex-col gap-3">
+              <h2 className="text-[20px] sm:text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                Ready to search?
+              </h2>
+              <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
+                Try the latest search and country eligibility updates across company career pages
+                and local job boards.
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <a
+                  href={routeToPath('search')}
+                  onClick={handleStartClick}
+                  className="h-10 max-md:h-11 px-5 rounded-full inline-flex items-center text-sm font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97]"
+                >
+                  Start searching
+                </a>
+              </div>
             </div>
           </div>
         </div>
