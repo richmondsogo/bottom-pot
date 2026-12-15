@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     neon_unseen_job_retention_days: int = 7
     neon_rss_ttl_days: int = 21
 
+    # SEO / GEO / AEO & Push Indexing
+    google_indexing_access_token: str = ""
+    google_indexing_daily_limit: int = 200
+    indexnow_key: str = ""
+    block_ai_training_crawlers: bool = False
+    site_same_as_urls: str = ""
+
     # Timeouts
     ats_request_timeout_seconds: int = 5
     scraper_request_timeout_seconds: int = 10

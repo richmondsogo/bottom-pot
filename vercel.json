@@ -56,12 +56,36 @@
       "destination": "/api/index.py"
     },
     {
+      "source": "/robots.txt",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/sitemaps/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/jobs/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/roles/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/companies/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/(product|about|sources|contact|privacy|terms)?",
       "has": [
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i).*(OAI-SearchBot|GPTBot|ChatGPT-User|ClaudeBot|Claude-Web|anthropic-ai|PerplexityBot|Perplexity-User|Google-Extended|Applebot-Extended|Meta-ExternalAgent|Cohere-ai).*"
+          "value": "(?i).*(OAI-SearchBot|GPTBot|ChatGPT-User|ClaudeBot|Claude-SearchBot|Claude-User|Claude-Web|anthropic-ai|PerplexityBot|Perplexity-User|Google-Extended|Applebot-Extended|Meta-ExternalAgent|Cohere-ai).*"
         }
       ],
       "destination": "/api/index.py"
@@ -99,7 +123,7 @@
       "destination": "/admin/index.html"
     },
     {
-      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|llms\\.txt|api/|health$|subscribe$).*)",
+      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
       "destination": "/index.html"
     }
   ],

@@ -19,6 +19,8 @@ from typing import Any
 
 from fastapi import Request
 
+from src.core.settings import settings
+
 DEFAULT_SITE_ORIGIN = "https://bottom-pot-puce.vercel.app"
 DEFAULT_CONTACT_EMAIL = "richmondsogo@gmail.com"
 OG_IMAGE_PATH = "/og-image.png"
@@ -28,6 +30,8 @@ AI_CRAWLER_TOKENS: tuple[str, ...] = (
     "GPTBot",
     "ChatGPT-User",
     "ClaudeBot",
+    "Claude-SearchBot",
+    "Claude-User",
     "Claude-Web",
     "anthropic-ai",
     "PerplexityBot",
@@ -189,7 +193,8 @@ def resolve_site_origin(request: Request | None = None) -> str:
         return f"https://{prod_host.rstrip('/')}"
     if request is not None:
         host = extract_request_host(request)
-        if host and host not in {"testserver", "localhost", "127.0.0.1"}:
+        hostname = host.split(":", 1)[0].strip().lower()
+        if hostname and hostname not in {"testserver", "localhost", "127.0.0.1", "[::1]"}:
             proto = request.headers.get("x-forwarded-proto", request.url.scheme or "https")
             return f"{proto}://{host}".rstrip("/")
     return DEFAULT_SITE_ORIGIN
@@ -203,9 +208,32 @@ def _jsonld_script(payload: dict[str, Any]) -> str:
 def _build_jsonld(route_slug: str, site_origin: str, canonical_url: str) -> str:
     meta = _PUBLIC_ROUTE_META[route_slug]
     if route_slug == "":
+        same_as = [
+            u.strip()
+            for u in (settings.site_same_as_urls or "").split(",")
+            if u.strip().startswith("https://")
+        ]
+        org: dict[str, Any] = {
+            "@type": "Organization",
+            "name": "Bottom Pot",
+            "url": f"{site_origin}/",
+            "email": DEFAULT_CONTACT_EMAIL,
+        }
+        if same_as:
+            org["sameAs"] = same_as
         graph = {
             "@context": "https://schema.org",
             "@graph": [
+                {
+                    "@type": "WebSite",
+                    "name": "Bottom Pot",
+                    "url": f"{site_origin}/",
+                    "potentialAction": {
+                        "@type": "SearchAction",
+                        "target": f"{site_origin}/app?q={{search_term_string}}",
+                        "query-input": "required name=search_term_string",
+                    },
+                },
                 {
                     "@type": "WebApplication",
                     "name": "Bottom Pot",
@@ -215,12 +243,7 @@ def _build_jsonld(route_slug: str, site_origin: str, canonical_url: str) -> str:
                     "description": meta["description"],
                     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
                 },
-                {
-                    "@type": "Organization",
-                    "name": "Bottom Pot",
-                    "url": f"{site_origin}/",
-                    "email": DEFAULT_CONTACT_EMAIL,
-                },
+                org,
             ],
         }
         return _jsonld_script(graph)
@@ -414,6 +437,60 @@ def render_crawler_page(route_slug: str, site_origin: str) -> str:
     )
 
 
+def build_ai_robots_txt(
+    site_origin: str,
+    *,
+    block_training_crawlers: bool | None = None,
+) -> str:
+    """Build robots.txt explicitly welcoming search & AI discovery crawlers."""
+    origin = site_origin.rstrip("/")
+    block_training = (
+        settings.block_ai_training_crawlers
+        if block_training_crawlers is None
+        else bool(block_training_crawlers)
+    )
+    lines = [
+        "# Search & AI Discovery Crawlers (Explicitly Allowed)",
+        "User-agent: Googlebot",
+        "Allow: /",
+        "",
+        "User-agent: Bingbot",
+        "Allow: /",
+        "",
+        "User-agent: OAI-SearchBot",
+        "Allow: /",
+        "",
+        "User-agent: ChatGPT-User",
+        "Allow: /",
+        "",
+        "User-agent: PerplexityBot",
+        "Allow: /",
+        "",
+        "User-agent: Claude-SearchBot",
+        "Allow: /",
+        "",
+        "User-agent: Claude-User",
+        "Allow: /",
+        "",
+        "# Training-Only Crawlers (Explicit Policy)",
+        "User-agent: GPTBot",
+        "Disallow: /" if block_training else "Allow: /",
+        "",
+        "User-agent: CCBot",
+        "Disallow: /" if block_training else "Allow: /",
+        "",
+        "# Default Rule",
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/",
+        "",
+        f"Sitemap: {origin}/sitemap.xml",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def render_llms_txt(site_origin: str) -> str:
     """Render an llmstxt.org Markdown index for AI assistants and search crawlers."""
     origin = site_origin.rstrip("/")
@@ -425,12 +502,14 @@ def render_llms_txt(site_origin: str) -> str:
             "check whether your country qualifies before applying, and apply directly on the "
             "employer's own application page with no account required.",
             "",
-            "## Key Facts",
+            "## Verification Methodology",
             "- Searches 10 company hiring platforms (Greenhouse, Lever, Ashby, Workable, "
             "Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint, Workday) and 3 "
             "Nigerian job boards (Jobberman, MyJobMag, HotNigerianJobs).",
             "- Separates work setup (Remote, Hybrid, On-site) from applicant-country "
-            "eligibility (Eligible, Restricted, Unverified) backed by verbatim listing quotes.",
+            "eligibility (Eligible, Restricted, Unverified). Deterministic structured fields "
+            "take precedence over text extraction, and every positive claim is verified against "
+            "verbatim listing quotes with a 60-character preceding-negation guard.",
             "- Never guesses unpublished salaries and never requires sign-up to search, "
             "bookmark, or export shortlists.",
             "",
@@ -438,11 +517,25 @@ def render_llms_txt(site_origin: str) -> str:
             f"- [Home]({origin}/): Product overview and live search entry.",
             f"- [How Bottom Pot Works]({origin}/product): Workflow and eligibility label guide.",
             f"- [Sources]({origin}/sources): All 13 supported hiring platforms and job boards.",
-            f"- [About & FAQ]({origin}/about): Background and common candidate questions.",
+            f"- [About & FAQ]({origin}/about): Background, verification standards, and common questions.",
             f"- [Contact]({origin}/contact): Email feedback and listing corrections "
             f"({DEFAULT_CONTACT_EMAIL}).",
             f"- [Privacy Policy]({origin}/privacy): What stays in your browser vs. server.",
             f"- [Terms of Service]({origin}/terms): Guidance disclaimers and fair-use terms.",
+            "",
+            "## Programmatic Hubs & Canonical Job Pages",
+            f"- [Remote Software Jobs in Nigeria]({origin}/roles/remote-software-jobs-nigeria)",
+            f"- [Remote Frontend Jobs in Nigeria]({origin}/roles/remote-frontend-jobs-nigeria)",
+            f"- [Remote Software Jobs Worldwide]({origin}/roles/remote-software-jobs-worldwide)",
+            f"- [Visa Sponsorship Tech Jobs in the UK]({origin}/roles/visa-sponsorship-tech-jobs-uk)",
+            f"- [Company Hubs]({origin}/companies/{{company-slug}}): Live open roles and market stats per company.",
+            f"- [Leaf Job Pages]({origin}/jobs/{{company-slug}}/{{title-slug}}-{{short_id}}): Canonical verified job listings with Answer-First Fact Snapshots.",
+            "",
+            "## Native Markdown & Machine-Readable Endpoints",
+            f"- Append `.md` to any job short ID (`{origin}/jobs/{{short_id}}.md`) or send `Accept: text/markdown` on `/jobs/*`, `/roles/*`, or `/companies/*`.",
+            f"- Slim search cards JSON (`s-maxage=300`): `{origin}/api/search/cards?q={{query}}&applicant_country={{ISO2}}`",
+            f"- Full job detail JSON (`s-maxage=3600`): `{origin}/api/jobs/{{job_id}}?applicant_country={{ISO2}}`",
+            f"- Dynamic sharded sitemap index: `{origin}/sitemap.xml`",
             "",
         ]
     )
