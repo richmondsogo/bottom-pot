@@ -858,7 +858,7 @@ def render_hub_page_markdown(
 def build_pages_sitemap_xml(site_origin: str) -> str:
     origin = site_origin.rstrip("/")
     today = datetime.now(timezone.utc).date().isoformat()
-    paths = ("/", "/product", "/about", "/sources", "/changelog", "/contact", "/privacy", "/terms")
+    paths = ("/", "/product", "/about", "/sources", "/changelog", "/takedown", "/contact", "/privacy", "/terms")
     nodes = [
         f"  <url>\n    <loc>{html.escape(origin + p)}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
         for p in paths

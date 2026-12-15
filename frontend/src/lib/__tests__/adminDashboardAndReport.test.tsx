@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminDashboard } from '../../components/AdminDashboard';
 import { Footer } from '../../components/Footer';
 import { ChangelogPage } from '../../pages/ChangelogPage';
-import { parseChangelog } from '../changelogParser';
+import { TakedownPage } from '../../pages/TakedownPage';
 import { ContactPage } from '../../pages/ContactPage';
 import { resolveRoute, routeToPath } from '../router';
 import { submitJobReport } from '../reportLink';
@@ -73,20 +73,35 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('max-md:min-h-11');
   });
 
-  it('routes and renders ChangelogPage from CHANGELOG.md with zero em dashes or GitHub links', () => {
+  it('routes and renders plain-English ChangelogPage with zero commit counts or dev jargon', () => {
     expect(resolveRoute('/changelog')).toBe('changelog');
     expect(routeToPath('changelog')).toBe('/changelog');
-
-    const parsed = parseChangelog('## 2026-12-15 (2 commits)\n### Features\n- Added search\n');
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0].sections[0].items).toEqual(['Added search']);
 
     const html = renderToStaticMarkup(<ChangelogPage onNavigate={() => {}} />);
     expect(html).toContain('data-testid="changelog-page"');
     expect(html).toContain('Changelog');
-    expect(html).toContain('Product updates');
-    expect(html).toContain('Full history');
+    expect(html).toContain('Last updated:');
     expect(html).toContain('Start searching');
+    expect(html).not.toMatch(/\bcommits?\b/i);
+    expect(html).not.toMatch(/\b(?:feat|fix|perf|chore|refactor)\(/i);
+    expect(html).not.toContain('\u2014');
+    expect(html).not.toMatch(/github/i);
+  });
+
+  it('routes and renders TakedownPage matching Privacy/Terms editorial design', () => {
+    expect(resolveRoute('/takedown')).toBe('takedown');
+    expect(routeToPath('takedown')).toBe('/takedown');
+
+    const html = renderToStaticMarkup(<TakedownPage onNavigate={() => {}} />);
+    expect(html).toContain('data-testid="takedown-page"');
+    expect(html).toContain('Listing removal');
+    expect(html).toContain('Last updated:');
+    expect(html).toContain('In plain words');
+    expect(html).toContain('What to include in your email');
+    expect(html).toContain('What happens next');
+    expect(html).toContain('href="mailto:richmondsogo@gmail.com');
+    expect(html).toContain('href="/contact"');
+    expect(html).not.toContain('<form');
     expect(html).not.toContain('\u2014');
     expect(html).not.toMatch(/github/i);
   });

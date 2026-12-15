@@ -56,10 +56,6 @@
       "destination": "/api/index.py"
     },
     {
-      "source": "/takedown",
-      "destination": "/api/index.py"
-    },
-    {
       "source": "/robots.txt",
       "destination": "/api/index.py"
     },
@@ -84,7 +80,7 @@
       "destination": "/api/index.py"
     },
     {
-      "source": "/(product|about|sources|contact|privacy|terms)?",
+      "source": "/(product|about|sources|contact|changelog|takedown|privacy|terms)?",
       "has": [
         {
           "type": "header",
@@ -111,6 +107,14 @@
       "destination": "/contact/index.html"
     },
     {
+      "source": "/changelog",
+      "destination": "/changelog/index.html"
+    },
+    {
+      "source": "/takedown",
+      "destination": "/takedown/index.html"
+    },
+    {
       "source": "/privacy",
       "destination": "/privacy/index.html"
     },
@@ -127,7 +131,7 @@
       "destination": "/admin/index.html"
     },
     {
-      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|takedown$|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
+      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
       "destination": "/index.html"
     }
   ],
@@ -142,7 +146,7 @@
       ]
     },
     {
-      "source": "/(index\\.html|product|product/index\\.html|about|about/index\\.html|sources|sources/index\\.html|contact|contact/index\\.html|privacy|privacy/index\\.html|terms|terms/index\\.html|app|app/index\\.html|admin|admin/index\\.html)",
+      "source": "/(index\\.html|product|product/index\\.html|about|about/index\\.html|sources|sources/index\\.html|contact|contact/index\\.html|changelog|changelog/index\\.html|takedown|takedown/index\\.html|privacy|privacy/index\\.html|terms|terms/index\\.html|app|app/index\\.html|admin|admin/index\\.html)",
       "headers": [
         {
           "key": "Cache-Control",
