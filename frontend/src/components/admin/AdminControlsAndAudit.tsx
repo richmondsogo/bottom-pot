@@ -1,6 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import { matchesTokenQuery } from '../../lib/filter';
 import { formatRelativeTs, type AuditEntry, type FxRateRow, type RuntimeConfig } from './adminTypes';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../ui/select';
+import { Switch } from '../ui/switch';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../ui/table';
+import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 
 interface AdminControlsSectionProps {
   config: RuntimeConfig | null;
@@ -14,47 +33,55 @@ interface AdminControlsSectionProps {
 const TOGGLE_CONTROLS: Array<{
   key: keyof RuntimeConfig;
   title: string;
-  description: string;
+  hint: string;
 }> = [
   {
     key: 'enforce_hard_publish_gate',
     title: 'Hard publish gate',
-    description:
-      'Only serve verified, published listings with full descriptions and real employer names in public search.',
+    hint: 'Serve verified published jobs only',
   },
   {
     key: 'gemini_free_tier_mode',
     title: 'Gemini Free Tier mode',
-    description:
-      'Space requests at ~8.5 RPM with automatic 3.5 to 3.1 Flash-Lite fallback instead of enforcing the paid $8/mo budget lock.',
+    hint: '8.5 RPM pacing with 3.5 to 3.1 fallback',
   },
   {
     key: 'jobberman_enabled',
     title: 'Jobberman scraper',
-    description: 'Include Jobberman listings during Nigerian job board discovery.',
+    hint: 'Nigerian board discovery',
   },
   {
     key: 'simplify_jobs_enabled',
     title: 'SimplifyJobs feed',
-    description: 'Ingest active internships and new-grad roles from SimplifyJobs into the Fast Lane.',
+    hint: 'Fast Lane internships and new grad roles',
   },
   {
     key: 'stapply_parquet_enabled',
     title: 'Stapply parquet cohort',
-    description: 'Filter fresh international cohorts from Stapply into deduplicated Bulk Lane batches.',
+    hint: 'Bulk Lane international roles',
   },
   {
     key: 'universal_feeds_enabled',
-    title: 'Universal RSS and Sitemap feeds',
-    description: 'Run config-driven regional RSS and Sitemap JSON-LD connectors during scheduled syncs.',
+    title: 'Universal RSS & Sitemap feeds',
+    hint: 'Config-driven regional feeds',
   },
   {
     key: 'block_ai_training_crawlers',
     title: 'Block AI training crawlers',
-    description:
-      'Disallow GPTBot and CCBot in robots.txt while keeping AI search bots (OAI-SearchBot, PerplexityBot, Claude) allowed.',
+    hint: 'Disallow GPTBot and CCBot in robots.txt',
   },
 ];
+
+const SERPER_LABELS: Record<'fallback' | 'live' | 'cache_only', string> = {
+  fallback: 'Fallback (monitored index first)',
+  live: 'Live (always query Serper)',
+  cache_only: 'Cache only ($0 Serper)',
+};
+
+const RELEVANCE_LABELS: Record<'filter' | 'off', string> = {
+  filter: 'Filter (strict relevance)',
+  off: 'Off (unfiltered)',
+};
 
 export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
   config,
@@ -95,57 +122,37 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-16">
-      <header className="flex flex-col gap-2.5">
-        <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)] [text-wrap:balance]">
-          Runtime Controls
-        </h1>
-        <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.6] max-w-[60ch] [text-wrap:pretty]">
-          Live feature toggles, model routing, search indexing pings, connected credentials, and exchange rates.
-        </p>
-      </header>
+    <div className="flex flex-col gap-14">
+      <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
+        Runtime Controls
+      </h1>
 
-      {/* Open Feature Flags (Zero divider cage) */}
-      <section className="flex flex-col gap-5">
+      {/* Feature Flags */}
+      <section className="flex flex-col gap-4">
         <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
           Feature flags
         </h2>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-0.5">
           {TOGGLE_CONTROLS.map((ctrl) => {
             const checked = Boolean(config?.[ctrl.key]);
             return (
               <div
                 key={ctrl.key}
-                className="-mx-3 px-3 py-3.5 rounded-lg hover:bg-[var(--surface-hover)]/55 transition-colors flex items-center justify-between gap-8"
+                className="-mx-3 px-3 py-3 rounded-lg hover:bg-[var(--surface-hover)]/55 transition-colors flex items-center justify-between gap-8"
               >
-                <div className="flex flex-col gap-1">
-                  <span className="text-[15px] font-medium tracking-[-0.012em] text-[var(--ink)]">
-                    {ctrl.title}
-                  </span>
-                  <span className="text-[13.5px] text-[var(--ink-muted)] leading-relaxed max-w-[62ch]">
-                    {ctrl.description}
-                  </span>
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="text-[14.5px] font-medium text-[var(--ink)]">{ctrl.title}</span>
+                  <span className="text-[13px] text-[var(--ink-muted)]">{ctrl.hint}</span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={checked}
+                <Switch
+                  aria-label={ctrl.title}
+                  checked={checked}
                   disabled={!config || busyKey === `cfg:${ctrl.key}`}
-                  onClick={() =>
-                    void onPatchConfig({ [ctrl.key]: !checked } as Partial<RuntimeConfig>)
+                  onCheckedChange={(nextChecked) =>
+                    void onPatchConfig({ [ctrl.key]: nextChecked } as Partial<RuntimeConfig>)
                   }
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-140 cursor-pointer disabled:opacity-50 ${
-                    checked ? 'bg-[var(--neon)]' : 'bg-[var(--border-strong)]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block size-4 rounded-full transition-transform duration-140 ${
-                      checked
-                        ? 'translate-x-6 bg-[var(--neon-ink)]'
-                        : 'translate-x-1 bg-[var(--bg)]'
-                    }`}
-                  />
-                </button>
+                  className="cursor-pointer"
+                />
               </div>
             );
           })}
@@ -153,110 +160,126 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
       </section>
 
       {/* Model & Discovery Routing */}
-      <section className="flex flex-col gap-5">
+      <section className="flex flex-col gap-4">
         <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
           Model &amp; search routing
         </h2>
         <form
           onSubmit={(e) => void handleSaveModels(e)}
-          className="grid grid-cols-1 sm:grid-cols-2 gap-6"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-5"
         >
-          <label className="flex flex-col gap-2 text-[13.5px] text-[var(--ink-muted)]">
+          <label className="flex flex-col gap-1.5 text-[13.5px]">
             <span className="font-medium text-[var(--ink)]">Primary Gemini model</span>
-            <input
+            <Input
               type="text"
               value={modelInput}
               onChange={(e) => setModelInput(e.target.value)}
-              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="h-10"
             />
           </label>
-          <label className="flex flex-col gap-2 text-[13.5px] text-[var(--ink-muted)]">
-            <span className="font-medium text-[var(--ink)]">Fallback models (comma-separated)</span>
-            <input
+          <label className="flex flex-col gap-1.5 text-[13.5px]">
+            <span className="font-medium text-[var(--ink)]">Fallback models</span>
+            <Input
               type="text"
               value={fallbackInput}
               onChange={(e) => setFallbackInput(e.target.value)}
-              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="h-10"
             />
           </label>
-          <label className="flex flex-col gap-2 text-[13.5px] text-[var(--ink-muted)]">
+          <div className="flex flex-col gap-1.5 text-[13.5px]">
             <span className="font-medium text-[var(--ink)]">Serper discovery mode</span>
-            <select
+            <Select
               value={serperMode}
-              onChange={(e) => setSerperMode(e.target.value as 'fallback' | 'live' | 'cache_only')}
-              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--border-strong)]"
+              onValueChange={(val) => {
+                if (val) setSerperMode(val as 'fallback' | 'live' | 'cache_only');
+              }}
             >
-              <option value="fallback">Fallback (monitored index first)</option>
-              <option value="live">Live (always query Serper)</option>
-              <option value="cache_only">Cache only ($0 Serper)</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-2 text-[13.5px] text-[var(--ink-muted)]">
+              <SelectTrigger aria-label="Serper discovery mode" className="h-10 w-full">
+                <SelectValue>{SERPER_LABELS[serperMode]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="fallback">Fallback (monitored index first)</SelectItem>
+                <SelectItem value="live">Live (always query Serper)</SelectItem>
+                <SelectItem value="cache_only">Cache only ($0 Serper)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5 text-[13.5px]">
             <span className="font-medium text-[var(--ink)]">Title relevance filter</span>
-            <select
+            <Select
               value={relevanceMode}
-              onChange={(e) => setRelevanceMode(e.target.value as 'filter' | 'off')}
-              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--border-strong)]"
+              onValueChange={(val) => {
+                if (val) setRelevanceMode(val as 'filter' | 'off');
+              }}
             >
-              <option value="filter">Filter (strict relevance)</option>
-              <option value="off">Off (unfiltered)</option>
-            </select>
-          </label>
+              <SelectTrigger aria-label="Title relevance filter" className="h-10 w-full">
+                <SelectValue>{RELEVANCE_LABELS[relevanceMode]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="filter">Filter (strict relevance)</SelectItem>
+                <SelectItem value="off">Off (unfiltered)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="sm:col-span-2 pt-1">
-            <button
+            <Button
               type="submit"
+              size="lg"
               disabled={busyKey === 'cfg:save'}
-              className="h-10 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] text-[13.5px] font-semibold transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50"
+              className="rounded-full px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
             >
               {busyKey === 'cfg:save' ? 'Saving…' : 'Save routing changes'}
-            </button>
+            </Button>
           </div>
         </form>
       </section>
 
-      {/* Push Indexing Ping Tool */}
+      {/* Push Indexing Ping */}
       <section className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-            Push indexing ping
-          </h2>
-          <p className="text-[14.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch]">
-            Notify Google Indexing API and IndexNow immediately when a canonical job page changes.
-          </p>
-        </div>
-        <form onSubmit={(e) => void handleSubmitIndex(e)} className="flex flex-wrap items-center gap-3">
-          <input
+        <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+          Push indexing ping
+        </h2>
+        <form onSubmit={(e) => void handleSubmitIndex(e)} className="flex flex-wrap items-center gap-2.5">
+          <Input
             type="url"
             required
             placeholder="https://bottom-pot-puce.vercel.app/jobs/…"
             value={indexUrl}
             onChange={(e) => setIndexUrl(e.target.value)}
-            className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] flex-1 min-w-[260px] focus:outline-none focus:border-[var(--border-strong)]"
+            className="h-10 flex-1 min-w-[260px]"
           />
-          <select
+          <Select
             value={indexAction}
-            onChange={(e) => setIndexAction(e.target.value as 'URL_UPDATED' | 'URL_DELETED')}
-            className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono text-[13px] text-[var(--ink)]"
+            onValueChange={(val) => {
+              if (val) setIndexAction(val as 'URL_UPDATED' | 'URL_DELETED');
+            }}
           >
-            <option value="URL_UPDATED">URL_UPDATED</option>
-            <option value="URL_DELETED">URL_DELETED</option>
-          </select>
-          <button
+            <SelectTrigger aria-label="Indexing action" className="h-10 min-w-[150px]">
+              <SelectValue>{indexAction}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="URL_UPDATED">URL_UPDATED</SelectItem>
+              <SelectItem value="URL_DELETED">URL_DELETED</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
             type="submit"
+            variant="outline"
+            size="lg"
             disabled={busyKey === 'push-index'}
-            className="h-10 px-5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[13.5px] font-medium text-[var(--ink)] transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50"
+            className="rounded-full px-5 cursor-pointer"
           >
             {busyKey === 'push-index' ? 'Sending…' : 'Notify Google & IndexNow'}
-          </button>
+          </Button>
         </form>
       </section>
 
-      {/* Open Integration Readiness Matrix */}
+      {/* Connected Credentials */}
       <section className="flex flex-col gap-4">
         <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
           Connected credentials
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-12 gap-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-12 gap-y-1.5">
           {[
             ['Gemini API Key', config?.gemini_configured],
             ['Google Indexing API', config?.google_indexing_configured],
@@ -264,7 +287,7 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
             ['Discord Health Webhook', config?.discord_configured],
             ['Telegram Health Bot', config?.telegram_configured],
           ].map(([label, ok]) => (
-            <div key={String(label)} className="py-2.5 flex items-center justify-between gap-4">
+            <div key={String(label)} className="py-2 flex items-center justify-between gap-4">
               <span className="text-[14.5px] text-[var(--ink)]">{label}</span>
               <span
                 className={`text-[13.5px] font-medium ${
@@ -278,57 +301,58 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
         </div>
       </section>
 
-      {/* FX Rates Table (Single header rule, zero body lines) */}
+      {/* FX Rates */}
       <section className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)] tabular-nums">
             Exchange rates ({fxRates.length})
           </h2>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={busyKey === '/api/admin/actions/sync-fx'}
             onClick={() => void onSyncFx()}
-            className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer"
+            className="cursor-pointer"
           >
             Sync FX now
-          </button>
+          </Button>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border)] text-[12.5px] text-[var(--ink-subtle)]">
-                <th className="py-3 pr-6 font-medium">Currency</th>
-                <th className="py-3 pr-6 font-medium">USD per 1 unit</th>
-                <th className="py-3 pr-6 font-medium">Source</th>
-                <th className="py-3 text-right font-medium">Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {fxRates.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-8 text-[14.5px] text-[var(--ink-muted)]">
-                    No exchange rates synced yet. Click &ldquo;Sync FX now&rdquo; to load free daily rates.
-                  </td>
-                </tr>
-              ) : (
-                fxRates.slice(0, 24).map((fx) => (
-                  <tr key={fx.currency} className="hover:bg-[var(--surface-hover)]/60 transition-colors">
-                    <td className="py-3 pr-6 font-mono text-[13.5px] font-medium text-[var(--ink)]">
-                      {fx.currency}
-                    </td>
-                    <td className="py-3 pr-6 font-mono text-[13.5px] tabular-nums text-[var(--ink-muted)]">
-                      {fx.usd_per_unit.toFixed(6)}
-                    </td>
-                    <td className="py-3 pr-6 text-[13.5px] text-[var(--ink-subtle)]">{fx.source}</td>
-                    <td className="py-3 text-right font-mono text-[13px] text-[var(--ink-subtle)]">
-                      {formatRelativeTs(fx.updated_at)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Currency</TableHead>
+              <TableHead>USD per 1 unit</TableHead>
+              <TableHead>Source</TableHead>
+              <TableHead className="text-right">Updated</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {fxRates.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={4} className="py-8 text-[14.5px] text-[var(--ink-muted)]">
+                  No exchange rates synced yet.
+                </TableCell>
+              </TableRow>
+            ) : (
+              fxRates.slice(0, 24).map((fx) => (
+                <TableRow key={fx.currency}>
+                  <TableCell className="text-[14px] font-medium text-[var(--ink)]">
+                    {fx.currency}
+                  </TableCell>
+                  <TableCell className="text-[14px] tabular-nums text-[var(--ink-muted)]">
+                    {fx.usd_per_unit.toFixed(6)}
+                  </TableCell>
+                  <TableCell className="text-[13.5px] text-[var(--ink-subtle)]">{fx.source}</TableCell>
+                  <TableCell className="text-right text-[13.5px] tabular-nums text-[var(--ink-subtle)]">
+                    {formatRelativeTs(fx.updated_at)}
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
       </section>
     </div>
   );
@@ -363,85 +387,69 @@ export const AdminAuditSection: React.FC<AdminAuditSectionProps> = ({ entries, s
 
   return (
     <div className="flex flex-col gap-10">
-      <header className="flex flex-col gap-2.5">
-        <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)] [text-wrap:balance]">
-          Audit Log
-        </h1>
-        <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.6] max-w-[60ch] [text-wrap:pretty]">
-          Chronological record of admin actions, employer takedowns, configuration updates, and pipeline runs.
-        </p>
-      </header>
+      <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
+        Audit Log
+      </h1>
 
       <div className="flex flex-col gap-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-6 overflow-x-auto" role="tablist" aria-label="Filter audit log">
-            {(['all', 'boards', 'jobs', 'companies', 'controls', 'pipeline'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={category === tab}
-                onClick={() => setCategory(tab)}
-                className={`pb-2 text-[14px] capitalize border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  category === tab
-                    ? 'border-[var(--ink)] text-[var(--ink)] font-semibold'
-                    : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)] font-normal'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
+          <Tabs value={category} onValueChange={(val) => setCategory(val as AuditCategory)}>
+            <TabsList variant="line" aria-label="Filter audit log" className="gap-5 p-0">
+              {(['all', 'boards', 'jobs', 'companies', 'controls', 'pipeline'] as const).map((tab) => (
+                <TabsTrigger key={tab} value={tab} className="px-0.5 capitalize cursor-pointer">
+                  {tab}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
 
-          <input
+          <Input
             ref={searchInputRef}
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter actions or targets…"
+            placeholder="Filter actions or targets"
             aria-label="Filter audit log"
-            className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] w-60 focus:outline-none focus:border-[var(--border-strong)]"
+            className="h-9 max-md:h-11 w-60"
           />
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border)] text-[12.5px] text-[var(--ink-subtle)]">
-                <th className="py-3 pr-6 font-medium">When</th>
-                <th className="py-3 pr-6 font-medium">Action</th>
-                <th className="py-3 pr-6 font-medium">Target</th>
-                <th className="py-3 font-medium">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
-                    No matching audit entries.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-[var(--surface-hover)]/60 transition-colors">
-                    <td className="py-3.5 pr-6 font-mono text-[13px] text-[var(--ink-subtle)] whitespace-nowrap">
-                      {formatRelativeTs(entry.created_at)}
-                    </td>
-                    <td className="py-3.5 pr-6 font-mono text-[13.5px] text-[var(--ink)] whitespace-nowrap">
-                      {entry.action}
-                    </td>
-                    <td className="py-3.5 pr-6 font-mono text-[13px] text-[var(--ink-muted)] max-w-[220px] truncate">
-                      {entry.target}
-                    </td>
-                    <td className="py-3.5 text-[14px] text-[var(--ink-muted)] leading-relaxed">
-                      {entry.summary}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>When</TableHead>
+              <TableHead>Action</TableHead>
+              <TableHead>Target</TableHead>
+              <TableHead>Details</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {filtered.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={4} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
+                  No matching audit entries.
+                </TableCell>
+              </TableRow>
+            ) : (
+              filtered.map((entry) => (
+                <TableRow key={entry.id}>
+                  <TableCell className="text-[13.5px] tabular-nums text-[var(--ink-subtle)]">
+                    {formatRelativeTs(entry.created_at)}
+                  </TableCell>
+                  <TableCell className="text-[14px] font-medium text-[var(--ink)]">
+                    {entry.action}
+                  </TableCell>
+                  <TableCell className="text-[13.5px] text-[var(--ink-muted)] max-w-[220px] truncate">
+                    {entry.target}
+                  </TableCell>
+                  <TableCell className="text-[14px] text-[var(--ink-muted)] whitespace-normal">
+                    {entry.summary}
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
       </div>
     </div>
   );

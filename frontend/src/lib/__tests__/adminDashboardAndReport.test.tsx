@@ -40,6 +40,8 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('Sign out');
     expect(html).not.toContain('/ admin');
     expect(html).not.toContain('bg-[var(--neon)] shrink-0');
+    expect(html).not.toContain('font-mono');
+    expect(html).toContain('data-slot="table"');
   });
 
   it('renders zero-noise TelemetryDeck with real per-source counts, dropped reasons, and interactive source filter', () => {
@@ -134,6 +136,9 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('0.38s');
     expect(html).not.toContain('How it works');
     expect(html).not.toContain('divide-y');
+    expect(html).not.toContain('font-mono');
+    expect(html).toContain('data-slot="tabs"');
+    expect(html).toContain('data-slot="table"');
   });
 
   it('renders Boards, Jobs, Controls, and Audit sub-sections cleanly', () => {
@@ -169,6 +174,9 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(boardsHtml).toContain('Tracked Boards');
     expect(boardsHtml).toContain('Stripe');
     expect(boardsHtml).toContain('Add board');
+    expect(boardsHtml).toContain('data-slot="tabs"');
+    expect(boardsHtml).toContain('data-slot="table"');
+    expect(boardsHtml).not.toContain('font-mono');
 
     const jobsHtml = renderToStaticMarkup(
       <AdminJobsSection
@@ -224,6 +232,8 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(jobsHtml).toContain('Clear filters');
     expect(jobsHtml).toContain('greenhouse');
     expect(jobsHtml).not.toContain('divide-y');
+    expect(jobsHtml).not.toContain('font-mono');
+    expect(jobsHtml).toContain('data-slot="checkbox"');
 
     const controlsHtml = renderToStaticMarkup(
       <AdminControlsSection
@@ -261,6 +271,8 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(controlsHtml).toContain('Gemini Free Tier mode');
     expect(controlsHtml).toContain('Push indexing ping');
     expect(controlsHtml).toContain('NGN');
+    expect(controlsHtml).toContain('data-slot="switch"');
+    expect(controlsHtml).not.toContain('font-mono');
 
     const auditHtml = renderToStaticMarkup(
       <AdminAuditSection
@@ -278,6 +290,8 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(auditHtml).toContain('Audit Log');
     expect(auditHtml).toContain('sync_companies');
     expect(auditHtml).toContain('Backfilled 258 companies');
+    expect(auditHtml).toContain('data-slot="table"');
+    expect(auditHtml).not.toContain('font-mono');
   });
 
   it('submits user job reports to /api/reports and returns parsed auto-hide status', async () => {

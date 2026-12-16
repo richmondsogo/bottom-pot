@@ -2,6 +2,32 @@ import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiUrl } from '../../lib/apiBase';
+import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
+import { Input } from '../ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '../ui/sheet';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../ui/table';
+import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 import {
   formatRelativeTs,
   type AdminJobDetail,
@@ -45,6 +71,38 @@ const ALL_JOB_SOURCES = [
   'stapply',
 ];
 
+const BOARD_SORT_LABELS: Record<BoardSortKey, string> = {
+  failures: 'Sort: Failures',
+  jobs: 'Sort: Most jobs',
+  name: 'Sort: Name A–Z',
+  stale: 'Sort: Oldest check',
+};
+
+const WORK_MODEL_LABELS: Record<string, string> = {
+  all: 'All work models',
+  remote: 'Remote',
+  hybrid: 'Hybrid',
+  onsite: 'On-site',
+  unstated: 'Unstated',
+};
+
+const ENRICHMENT_LABELS: Record<string, string> = {
+  all: 'All pipeline states',
+  published: 'Published',
+  hydrated: 'Hydrated',
+  in_batch: 'In batch',
+  retryable: 'Retryable',
+  dead_letter: 'Dead letter',
+  untracked: 'Untracked',
+};
+
+const JOB_SORT_LABELS: Record<JobSortKey, string> = {
+  checked: 'Sort: Recently checked',
+  posted: 'Sort: Recently posted',
+  company: 'Sort: Company A–Z',
+  title: 'Sort: Title A–Z',
+};
+
 interface PaginationBarProps {
   total: number;
   offset: number;
@@ -70,46 +128,57 @@ const PaginationBar: React.FC<PaginationBarProps> = ({
 
   return (
     <div className="pt-6 flex flex-wrap items-center justify-between gap-4 text-[13.5px] text-[var(--ink-muted)]">
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-3.5">
         <span className="tabular-nums">
-          Showing <strong className="font-medium text-[var(--ink)]">{start.toLocaleString()}–{end.toLocaleString()}</strong> of{' '}
-          <strong className="font-medium text-[var(--ink)]">{total.toLocaleString()}</strong>
+          <strong className="font-medium text-[var(--ink)]">
+            {start.toLocaleString()}–{end.toLocaleString()}
+          </strong>{' '}
+          of <strong className="font-medium text-[var(--ink)]">{total.toLocaleString()}</strong>
         </span>
         {onChangeLimit && (
-          <select
-            aria-label="Rows per page"
-            value={limit}
-            onChange={(e) => onChangeLimit(Number(e.target.value))}
-            className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13px] text-[var(--ink)]"
+          <Select
+            value={String(limit)}
+            onValueChange={(val) => {
+              if (val) onChangeLimit(Number(val));
+            }}
           >
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
-            <option value={200}>200 / page</option>
-          </select>
+            <SelectTrigger aria-label="Rows per page" size="sm">
+              <SelectValue>{limit} / page</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="50">50 / page</SelectItem>
+              <SelectItem value="100">100 / page</SelectItem>
+              <SelectItem value="200">200 / page</SelectItem>
+            </SelectContent>
+          </Select>
         )}
       </div>
 
       {totalPages > 1 && (
-        <div className="flex items-center gap-3">
-          <button
+        <div className="flex items-center gap-2.5">
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={offset <= 0}
             onClick={() => onChangeOffset(Math.max(0, offset - limit))}
-            className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[13px] font-medium text-[var(--ink)] cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            className="cursor-pointer"
           >
             Previous
-          </button>
-          <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-subtle)]">
+          </Button>
+          <span className="text-[13px] tabular-nums text-[var(--ink-subtle)] px-1">
             {currentPage.toLocaleString()} / {totalPages.toLocaleString()}
           </span>
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={offset + limit >= total}
             onClick={() => onChangeOffset(offset + limit)}
-            className="h-8 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[13px] font-medium text-[var(--ink)] cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            className="cursor-pointer"
           >
             Next
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -184,22 +253,23 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
 
   return (
     <div className="flex flex-col gap-10">
-      <header className="flex flex-wrap items-end justify-between gap-6">
-        <div className="flex flex-col gap-2.5">
-          <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)] [text-wrap:balance]">
-            Tracked Boards
-          </h1>
-          <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.6] max-w-[60ch] [text-wrap:pretty]">
-            Inspect polling health, reset failure counters, or register a direct employer board. Click any board to view its jobs.
-          </p>
-        </div>
-        <button
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
+          Tracked Boards
+        </h1>
+        <Button
           type="button"
+          size="lg"
+          variant={showAdd ? 'outline' : 'default'}
           onClick={() => setShowAdd((v) => !v)}
-          className="h-10 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] text-[13.5px] font-semibold transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer shrink-0"
+          className={
+            showAdd
+              ? 'rounded-full px-5 cursor-pointer'
+              : 'rounded-full px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer'
+          }
         >
           {showAdd ? 'Cancel' : 'Add board'}
-        </button>
+        </Button>
       </header>
 
       {showAdd && (
@@ -207,80 +277,76 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
           onSubmit={(e) => void handleSubmitNew(e)}
           className="p-5 rounded-xl bg-[var(--surface-subtle)] flex flex-wrap items-end gap-4"
         >
-          <label className="flex flex-col gap-1.5 text-[13px] text-[var(--ink-muted)]">
+          <div className="flex flex-col gap-1.5 text-[13px] text-[var(--ink-muted)]">
             <span>Provider</span>
-            <select
+            <Select
               value={newProvider}
-              onChange={(e) => setNewProvider(e.target.value)}
-              className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+              onValueChange={(val) => {
+                if (val) setNewProvider(val);
+              }}
             >
-              {MONITORABLE_PROVIDERS.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </label>
+              <SelectTrigger aria-label="New board provider" className="min-w-[150px]">
+                <SelectValue>{newProvider}</SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start">
+                {MONITORABLE_PROVIDERS.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <label className="flex flex-col gap-1.5 text-[13px] text-[var(--ink-muted)]">
             <span>Board slug or token</span>
-            <input
+            <Input
               type="text"
               required
-              placeholder="e.g. stripe"
+              placeholder="stripe"
               value={newToken}
               onChange={(e) => setNewToken(e.target.value)}
-              className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] w-48"
+              className="w-48"
             />
           </label>
           <label className="flex flex-col gap-1.5 text-[13px] text-[var(--ink-muted)]">
             <span>Company name</span>
-            <input
+            <Input
               type="text"
-              placeholder="e.g. Stripe"
+              placeholder="Stripe"
               value={newCompany}
               onChange={(e) => setNewCompany(e.target.value)}
-              className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] w-52"
+              className="w-52"
             />
           </label>
-          <button
+          <Button
             type="submit"
             disabled={busyKey === 'board:add'}
-            className="h-9 px-4 rounded-full bg-[var(--ink)] text-[var(--bg)] hover:opacity-90 text-[13.5px] font-medium transition-[opacity,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50"
+            className="rounded-full px-4 bg-[var(--ink)] text-[var(--bg)] hover:opacity-90 cursor-pointer"
           >
             {busyKey === 'board:add' ? 'Saving…' : 'Register board'}
-          </button>
+          </Button>
         </form>
       )}
 
-      {/* Calm Filter Bar (Tabs + Search + Provider + Sort, zero border cage) */}
       <div className="flex flex-col gap-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-6" role="tablist" aria-label="Filter boards">
-            {(['all', 'due', 'failing', 'paused'] as const).map((tab) => {
-              const tabCount = counts?.[tab];
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={boardFilter === tab}
-                  onClick={() => onChangeFilter(tab)}
-                  className={`pb-2 text-[14px] capitalize border-b-2 transition-colors cursor-pointer flex items-center gap-2 ${
-                    boardFilter === tab
-                      ? 'border-[var(--ink)] text-[var(--ink)] font-semibold'
-                      : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)] font-normal'
-                  }`}
-                >
-                  <span>{tab}</span>
-                  {tabCount !== undefined && (
-                    <span className="font-mono text-[12px] tabular-nums text-[var(--ink-subtle)]">
-                      {tabCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <Tabs value={boardFilter} onValueChange={(val) => onChangeFilter(val as BoardStatusTab)}>
+            <TabsList variant="line" aria-label="Filter boards" className="gap-5 p-0">
+              {(['all', 'due', 'failing', 'paused'] as const).map((tab) => {
+                const tabCount = counts?.[tab];
+                return (
+                  <TabsTrigger key={tab} value={tab} className="px-0.5 capitalize cursor-pointer">
+                    <span>{tab}</span>
+                    {tabCount !== undefined && (
+                      <span className="text-[12.5px] tabular-nums text-[var(--ink-subtle)]">
+                        {tabCount.toLocaleString()}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </Tabs>
 
           <form
             onSubmit={(e) => {
@@ -289,166 +355,181 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
             }}
             className="flex flex-wrap items-center gap-2.5"
           >
-            <input
+            <Input
               ref={searchInputRef}
               type="search"
               value={boardQuery}
               onChange={(e) => onChangeQuery(e.target.value)}
-              placeholder="Search company, slug, -exclude…"
+              placeholder="Search company, slug, -exclude"
               aria-label="Filter boards"
-              className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] w-60 focus:outline-none focus:border-[var(--border-strong)]"
+              className="h-9 max-md:h-11 w-60"
             />
             {onChangeProvider && (
-              <select
-                aria-label="Filter boards by provider"
-                value={boardProvider}
-                onChange={(e) => onChangeProvider(e.target.value)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+              <Select
+                value={boardProvider || 'all'}
+                onValueChange={(val) => onChangeProvider(val === 'all' || !val ? '' : val)}
               >
-                <option value="">All providers</option>
-                {MONITORABLE_PROVIDERS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger aria-label="Filter boards by provider" className="h-9 max-md:h-11">
+                  <SelectValue>{boardProvider || 'All providers'}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All providers</SelectItem>
+                  {MONITORABLE_PROVIDERS.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
             {onChangeSort && (
-              <select
-                aria-label="Sort boards"
+              <Select
                 value={boardSort}
-                onChange={(e) => onChangeSort(e.target.value as BoardSortKey)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+                onValueChange={(val) => {
+                  if (val) onChangeSort(val as BoardSortKey);
+                }}
               >
-                <option value="failures">Sort: Failures</option>
-                <option value="jobs">Sort: Most jobs</option>
-                <option value="name">Sort: Name A–Z</option>
-                <option value="stale">Sort: Oldest check</option>
-              </select>
+                <SelectTrigger aria-label="Sort boards" className="h-9 max-md:h-11">
+                  <SelectValue>{BOARD_SORT_LABELS[boardSort]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="failures">Sort: Failures</SelectItem>
+                  <SelectItem value="jobs">Sort: Most jobs</SelectItem>
+                  <SelectItem value="name">Sort: Name A–Z</SelectItem>
+                  <SelectItem value="stale">Sort: Oldest check</SelectItem>
+                </SelectContent>
+              </Select>
             )}
             {hasFilters && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   onChangeQuery('');
                   onChangeProvider?.('');
                   onChangeFilter('all');
                 }}
-                className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 px-1 cursor-pointer"
+                className="cursor-pointer"
               >
                 Reset
-              </button>
+              </Button>
             )}
           </form>
         </div>
 
-        {/* Open Table (Single header rule, zero row-to-row divider clutter) */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border)] text-[12.5px] text-[var(--ink-subtle)]">
-                <th className="py-3 pr-6 font-medium">Company</th>
-                <th className="py-3 pr-6 font-medium">Provider</th>
-                <th className="py-3 pr-6 font-medium">Jobs</th>
-                <th className="py-3 pr-6 font-medium">Failures</th>
-                <th className="py-3 pr-6 font-medium">Last check</th>
-                <th className="py-3 pr-6 font-medium">Status</th>
-                <th className="py-3 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {boards.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
-                    No tracked boards match this filter.
-                  </td>
-                </tr>
-              ) : (
-                boards.map((b) => {
-                  const paused = b.verification_status === 'rejected';
-                  return (
-                    <tr
-                      key={b.id}
-                      onClick={() => onViewBoardJobs?.(b)}
-                      className="group cursor-pointer hover:bg-[var(--surface-hover)]/65 transition-colors"
-                    >
-                      <td className="py-3.5 pr-6">
-                        <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                          {b.company_name || b.board_token}
-                        </div>
-                        <a
-                          href={b.board_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="font-mono text-[12.5px] text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:underline underline-offset-4 mt-0.5 inline-block"
-                        >
-                          {b.board_token}
-                        </a>
-                      </td>
-                      <td className="py-3.5 pr-6 text-[13.5px] text-[var(--ink-muted)]">{b.ats_provider}</td>
-                      <td className="py-3.5 pr-6 font-mono text-[13.5px] tabular-nums text-[var(--ink)]">
-                        {b.active_job_count.toLocaleString()}
-                      </td>
-                      <td
-                        className={`py-3.5 pr-6 font-mono text-[13.5px] tabular-nums ${
-                          b.failure_count > 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
-                        }`}
-                      >
-                        {b.failure_count}
-                      </td>
-                      <td className="py-3.5 pr-6 font-mono text-[13px] text-[var(--ink-muted)] whitespace-nowrap">
-                        {formatRelativeTs(b.last_successful_check)}
-                      </td>
-                      <td
-                        className={`py-3.5 pr-6 text-[13.5px] font-medium ${
-                          paused
-                            ? 'text-[var(--ink-subtle)]'
-                            : b.is_due
-                              ? 'text-[var(--ink)]'
-                              : 'text-[var(--neon-text)]'
-                        }`}
-                      >
-                        {paused ? 'Paused' : b.is_due ? 'Due' : 'Healthy'}
-                      </td>
-                      <td
-                        className="py-3.5 text-right whitespace-nowrap space-x-4"
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Company</TableHead>
+              <TableHead>Provider</TableHead>
+              <TableHead>Jobs</TableHead>
+              <TableHead>Failures</TableHead>
+              <TableHead>Last check</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {boards.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={7} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
+                  No tracked boards match this filter.
+                </TableCell>
+              </TableRow>
+            ) : (
+              boards.map((b) => {
+                const paused = b.verification_status === 'rejected';
+                return (
+                  <TableRow
+                    key={b.id}
+                    onClick={() => onViewBoardJobs?.(b)}
+                    className="group cursor-pointer"
+                  >
+                    <TableCell>
+                      <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+                        {b.company_name || b.board_token}
+                      </div>
+                      <a
+                        href={b.board_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
+                        className="text-[12.5px] text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:underline underline-offset-4 mt-0.5 inline-block"
                       >
-                        <button
+                        {b.board_token}
+                      </a>
+                    </TableCell>
+                    <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
+                      {b.ats_provider}
+                    </TableCell>
+                    <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
+                      {b.active_job_count.toLocaleString()}
+                    </TableCell>
+                    <TableCell
+                      className={`text-[14px] tabular-nums ${
+                        b.failure_count > 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {b.failure_count}
+                    </TableCell>
+                    <TableCell className="text-[13.5px] tabular-nums text-[var(--ink-muted)]">
+                      {formatRelativeTs(b.last_successful_check)}
+                    </TableCell>
+                    <TableCell
+                      className={`text-[13.5px] font-medium ${
+                        paused
+                          ? 'text-[var(--ink-subtle)]'
+                          : b.is_due
+                            ? 'text-[var(--ink)]'
+                            : 'text-[var(--neon-text)]'
+                      }`}
+                    >
+                      {paused ? 'Paused' : b.is_due ? 'Due' : 'Healthy'}
+                    </TableCell>
+                    <TableCell
+                      className="text-right space-x-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={busyKey === `board:${b.id}`}
+                        onClick={() => onBoardAction(b.id, 'force_due')}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        Queue now
+                      </Button>
+                      {b.failure_count > 0 && (
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="xs"
                           disabled={busyKey === `board:${b.id}`}
-                          onClick={() => onBoardAction(b.id, 'force_due')}
-                          className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                          onClick={() => onBoardAction(b.id, 'reset_failures')}
+                          className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
                         >
-                          Queue now
-                        </button>
-                        {b.failure_count > 0 && (
-                          <button
-                            type="button"
-                            disabled={busyKey === `board:${b.id}`}
-                            onClick={() => onBoardAction(b.id, 'reset_failures')}
-                            className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
-                          >
-                            Reset
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busyKey === `board:${b.id}`}
-                          onClick={() => onBoardAction(b.id, paused ? 'resume' : 'pause')}
-                          className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
-                        >
-                          {paused ? 'Resume' : 'Pause'}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                          Reset
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={busyKey === `board:${b.id}`}
+                        onClick={() => onBoardAction(b.id, paused ? 'resume' : 'pause')}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        {paused ? 'Resume' : 'Pause'}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
 
         {onChangeOffset && (
           <PaginationBar
@@ -611,43 +692,33 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
 
   return (
     <div className="flex flex-col gap-10">
-      <header className="flex flex-wrap items-end justify-between gap-6">
-        <div className="flex flex-col gap-2.5">
-          <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)] [text-wrap:balance]">
-            Jobs Inspector
-          </h1>
-          <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.6] max-w-[60ch] [text-wrap:pretty]">
-            Browse all {resolvedTotal.toLocaleString()} matching listings. Combine multi-word search, exclusions like <span className="font-mono text-[13.5px]">-intern</span>, company, source, and work model filters.
-          </p>
-        </div>
+      <header className="flex flex-wrap items-baseline justify-between gap-4">
+        <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
+          Jobs Inspector
+        </h1>
+        <span className="text-[14px] tabular-nums text-[var(--ink-muted)]">
+          {resolvedTotal.toLocaleString()} listings
+        </span>
       </header>
 
       <div className="flex flex-col gap-5">
-        {/* Status Tabs + Composable Multi-Facet Controls */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-6" role="tablist" aria-label="Filter jobs by status">
-            {([
-              ['all', 'All'],
-              ['active', 'Active'],
-              ['flagged_review', 'Flagged'],
-              ['closed', 'Closed'],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={jobStatus === key}
-                onClick={() => onChangeStatus(key)}
-                className={`pb-2 text-[14px] border-b-2 transition-colors cursor-pointer ${
-                  jobStatus === key
-                    ? 'border-[var(--ink)] text-[var(--ink)] font-semibold'
-                    : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)] font-normal'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Tabs value={jobStatus} onValueChange={(val) => onChangeStatus(val as JobStatusTab)}>
+            <TabsList variant="line" aria-label="Filter jobs by status" className="gap-5 p-0">
+              <TabsTrigger value="all" className="px-0.5 cursor-pointer">
+                All
+              </TabsTrigger>
+              <TabsTrigger value="active" className="px-0.5 cursor-pointer">
+                Active
+              </TabsTrigger>
+              <TabsTrigger value="flagged_review" className="px-0.5 cursor-pointer">
+                Flagged
+              </TabsTrigger>
+              <TabsTrigger value="closed" className="px-0.5 cursor-pointer">
+                Closed
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
 
           <form
             onSubmit={(e) => {
@@ -656,81 +727,97 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
             }}
             className="flex flex-wrap items-center gap-2.5"
           >
-            <input
+            <Input
               ref={searchInputRef}
               type="search"
               value={jobQuery}
               onChange={(e) => onChangeQuery(e.target.value)}
-              placeholder='Search title, location, -exclude…'
+              placeholder="Search title, location, -exclude"
               aria-label="Search jobs"
-              className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)] w-64 focus:outline-none focus:border-[var(--border-strong)]"
+              className="h-9 max-md:h-11 w-64"
             />
             {onChangeProvider && (
-              <select
-                aria-label="Filter jobs by source"
-                value={jobProvider}
-                onChange={(e) => onChangeProvider(e.target.value)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+              <Select
+                value={jobProvider || 'all'}
+                onValueChange={(val) => onChangeProvider(val === 'all' || !val ? '' : val)}
               >
-                <option value="">All sources</option>
-                {ALL_JOB_SOURCES.map((src) => (
-                  <option key={src} value={src}>
-                    {src}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger aria-label="Filter jobs by source" className="h-9 max-md:h-11">
+                  <SelectValue>{jobProvider || 'All sources'}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All sources</SelectItem>
+                  {ALL_JOB_SOURCES.map((src) => (
+                    <SelectItem key={src} value={src}>
+                      {src}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
             {onChangeWorkModel && (
-              <select
-                aria-label="Filter jobs by work model"
-                value={jobWorkModel}
-                onChange={(e) => onChangeWorkModel(e.target.value as JobWorkModelFilter)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+              <Select
+                value={jobWorkModel || 'all'}
+                onValueChange={(val) =>
+                  onChangeWorkModel((val === 'all' || !val ? '' : val) as JobWorkModelFilter)
+                }
               >
-                <option value="">All work models</option>
-                <option value="remote">Remote</option>
-                <option value="hybrid">Hybrid</option>
-                <option value="onsite">On-site</option>
-                <option value="unstated">Unstated</option>
-              </select>
+                <SelectTrigger aria-label="Filter jobs by work model" className="h-9 max-md:h-11">
+                  <SelectValue>{WORK_MODEL_LABELS[jobWorkModel || 'all']}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All work models</SelectItem>
+                  <SelectItem value="remote">Remote</SelectItem>
+                  <SelectItem value="hybrid">Hybrid</SelectItem>
+                  <SelectItem value="onsite">On-site</SelectItem>
+                  <SelectItem value="unstated">Unstated</SelectItem>
+                </SelectContent>
+              </Select>
             )}
             {onChangeEnrichment && (
-              <select
-                aria-label="Filter jobs by pipeline state"
-                value={jobEnrichment}
-                onChange={(e) => onChangeEnrichment(e.target.value as JobEnrichmentFilter)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+              <Select
+                value={jobEnrichment || 'all'}
+                onValueChange={(val) =>
+                  onChangeEnrichment((val === 'all' || !val ? '' : val) as JobEnrichmentFilter)
+                }
               >
-                <option value="">All pipeline states</option>
-                <option value="published">Published</option>
-                <option value="hydrated">Hydrated</option>
-                <option value="in_batch">In batch</option>
-                <option value="retryable">Retryable</option>
-                <option value="dead_letter">Dead letter</option>
-                <option value="untracked">Untracked</option>
-              </select>
+                <SelectTrigger aria-label="Filter jobs by pipeline state" className="h-9 max-md:h-11">
+                  <SelectValue>{ENRICHMENT_LABELS[jobEnrichment || 'all']}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All pipeline states</SelectItem>
+                  <SelectItem value="published">Published</SelectItem>
+                  <SelectItem value="hydrated">Hydrated</SelectItem>
+                  <SelectItem value="in_batch">In batch</SelectItem>
+                  <SelectItem value="retryable">Retryable</SelectItem>
+                  <SelectItem value="dead_letter">Dead letter</SelectItem>
+                  <SelectItem value="untracked">Untracked</SelectItem>
+                </SelectContent>
+              </Select>
             )}
             {onChangeSort && (
-              <select
-                aria-label="Sort jobs"
+              <Select
                 value={jobSort}
-                onChange={(e) => onChangeSort(e.target.value as JobSortKey)}
-                className="h-9 max-md:h-11 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13.5px] text-[var(--ink)]"
+                onValueChange={(val) => {
+                  if (val) onChangeSort(val as JobSortKey);
+                }}
               >
-                <option value="checked">Sort: Recently checked</option>
-                <option value="posted">Sort: Recently posted</option>
-                <option value="company">Sort: Company A–Z</option>
-                <option value="title">Sort: Title A–Z</option>
-              </select>
+                <SelectTrigger aria-label="Sort jobs" className="h-9 max-md:h-11">
+                  <SelectValue>{JOB_SORT_LABELS[jobSort]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="checked">Sort: Recently checked</SelectItem>
+                  <SelectItem value="posted">Sort: Recently posted</SelectItem>
+                  <SelectItem value="company">Sort: Company A–Z</SelectItem>
+                  <SelectItem value="title">Sort: Title A–Z</SelectItem>
+                </SelectContent>
+              </Select>
             )}
           </form>
         </div>
 
-        {/* Removable Composable Filter Summary */}
         {activeChips.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--ink-muted)]">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="tabular-nums mr-1">{resolvedTotal.toLocaleString()} matches</span>
               {activeChips.map((chip) => (
                 <button
                   key={chip.label}
@@ -744,196 +831,197 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
               ))}
             </div>
             {onClearFilters && (
-              <button
-                type="button"
-                onClick={onClearFilters}
-                className="font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer"
-              >
+              <Button type="button" variant="ghost" size="sm" onClick={onClearFilters} className="cursor-pointer">
                 Clear filters
-              </button>
+              </Button>
             )}
           </div>
         )}
 
-        {/* Quiet Bulk Action Bar when rows are selected */}
         {activeSelectedIds.length > 0 && onBatchAction && (
-          <div className="px-4 py-3 rounded-lg bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[13.5px]">
+          <div className="px-4 py-2.5 rounded-lg bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[13.5px]">
             <span className="font-medium text-[var(--ink)] tabular-nums">
               {activeSelectedIds.length} selected
             </span>
-            <div className="flex flex-wrap items-center gap-5">
-              <button
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 disabled={busyKey === 'jobs:batch'}
                 onClick={() => void runBatch('requeue')}
-                className="font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                className="cursor-pointer"
               >
-                Re-queue selected
-              </button>
-              <button
+                Re-queue
+              </Button>
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 disabled={busyKey === 'jobs:batch'}
                 onClick={() => void runBatch('hide')}
-                className="font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                className="cursor-pointer"
               >
-                Hide selected
-              </button>
-              <button
+                Hide
+              </Button>
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 disabled={busyKey === 'jobs:batch'}
                 onClick={() => void runBatch('restore')}
-                className="font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                className="cursor-pointer"
               >
-                Restore selected
-              </button>
-              <button
+                Restore
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => setSelectedIds(new Set())}
-                className="text-[var(--ink-subtle)] hover:text-[var(--ink)] cursor-pointer"
+                className="cursor-pointer"
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
-        {/* Open Table (Single header hairline, zero body dividers) */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border)] text-[12.5px] text-[var(--ink-subtle)]">
-                {onBatchAction && (
-                  <th className="py-3 pr-3 w-8">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all jobs on this page"
-                      checked={allOnPageSelected}
-                      onChange={toggleSelectAll}
-                      className="size-4 accent-[var(--ink)] cursor-pointer"
-                    />
-                  </th>
-                )}
-                <th className="py-3 pr-6 font-medium">Role</th>
-                <th className="py-3 pr-6 font-medium">Source</th>
-                <th className="py-3 pr-6 font-medium">Model</th>
-                <th className="py-3 pr-6 font-medium">Eligibility</th>
-                <th className="py-3 pr-6 font-medium">Status</th>
-                <th className="py-3 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.length === 0 ? (
-                <tr>
-                  <td colSpan={onBatchAction ? 7 : 6} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
-                    No jobs match these filters.
-                  </td>
-                </tr>
-              ) : (
-                jobs.map((j) => {
-                  const checked = selectedIds.has(j.job_id);
-                  return (
-                    <tr
-                      key={j.job_id}
-                      onClick={() => void openInspector(j.job_id)}
-                      className={`group cursor-pointer transition-colors ${
-                        checked ? 'bg-[var(--surface-selected)]' : 'hover:bg-[var(--surface-hover)]/65'
-                      }`}
-                    >
-                      {onBatchAction && (
-                        <td className="py-3.5 pr-3" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${j.title}`}
-                            checked={checked}
-                            onChange={() => toggleRowSelection(j.job_id)}
-                            className="size-4 accent-[var(--ink)] cursor-pointer"
-                          />
-                        </td>
-                      )}
-                      <td className="py-3.5 pr-6 max-w-[340px]">
-                        <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors truncate">
-                          {j.title}
-                        </div>
-                        <div className="text-[13px] text-[var(--ink-muted)] truncate mt-0.5">
-                          {onFilterCompany ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onFilterCompany(j.company);
-                              }}
-                              className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
-                            >
-                              {j.company}
-                            </button>
-                          ) : (
-                            j.company
-                          )}
-                          {j.location ? ` · ${j.location}` : ''}
-                        </div>
-                      </td>
-                      <td className="py-3.5 pr-6 text-[13.5px] text-[var(--ink-muted)]">
-                        {onFilterProvider ? (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              {onBatchAction && (
+                <TableHead className="w-8">
+                  <Checkbox
+                    aria-label="Select all jobs on this page"
+                    checked={allOnPageSelected}
+                    onCheckedChange={() => toggleSelectAll()}
+                    className="cursor-pointer"
+                  />
+                </TableHead>
+              )}
+              <TableHead>Role</TableHead>
+              <TableHead>Source</TableHead>
+              <TableHead>Model</TableHead>
+              <TableHead>Eligibility</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {jobs.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={onBatchAction ? 7 : 6} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
+                  No jobs match these filters.
+                </TableCell>
+              </TableRow>
+            ) : (
+              jobs.map((j) => {
+                const checked = selectedIds.has(j.job_id);
+                return (
+                  <TableRow
+                    key={j.job_id}
+                    data-state={checked ? 'selected' : undefined}
+                    onClick={() => void openInspector(j.job_id)}
+                    className="group cursor-pointer"
+                  >
+                    {onBatchAction && (
+                      <TableCell onClick={(e) => e.stopPropagation()}>
+                        <Checkbox
+                          aria-label={`Select ${j.title}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleRowSelection(j.job_id)}
+                          className="cursor-pointer"
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell className="max-w-[340px]">
+                      <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors truncate">
+                        {j.title}
+                      </div>
+                      <div className="text-[13px] text-[var(--ink-muted)] truncate mt-0.5">
+                        {onFilterCompany ? (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onFilterProvider(j.provider);
+                              onFilterCompany(j.company);
                             }}
                             className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
                           >
-                            {j.provider}
+                            {j.company}
                           </button>
                         ) : (
-                          j.provider
+                          j.company
                         )}
-                      </td>
-                      <td className="py-3.5 pr-6 text-[13.5px] capitalize text-[var(--ink-muted)] whitespace-nowrap">
-                        {(j.work_model || 'unstated').replace('_', ' ')}
-                      </td>
-                      <td className="py-3.5 pr-6 text-[13.5px] text-[var(--ink-muted)] whitespace-nowrap">
-                        {j.eligibility}
-                        {j.llm_checked ? ' · AI' : ''}
-                      </td>
-                      <td
-                        className={`py-3.5 pr-6 text-[13.5px] font-medium capitalize whitespace-nowrap ${
-                          j.status === 'active'
-                            ? 'text-[var(--neon-text)]'
-                            : j.status === 'flagged_review'
-                              ? 'text-destructive'
-                              : 'text-[var(--ink-subtle)]'
-                        }`}
-                      >
-                        {j.status.replace('_', ' ')}
-                      </td>
-                      <td
-                        className="py-3.5 text-right whitespace-nowrap space-x-4"
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                        {j.location ? ` · ${j.location}` : ''}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
+                      {onFilterProvider ? (
                         <button
                           type="button"
-                          disabled={busyKey === `job:${j.job_id}`}
-                          onClick={() => onRequeueJob(j.job_id)}
-                          className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onFilterProvider(j.provider);
+                          }}
+                          className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
                         >
-                          Re-queue
+                          {j.provider}
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyKey === `job:${j.job_id}`}
-                          onClick={() => onSetJobStatus(j.job_id, j.status === 'active' ? 'closed' : 'active')}
-                          className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
-                        >
-                          {j.status === 'active' ? 'Hide' : 'Restore'}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                      ) : (
+                        j.provider
+                      )}
+                    </TableCell>
+                    <TableCell className="text-[13.5px] capitalize text-[var(--ink-muted)]">
+                      {(j.work_model || 'unstated').replace('_', ' ')}
+                    </TableCell>
+                    <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
+                      {j.eligibility}
+                      {j.llm_checked ? ' · AI' : ''}
+                    </TableCell>
+                    <TableCell
+                      className={`text-[13.5px] font-medium capitalize ${
+                        j.status === 'active'
+                          ? 'text-[var(--neon-text)]'
+                          : j.status === 'flagged_review'
+                            ? 'text-destructive'
+                            : 'text-[var(--ink-subtle)]'
+                      }`}
+                    >
+                      {j.status.replace('_', ' ')}
+                    </TableCell>
+                    <TableCell
+                      className="text-right space-x-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={busyKey === `job:${j.job_id}`}
+                        onClick={() => onRequeueJob(j.job_id)}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        Re-queue
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={busyKey === `job:${j.job_id}`}
+                        onClick={() => onSetJobStatus(j.job_id, j.status === 'active' ? 'closed' : 'active')}
+                        className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      >
+                        {j.status === 'active' ? 'Hide' : 'Restore'}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
 
         {onChangeOffset && (
           <PaginationBar
@@ -947,144 +1035,137 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
         )}
       </div>
 
-      {/* Edge-attached Actionable Job Inspector Drawer */}
-      {(inspectDetail || inspectLoading) && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/45"
-          onClick={() => setInspectDetail(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Job JSON inspector"
+      {/* Product Sheet Drawer */}
+      <Sheet
+        open={Boolean(inspectDetail || inspectLoading)}
+        onOpenChange={(open) => {
+          if (!open) setInspectDetail(null);
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-[580px] p-7 sm:p-9 overflow-y-auto flex flex-col gap-6 bg-[var(--surface)] border-l border-[var(--border)]"
         >
-          <div
-            className="w-full max-w-[600px] h-full bg-[var(--surface)] border-l border-[var(--border)] p-7 sm:p-9 overflow-y-auto flex flex-col gap-7"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <h2 className="text-[20px] font-semibold tracking-[-0.02em] leading-snug text-[var(--ink)]">
-                  {inspectLoading ? 'Loading listing…' : inspectDetail?.title}
-                </h2>
-                {inspectDetail && (
-                  <p className="text-[13.5px] text-[var(--ink-muted)] mt-1.5 break-all">
-                    {onFilterCompany ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const co = inspectDetail.company;
-                          setInspectDetail(null);
-                          onFilterCompany(co);
-                        }}
-                        className="font-medium text-[var(--ink)] hover:text-[var(--neon-text)] hover:underline underline-offset-4 cursor-pointer"
-                      >
-                        {inspectDetail.company}
-                      </button>
-                    ) : (
-                      inspectDetail.company
-                    )}{' '}
-                    · <span className="font-mono text-[12.5px]">{inspectDetail.job_id}</span>
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectDetail(null)}
-                aria-label="Close inspector"
-                className="p-2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer shrink-0"
-              >
-                <X className="size-5" />
-              </button>
-            </div>
-
+          <SheetHeader className="p-0 pr-8">
+            <SheetTitle className="text-[20px] font-semibold tracking-[-0.02em] leading-snug text-[var(--ink)]">
+              {inspectLoading ? 'Loading listing…' : inspectDetail?.title}
+            </SheetTitle>
             {inspectDetail && (
-              <>
-                {/* Direct Actions inside Drawer */}
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => onRequeueJob(inspectDetail.job_id)}
-                    className="h-9 px-4 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] text-[13px] font-semibold cursor-pointer"
-                  >
-                    Re-queue for Gemini
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSetJobStatus(
-                        inspectDetail.job_id,
-                        inspectDetail.status === 'active' ? 'closed' : 'active'
-                      )
-                    }
-                    className="h-9 px-4 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[13px] font-medium text-[var(--ink)] cursor-pointer"
-                  >
-                    {inspectDetail.status === 'active' ? 'Hide listing' : 'Restore listing'}
-                  </button>
+              <SheetDescription className="text-[13.5px] text-[var(--ink-muted)] mt-1 break-all">
+                {onFilterCompany ? (
                   <button
                     type="button"
                     onClick={() => {
-                      if (navigator.clipboard) {
-                        navigator.clipboard.writeText(inspectDetail.job_id).catch(() => {});
-                      }
-                      toast.success('Copied job ID');
+                      const co = inspectDetail.company;
+                      setInspectDetail(null);
+                      onFilterCompany(co);
                     }}
-                    className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer"
+                    className="font-medium text-[var(--ink)] hover:text-[var(--neon-text)] hover:underline underline-offset-4 cursor-pointer"
                   >
-                    Copy ID
+                    {inspectDetail.company}
                   </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-y-4 gap-x-6 text-[14px]">
-                  <div>
-                    <div className="text-[12.5px] text-[var(--ink-subtle)]">Provider</div>
-                    <div className="font-medium text-[var(--ink)] mt-0.5">{inspectDetail.provider}</div>
-                  </div>
-                  <div>
-                    <div className="text-[12.5px] text-[var(--ink-subtle)]">Status</div>
-                    <div className="font-medium capitalize text-[var(--ink)] mt-0.5">{inspectDetail.status}</div>
-                  </div>
-                  <div>
-                    <div className="text-[12.5px] text-[var(--ink-subtle)]">Work model</div>
-                    <div className="font-medium text-[var(--ink)] mt-0.5">
-                      {inspectDetail.work_model || 'Not stated'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[12.5px] text-[var(--ink-subtle)]">Salary</div>
-                    <div className="font-mono text-[13px] text-[var(--ink)] mt-0.5">
-                      {inspectDetail.salary || 'Not stated'}
-                    </div>
-                  </div>
-                </div>
-
-                {inspectDetail.source_url && (
-                  <a
-                    href={inspectDetail.source_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[13.5px] font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
-                  >
-                    {inspectDetail.source_url}
-                  </a>
-                )}
-
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[15px] font-semibold text-[var(--ink)]">Description preview</h3>
-                  <p className="text-[14px] text-[var(--ink-muted)] leading-relaxed whitespace-pre-wrap">
-                    {inspectDetail.description_preview || 'No description stored.'}
-                  </p>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[15px] font-semibold text-[var(--ink)]">Canonical JSON</h3>
-                  <pre className="p-4 rounded-xl bg-[var(--bg)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
-                    {JSON.stringify(inspectDetail.canonical, null, 2)}
-                  </pre>
-                </div>
-              </>
+                ) : (
+                  inspectDetail.company
+                )}{' '}
+                · {inspectDetail.job_id}
+              </SheetDescription>
             )}
-          </div>
-        </div>
-      )}
+          </SheetHeader>
+
+          {inspectDetail && (
+            <>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onRequeueJob(inspectDetail.job_id)}
+                  className="rounded-full px-4 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
+                >
+                  Re-queue for Gemini
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    onSetJobStatus(
+                      inspectDetail.job_id,
+                      inspectDetail.status === 'active' ? 'closed' : 'active'
+                    )
+                  }
+                  className="rounded-full px-4 cursor-pointer"
+                >
+                  {inspectDetail.status === 'active' ? 'Hide listing' : 'Restore listing'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (navigator.clipboard) {
+                      navigator.clipboard.writeText(inspectDetail.job_id).catch(() => {});
+                    }
+                    toast.success('Copied job ID');
+                  }}
+                  className="cursor-pointer"
+                >
+                  Copy ID
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-y-4 gap-x-6 text-[14px]">
+                <div>
+                  <div className="text-[12.5px] text-[var(--ink-subtle)]">Provider</div>
+                  <div className="font-medium text-[var(--ink)] mt-0.5">{inspectDetail.provider}</div>
+                </div>
+                <div>
+                  <div className="text-[12.5px] text-[var(--ink-subtle)]">Status</div>
+                  <div className="font-medium capitalize text-[var(--ink)] mt-0.5">
+                    {inspectDetail.status}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12.5px] text-[var(--ink-subtle)]">Work model</div>
+                  <div className="font-medium text-[var(--ink)] mt-0.5">
+                    {inspectDetail.work_model || 'Not stated'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[12.5px] text-[var(--ink-subtle)]">Salary</div>
+                  <div className="font-medium tabular-nums text-[var(--ink)] mt-0.5">
+                    {inspectDetail.salary || 'Not stated'}
+                  </div>
+                </div>
+              </div>
+
+              {inspectDetail.source_url && (
+                <a
+                  href={inspectDetail.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[13.5px] font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
+                >
+                  {inspectDetail.source_url}
+                </a>
+              )}
+
+              <div className="flex flex-col gap-2">
+                <h3 className="text-[15px] font-semibold text-[var(--ink)]">Description preview</h3>
+                <p className="text-[14px] text-[var(--ink-muted)] leading-relaxed whitespace-pre-wrap">
+                  {inspectDetail.description_preview || 'No description stored.'}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <h3 className="text-[15px] font-semibold text-[var(--ink)]">Canonical JSON</h3>
+                <pre className="p-4 rounded-xl bg-[var(--bg)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
+                  {JSON.stringify(inspectDetail.canonical, null, 2)}
+                </pre>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 };
