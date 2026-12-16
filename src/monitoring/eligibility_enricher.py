@@ -62,13 +62,35 @@ from src.storage.neon_retention import prune_neon_storage
 from src.storage.registry_schema import deserialize_monitored_job, serialize_slim_canonical_json
 
 # Slim SELECT: omits heavy `requirements` blob to minimize Neon Free Tier egress & memory.
+# Priority-first SQL order ensures Free Tier / daily budget always enriches Nigerian boards
+# and Remote roles before non-remote local listings.
 _CANDIDATE_SQL = (
     "SELECT job_id, description, canonical_json, first_discovered_at, last_checked_at "
     "FROM monitored_jobs WHERE status = 'active' AND description IS NOT NULL AND length(description) >= 200 "
     "AND canonical_json IS NOT NULL AND canonical_json NOT LIKE '%llm_checked_fp%' "
     "AND (canonical_json NOT LIKE '%\"eligibility\"%' OR canonical_json LIKE '%\"classification\":\"unknown\"%') "
-    "ORDER BY first_discovered_at DESC LIMIT ?"
+    "ORDER BY "
+    "CASE "
+    "WHEN LOWER(COALESCE(ats_provider, '')) IN ('jobberman', 'myjobmag', 'hotnigerianjobs', 'ngcareers') THEN 0 "
+    "WHEN LOWER(COALESCE(work_model, '')) = 'remote' OR LOWER(COALESCE(location, '')) LIKE '%remote%' THEN 1 "
+    "WHEN LOWER(COALESCE(work_model, '')) = 'hybrid' THEN 2 "
+    "ELSE 3 "
+    "END ASC, "
+    "first_discovered_at DESC LIMIT ?"
 )
+
+
+def _resolve_model_pool() -> list[str]:
+    """Return ordered unique Gemini Flash-Lite models for primary + fallback rotation."""
+    models: list[str] = []
+    primary = (settings.gemini_model or "").strip()
+    if primary:
+        models.append(primary)
+    for raw in (settings.gemini_fallback_models or "").split(","):
+        clean = raw.strip()
+        if clean and clean not in models:
+            models.append(clean)
+    return models or ["gemini-3.5-flash-lite"]
 
 
 def _prepare_and_load_candidates(
@@ -241,6 +263,18 @@ async def run_enrichment(
         first_by_hash.setdefault(item[2], item)
     unique = list(first_by_hash.values())
 
+    free_mode = bool(settings.gemini_free_tier_mode)
+    effective_max_calls = (
+        settings.gemini_free_max_calls_per_run if free_mode else settings.gemini_max_calls_per_run
+    )
+    effective_interval = (
+        settings.gemini_free_call_interval_seconds if free_mode else settings.gemini_call_interval_seconds
+    )
+    effective_run_budget = max(settings.gemini_run_budget_seconds, 360.0) if free_mode else settings.gemini_run_budget_seconds
+    model_pool = _resolve_model_pool()
+    model_idx = 0
+    models_used: dict[str, int] = {}
+
     breaker = FastLaneCircuitBreaker(failure_threshold=settings.gemini_fast_lane_circuit_threshold)
 
     if settings.gemini_api_key and unique:
@@ -249,68 +283,96 @@ async def run_enrichment(
             client_kwargs["transport"] = http_transport
         async with httpx.AsyncClient(**client_kwargs) as client:
             for call_no, (jid, job, chash, lane, _tier) in enumerate(unique):
-                if call_no >= settings.gemini_max_calls_per_run:
+                if call_no >= effective_max_calls:
                     break
-                if time.monotonic() - started > settings.gemini_run_budget_seconds:
+                if time.monotonic() - started > effective_run_budget:
                     break
                 if breaker.is_open:
                     stats["circuit_open"] = True
                     break
-                if call_no and http_transport is None:
-                    await asyncio.sleep(settings.gemini_call_interval_seconds)
-
-                clean_len = len(strip_eeo_boilerplate(job.description or ""))
-                est_microusd = estimate_single_job_microusd(input_chars=clean_len, lane=lane)
-                try:
-                    res_id = await asyncio.to_thread(_reserve_call_budget, registry, est_microusd)
-                except BudgetExhaustedError as exc:
-                    logger.info(f"[llm-elig] Budget lock halted enrichment: {exc}")
-                    stats["budget_exhausted"] = True
-                    break
-
-                try:
-                    result = await classify_single(client, job)
-                except GeminiRateLimited:
-                    await asyncio.to_thread(_release_call_budget, registry, res_id)
+                if model_idx >= len(model_pool):
                     stats["rate_limited"] = True
                     break
-                except GeminiTransientError as exc:
-                    await asyncio.to_thread(_release_call_budget, registry, res_id)
-                    logger.warning(f"[llm-elig] {exc}")
-                    if breaker.record_503_failure():
-                        stats["circuit_open"] = True
+                if call_no and http_transport is None:
+                    await asyncio.sleep(effective_interval)
+
+                clean_len = len(strip_eeo_boilerplate(job.description or ""))
+                est_microusd = 0 if free_mode else estimate_single_job_microusd(input_chars=clean_len, lane=lane)
+                res_id: str | None = None
+                if not free_mode:
+                    try:
+                        res_id = await asyncio.to_thread(_reserve_call_budget, registry, est_microusd)
+                    except BudgetExhaustedError as exc:
+                        logger.info(f"[llm-elig] Budget lock halted enrichment: {exc}")
+                        stats["budget_exhausted"] = True
                         break
-                    continue
-                except ThinkingBudgetViolationError as exc:
-                    await asyncio.to_thread(_release_call_budget, registry, res_id)
-                    logger.error(f"[llm-elig] Thinking budget invariant violated: {exc}")
-                    stats["thinking_violation"] = True
+
+                result = None
+                exhausted_all_models = False
+                used_model = model_pool[model_idx]
+                while model_idx < len(model_pool):
+                    used_model = model_pool[model_idx]
+                    try:
+                        result = await classify_single(client, job, model=used_model)
+                        break
+                    except GeminiRateLimited:
+                        logger.info(f"[llm-elig] 429 on {used_model}; rotating fallback model")
+                        model_idx += 1
+                        if model_idx >= len(model_pool):
+                            exhausted_all_models = True
+                            break
+                        continue
+                    except GeminiTransientError as exc:
+                        logger.warning(f"[llm-elig] {exc} on {used_model}")
+                        if breaker.record_503_failure():
+                            stats["circuit_open"] = True
+                            break
+                        if model_idx + 1 < len(model_pool):
+                            model_idx += 1
+                            continue
+                        break
+                    except ThinkingBudgetViolationError as exc:
+                        logger.error(f"[llm-elig] Thinking budget invariant violated: {exc}")
+                        stats["thinking_violation"] = True
+                        break
+                    except httpx.HTTPError as exc:
+                        logger.warning(f"[llm-elig] Gemini transport error: {type(exc).__name__}")
+                        break
+
+                if exhausted_all_models:
+                    if res_id:
+                        await asyncio.to_thread(_release_call_budget, registry, res_id)
+                    stats["rate_limited"] = True
                     break
-                except httpx.HTTPError as exc:
-                    await asyncio.to_thread(_release_call_budget, registry, res_id)
-                    logger.warning(f"[llm-elig] Gemini transport error: {type(exc).__name__}")
+
+                if stats.get("thinking_violation") or stats.get("circuit_open"):
+                    if res_id:
+                        await asyncio.to_thread(_release_call_budget, registry, res_id)
                     break
 
                 if result is None:
-                    await asyncio.to_thread(_release_call_budget, registry, res_id)
+                    if res_id:
+                        await asyncio.to_thread(_release_call_budget, registry, res_id)
                     continue
 
                 raw_answer, usage = result
                 breaker.record_success()
-                actual_microusd = compute_usage_microusd(
-                    input_tokens=usage["promptTokenCount"],
-                    output_tokens=usage["candidatesTokenCount"],
-                    lane=lane,
-                ) or est_microusd
-                await asyncio.to_thread(
-                    _reconcile_call_budget,
-                    registry,
-                    res_id,
-                    actual_microusd,
-                    usage["promptTokenCount"],
-                    usage["candidatesTokenCount"],
-                )
+                if res_id:
+                    actual_microusd = compute_usage_microusd(
+                        input_tokens=usage["promptTokenCount"],
+                        output_tokens=usage["candidatesTokenCount"],
+                        lane=lane,
+                    ) or est_microusd
+                    await asyncio.to_thread(
+                        _reconcile_call_budget,
+                        registry,
+                        res_id,
+                        actual_microusd,
+                        usage["promptTokenCount"],
+                        usage["candidatesTokenCount"],
+                    )
                 stats["llm_calls"] += 1
+                models_used[used_model] = models_used.get(used_model, 0) + 1
                 verified = verify_single_job_extraction(raw_answer, job)
                 cache_rows[chash] = verified
                 cache_rows[legacy_fps[jid]] = verified
@@ -325,6 +387,9 @@ async def run_enrichment(
             if not gate_ok:
                 stats["publish_gate_rejected"] += 1
             updated.append((jid, job, chash, lane, tier, target_state))
+
+    stats["free_tier_mode"] = free_mode
+    stats["models_used"] = models_used
 
     seen_unique_hashes = {chash for _, _, chash, _, _ in unique if chash in cache_rows}
     for chash in seen_unique_hashes:
