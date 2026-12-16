@@ -456,7 +456,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] xl:grid-cols-[448px_minmax(0,1fr)]"
               >
                 {/* Left Pane: Results List */}
-                <div className="flex flex-col min-h-0 min-w-0 bg-[var(--bg)] lg:border-r lg:border-[var(--border-subtle)]">
+                <div className="flex flex-col min-h-0 min-w-0 bg-[var(--bg)] lg:bg-[var(--surface-subtle)]/65 lg:border-r lg:border-[var(--border-subtle)]">
                   {(mode === 'admin' && (metrics || isStreaming)) ||
                   metrics?.budget_exhausted ||
                   metrics?.incomplete ? (
