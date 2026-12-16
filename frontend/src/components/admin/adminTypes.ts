@@ -37,6 +37,7 @@ export interface HealthSummary {
   total_boards: number;
   due_boards: number;
   jobs_by_source: Record<string, number>;
+  boards_by_source?: Record<string, number>;
   zero_job_alarms: string[];
   mtd_gemini_spend_usd: number;
   month_cap_usd: number;

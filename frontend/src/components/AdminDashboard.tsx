@@ -637,13 +637,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const sortedSources = useMemo(() => {
     if (!summary) return [];
     const total = Math.max(1, summary.total_active_jobs);
+    const boardsMap = summary.boards_by_source ?? {};
     return Object.entries(summary.jobs_by_source)
       .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => ({
-        name,
-        count,
-        share: Number(((count / total) * 100).toFixed(1)),
-      }));
+      .map(([name, count]) => {
+        const boardCount = boardsMap[name];
+        const isAlarm = summary.zero_job_alarms.includes(name);
+        return {
+          name,
+          count,
+          boardCount,
+          isAlarm,
+          share: Number(((count / total) * 100).toFixed(1)),
+        };
+      });
   }, [summary]);
 
   const navCounts: Partial<Record<AdminSectionId, number>> = {
@@ -1036,10 +1043,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </td>
                           <td
                             className={`py-3.5 text-right text-[13.5px] font-medium ${
-                              src.count === 0 ? 'text-destructive' : 'text-[var(--neon-text)]'
+                              src.isAlarm
+                                ? 'text-destructive'
+                                : src.count === 0
+                                  ? 'text-[var(--ink-subtle)]'
+                                  : 'text-[var(--neon-text)]'
                             }`}
                           >
-                            {src.count === 0 ? '0-job alarm' : 'Healthy'}
+                            {src.isAlarm
+                              ? '0-job alarm'
+                              : src.count === 0
+                                ? 'No boards'
+                                : 'Healthy'}
                           </td>
                         </tr>
                       ))}

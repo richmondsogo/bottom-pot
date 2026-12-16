@@ -36,6 +36,7 @@ def _safe_scalar(conn: Any, savepoint: str, sql: str, params: tuple[Any, ...] = 
 def collect_health_summary(registry: Any) -> dict[str, Any]:
     """Collect real operational metrics from monitored_jobs, spend ledger, companies, FX, and reports."""
     jobs_by_source: dict[str, int] = {p: 0 for p in sorted(BOARD_ADAPTERS.keys())}
+    boards_by_source: dict[str, int] = {p: 0 for p in sorted(BOARD_ADAPTERS.keys())}
     total_active = 0
     hydrated_count = 0
     total_boards = 0
@@ -62,6 +63,26 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
             c = int(cnt or 0)
             jobs_by_source[str(prov or "unknown")] = c
             total_active += c
+
+        try:
+            conn.execute("SAVEPOINT obs_boards_by_src")
+            b_rows = conn.execute(
+                "SELECT LOWER(ats_provider), COUNT(*) FROM company_boards "
+                "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected' "
+                "GROUP BY LOWER(ats_provider)"
+            ).fetchall()
+            conn.execute("RELEASE SAVEPOINT obs_boards_by_src")
+            for b_prov, b_cnt in b_rows:
+                boards_by_source[str(b_prov or "unknown")] = int(b_cnt or 0)
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT obs_boards_by_src")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
 
         hydrated_count = int(
             _safe_scalar(
@@ -123,7 +144,11 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         )
 
     hydration_pct = round((hydrated_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
-    zero_job_alarms = sorted(src for src, cnt in jobs_by_source.items() if cnt == 0)
+    zero_job_alarms = sorted(
+        src
+        for src, cnt in jobs_by_source.items()
+        if cnt == 0 and boards_by_source.get(src, 0) > 0
+    )
     healthy = total_active > 0 and publish_gate_rejections < 250
 
     return {
@@ -135,6 +160,7 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "total_boards": total_boards,
         "due_boards": due_boards,
         "jobs_by_source": jobs_by_source,
+        "boards_by_source": boards_by_source,
         "zero_job_alarms": zero_job_alarms,
         "mtd_gemini_spend_usd": spend["month_spent_usd"],
         "month_cap_usd": spend["month_cap_usd"],

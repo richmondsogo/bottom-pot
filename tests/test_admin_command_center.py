@@ -247,6 +247,28 @@ def test_admin_multi_facet_sql_filters_pagination_and_batch_actions(monkeypatch,
     assert client.get("/api/admin/jobs?enrichment_state=hydrated", cookies=cookies).json()["total_count"] == 1
 
 
+def test_zero_job_alarms_only_trigger_for_providers_with_registered_boards(monkeypatch, tmp_path):
+    registry = CompanyBoardRegistry(db_path=str(tmp_path / "alarm_check.sqlite"))
+    # Register a single workable board with 0 active jobs; leave pinpointhq with 0 registered boards
+    registry.register_candidate(
+        company_name="EmptyCo",
+        ats_provider="workable",
+        board_token="emptyco",
+        board_url="https://apply.workable.com/emptyco",
+        discovery_source="test",
+    )
+    monkeypatch.setattr(api_main, "board_registry", registry)
+    cookies = _admin_cookies(monkeypatch)
+
+    res = client.get("/api/admin/health-summary", cookies=cookies)
+    assert res.status_code == 200
+    body = res.json()
+    assert "pinpointhq" not in body["zero_job_alarms"]
+    assert "workable" in body["zero_job_alarms"]
+    assert body["boards_by_source"]["pinpointhq"] == 0
+    assert body["boards_by_source"]["workable"] == 1
+
+
 def test_admin_runtime_config_cache_flush_and_fx_rates(monkeypatch, tmp_path):
     registry = CompanyBoardRegistry(db_path=str(tmp_path / "admin_cfg.sqlite"))
     with registry._get_connection() as conn:
