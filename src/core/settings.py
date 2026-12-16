@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # Gemini eligibility enricher (background only, never on /search)
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_models: str = "gemini-3.1-flash-lite"
+    gemini_free_tier_mode: bool = False
+    gemini_free_call_interval_seconds: float = 4.5
+    gemini_free_max_calls_per_run: int = 45
     gemini_batch_size: int = 8
     gemini_max_calls_per_run: int = 25
     gemini_call_interval_seconds: float = 1.0
