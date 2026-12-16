@@ -33,31 +33,25 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
 
   return (
     <div
-      className="min-h-screen w-full flex items-center justify-center p-4 transition-colors duration-150"
+      className="min-h-screen w-full flex items-center justify-center px-6 py-12 transition-colors duration-150"
       style={{ backgroundColor: 'var(--bg)' }}
     >
-      <div
-        className="w-full max-w-[420px] rounded-lg border border-[var(--border)] p-6 sm:p-8"
-        style={{ backgroundColor: 'var(--surface)' }}
-      >
+      <div className="w-full max-w-[440px] flex flex-col gap-8">
         {/* Brand header */}
-        <div className="flex items-center gap-2.5 mb-6 select-none text-[var(--ink)]">
+        <div className="flex items-center gap-2.5 select-none text-[var(--ink)]">
           <LogoSymbol className="h-5 w-auto shrink-0 text-[var(--ink)]" />
-          <span className="font-semibold text-sm tracking-tight">Bottom Pot</span>
-          <span
-            className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-sm border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--ink)] ml-auto"
-            title="Administrator Access"
-          >
+          <span className="text-[16px] font-semibold tracking-[-0.02em]">Bottom Pot</span>
+          <span className="text-[13px] font-mono text-[var(--ink-subtle)] ml-auto" title="Administrator Access">
             ADMIN
           </span>
         </div>
 
-        <div className="mb-6">
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-[var(--ink)] mb-1">
+        <div className="flex flex-col gap-2">
+          <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
             Sign in to Admin
           </h1>
-          <p className="text-xs text-[var(--ink-muted)]">
-            Administrator sign-in.
+          <p className="text-[15.5px] text-[var(--ink-muted)] leading-relaxed">
+            Enter your administrator password to access pipeline controls.
           </p>
         </div>
 
@@ -65,18 +59,18 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
         {errorMessage && (
           <div
             role="alert"
-            className="mb-5 p-3 rounded-md text-xs border border-destructive/40 bg-destructive/10 text-destructive font-mono"
+            className="p-4 rounded-lg text-[14px] border border-destructive/40 bg-destructive/10 text-destructive"
           >
             {errorMessage}
           </div>
         )}
 
         <form onSubmit={handleSubmit}>
-          <FieldSet className="gap-4">
+          <FieldSet className="gap-5">
             <Field>
               <FieldLabel
                 htmlFor="admin-password"
-                className="text-xs font-mono uppercase tracking-wider text-[var(--ink-muted)]"
+                className="text-[14px] font-medium text-[var(--ink)]"
               >
                 Password
               </FieldLabel>
@@ -88,26 +82,25 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={isSubmitting}
                 required
-                className="h-10 border-[var(--border)] bg-[var(--bg)] text-[var(--ink)] focus-visible:border-[var(--ink)] focus-visible:ring-0"
+                className="h-11 px-3.5 rounded-lg border-[var(--border)] bg-[var(--surface)] text-[15px] text-[var(--ink)] focus-visible:border-[var(--border-strong)] focus-visible:ring-0"
                 placeholder="Enter admin password"
               />
             </Field>
 
-            {/* Neutral ink submit button (ADR 0021 compliance: zero green) */}
             <Button
               type="submit"
               disabled={isSubmitting || !password.trim()}
-              className="h-10 w-full border border-transparent bg-[var(--ink)] text-[var(--bg)] hover:bg-[var(--ink)]/90 font-medium text-sm transition-colors cursor-pointer select-none"
+              className="h-11 w-full rounded-full border border-transparent bg-[var(--ink)] text-[var(--bg)] hover:bg-[var(--ink)]/90 font-medium text-[15px] transition-colors cursor-pointer select-none"
             >
               {isSubmitting ? 'Verifying…' : 'Access Admin Workspace'}
             </Button>
           </FieldSet>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] text-center">
+        <div className="pt-5 border-t border-[var(--border)]">
           <a
             href="/"
-            className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
+            className="text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors"
           >
             ← Back to Bottom Pot
           </a>

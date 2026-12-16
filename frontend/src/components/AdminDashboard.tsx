@@ -421,27 +421,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       data-testid="admin-operations-dashboard"
       className="min-h-screen w-full bg-[var(--bg)] text-[var(--ink)] font-sans flex flex-col md:flex-row"
     >
-      {/* Left Navigation Rail (Desktop) / Compact Top Nav (Mobile) */}
-      <aside className="w-full md:w-[224px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col justify-between md:sticky md:top-0 md:h-screen">
-        <div className="p-4 md:p-5 flex flex-col gap-5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <LogoSymbol className="h-4 w-auto text-[var(--ink)]" aria-hidden="true" />
-              <span className="font-semibold text-sm tracking-[-0.02em]">Bottom Pot</span>
-              <span className="text-[11px] font-mono text-[var(--ink-subtle)]">/ admin</span>
+      {/* Left Navigation Rail (Desktop) / Spacious Top Nav (Mobile) */}
+      <aside className="w-full md:w-[256px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col justify-between md:sticky md:top-0 md:h-screen">
+        <div className="px-5 py-5 md:px-6 md:py-8 flex flex-col gap-6 md:gap-8">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <LogoSymbol className="h-5 w-auto text-[var(--ink)] shrink-0" aria-hidden="true" />
+              <span className="text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--ink)] truncate">
+                Bottom Pot
+              </span>
+              <span className="text-[13px] text-[var(--ink-subtle)]">/ admin</span>
             </div>
             <button
               type="button"
               onClick={() => void refreshAll()}
               disabled={loading}
               title="Refresh data (r)"
-              className="text-xs font-mono text-[var(--ink-subtle)] hover:text-[var(--ink)] cursor-pointer disabled:opacity-40"
+              className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
             >
-              {loading ? '...' : 'sync'}
+              {loading ? 'Syncing…' : 'Refresh'}
             </button>
           </div>
 
-          <nav aria-label="Admin sections" className="flex md:flex-col gap-1 overflow-x-auto">
+          <nav aria-label="Admin sections" className="flex md:flex-col gap-1.5 overflow-x-auto pb-1 md:pb-0">
             {NAV_ITEMS.map((item) => {
               const active = section === item.id;
               const badgeCount = navCounts[item.id];
@@ -451,15 +453,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="button"
                   onClick={() => setSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`h-8 px-2.5 rounded-[var(--radius-md)] text-xs flex items-center justify-between gap-3 whitespace-nowrap cursor-pointer ${
+                  className={`h-10 max-md:h-11 px-3.5 rounded-lg text-[14.5px] flex items-center justify-between gap-4 whitespace-nowrap transition-colors duration-140 cursor-pointer ${
                     active
-                      ? 'bg-[var(--surface-hover)] text-[var(--ink)] font-medium'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60'
+                      ? 'bg-[var(--surface-hover)] text-[var(--ink)] font-semibold'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 font-normal'
                   }`}
                 >
-                  <span>{item.label}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-[var(--ink-subtle)]">
-                    {badgeCount !== undefined ? badgeCount : item.keyHint}
+                  <span className="flex items-center gap-2.5">
+                    {active && (
+                      <span
+                        className="size-1.5 rounded-full bg-[var(--neon)] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{item.label}</span>
+                  </span>
+                  <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-subtle)]">
+                    {badgeCount !== undefined ? badgeCount.toLocaleString() : item.keyHint}
                   </span>
                 </button>
               );
@@ -467,26 +477,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </nav>
         </div>
 
-        {/* Bottom Rail Actions */}
-        <div className="hidden md:flex flex-col gap-1 p-4 border-t border-[var(--border)] text-xs">
+        {/* Bottom Rail Utilities */}
+        <div className="hidden md:flex flex-col gap-1 px-6 py-5 border-t border-[var(--border)]">
           <button
             type="button"
             onClick={onOpenSearchWorkspace}
-            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Search &amp; telemetry
           </button>
           <button
             type="button"
             onClick={toggleTheme}
-            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Toggle theme
           </button>
           <button
             type="button"
             onClick={onLogout}
-            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Sign out
           </button>
@@ -494,88 +504,91 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </aside>
 
       {/* Main Content Canvas */}
-      <main className="flex-1 min-w-0 px-5 sm:px-8 md:px-12 py-8 md:py-10">
-        <div className="max-w-[980px] flex flex-col gap-10">
+      <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-16 py-10 sm:py-14 lg:py-16">
+        <div className="max-w-[1040px] mx-auto flex flex-col gap-14 sm:gap-16">
           {section === 'overview' && (
             <>
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+              <header className="flex flex-wrap items-end justify-between gap-6">
+                <div className="flex flex-col gap-3">
+                  <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
                     Operations Control Center
                   </h1>
-                  <p className="text-sm text-[var(--ink-muted)] mt-1">
+                  <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
                     {summary
                       ? `${summary.healthy ? 'Pipeline healthy' : 'Attention required'} · ${
                           config?.gemini_free_tier_mode
                             ? 'Gemini Free Tier mode ($0)'
                             : summary.gemini_configured
                               ? 'Gemini paid budget lock active'
-                              : 'Gemini key unset'
+                              : 'Gemini API key not configured'
                         }`
-                      : 'Loading live telemetry...'}
+                      : 'Loading live pipeline telemetry…'}
                   </p>
                 </div>
-                <div className="flex md:hidden items-center gap-3 text-xs">
+
+                <div className="flex md:hidden items-center gap-5 text-[14px] font-medium">
                   <button
                     type="button"
                     onClick={onOpenSearchWorkspace}
-                    className="text-[var(--ink-muted)] underline underline-offset-4 cursor-pointer"
+                    className="text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer"
                   >
                     Search workspace
                   </button>
                   <button
                     type="button"
                     onClick={onLogout}
-                    className="text-[var(--ink-muted)] underline underline-offset-4 cursor-pointer"
+                    className="text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer"
                   >
                     Sign out
                   </button>
                 </div>
-              </div>
+              </header>
 
               {/* Borderless Hairline KPI Strip */}
               <section
                 aria-label="Pipeline metrics"
-                className="grid grid-cols-2 lg:grid-cols-4 gap-y-6 py-6 border-y border-[var(--border)] lg:divide-x lg:divide-[var(--border)]"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-8 py-8 sm:py-10 border-y border-[var(--border)] lg:divide-x lg:divide-[var(--border)]"
               >
-                <div className="lg:pr-6 flex flex-col gap-1">
-                  <span className="text-xs text-[var(--ink-subtle)]">Active jobs</span>
-                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                <div className="lg:pr-6 flex flex-col gap-2">
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Active jobs</span>
+                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
                     {summary ? summary.total_active_jobs.toLocaleString() : '—'}
                   </span>
-                  <span className="text-xs font-mono text-[var(--ink-muted)]">
-                    {summary ? `${summary.hydration_pct}% hydrated` : '—'}
+                  <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
+                    {summary ? `${summary.hydration_pct}% full descriptions` : '—'}
                   </span>
                 </div>
 
-                <div className="lg:px-6 flex flex-col gap-1">
-                  <span className="text-xs text-[var(--ink-subtle)]">Tracked boards</span>
-                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                <div className="lg:px-8 flex flex-col gap-2">
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Tracked boards</span>
+                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
                     {summary ? summary.total_boards.toLocaleString() : '—'}
                   </span>
-                  <span className="text-xs font-mono text-[var(--ink-muted)]">
-                    {summary ? `${summary.due_boards} due · ${summary.zero_job_alarms.length} alarms` : '—'}
-                  </span>
-                </div>
-
-                <div className="lg:px-6 flex flex-col gap-1">
-                  <span className="text-xs text-[var(--ink-subtle)]">Gemini spend</span>
-                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
-                    {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
-                  </span>
-                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                  <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
                     {summary
-                      ? `cap $${summary.month_cap_usd.toFixed(2)} · thoughts=${summary.thoughts_token_count}`
+                      ? `${summary.due_boards} due · ${summary.zero_job_alarms.length} alarms`
                       : '—'}
                   </span>
                 </div>
 
-                <div className="lg:pl-6 flex flex-col gap-1">
-                  <span className="text-xs text-[var(--ink-subtle)]">Directory &amp; QA</span>
-                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                <div className="lg:px-8 flex flex-col gap-2">
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Gemini spend</span>
+                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
+                    {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
+                  </span>
+                  <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
+                    {summary
+                      ? `$${summary.month_cap_usd.toFixed(2)} monthly cap · ${summary.thoughts_token_count} thinking`
+                      : '—'}
+                  </span>
+                </div>
+
+                <div className="lg:pl-8 flex flex-col gap-2">
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Employers &amp; QA</span>
+                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
                     {companies.length.toLocaleString()}
                   </span>
-                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                  <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
                     {summary
                       ? `${summary.open_reports_count} open reports · ${summary.blocked_companies_count} blocked`
                       : '—'}
@@ -583,35 +596,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </section>
 
-              {/* Manual Operations Bar */}
-              <section className="flex flex-col gap-3">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">Manual triggers</h2>
-                <div className="flex flex-wrap gap-2">
+              {/* Manual Operations: Open 2-Column Hairline Directory (Matches SourcesPage craft) */}
+              <section className="flex flex-col gap-5">
+                <div className="flex flex-col gap-1.5">
+                  <h2 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.022em] text-[var(--ink)]">
+                    Manual triggers
+                  </h2>
+                  <p className="text-[15px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch]">
+                    Run background jobs on demand without waiting for the next scheduled cycle.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 md:gap-x-12 border-t border-[var(--border)]">
                   {[
-                    ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
-                    ['Run eligibility enricher', '/api/admin/actions/enrich'],
-                    ['Sync global & RSS feeds', '/api/admin/actions/sync-feeds'],
-                    ['Sync companies from jobs', '/api/admin/actions/sync-companies'],
-                    ['Sync daily FX rates', '/api/admin/actions/sync-fx'],
-                    ['Reap batches & prune', '/api/admin/actions/reap-prune'],
-                    ['Flush search cache', '/api/admin/actions/clear-cache'],
-                    ['Send health digest', '/api/admin/actions/send-digest'],
-                  ].map(([label, path]) => (
-                    <button
+                    [
+                      'Poll due boards (5)',
+                      'Fetch fresh openings from the next five scheduled company boards.',
+                      '/api/admin/actions/monitor?max_boards=5',
+                    ],
+                    [
+                      'Run eligibility enricher',
+                      'Verify country rules and work models on queued listings via Gemini.',
+                      '/api/admin/actions/enrich',
+                    ],
+                    [
+                      'Sync global & RSS feeds',
+                      'Pull SimplifyJobs, Stapply cohorts, and regional RSS boards.',
+                      '/api/admin/actions/sync-feeds',
+                    ],
+                    [
+                      'Sync companies from jobs',
+                      'Backfill the employer directory and remote rates from active listings.',
+                      '/api/admin/actions/sync-companies',
+                    ],
+                    [
+                      'Sync daily FX rates',
+                      'Refresh free ECB and Open ER exchange rates for salary sorting.',
+                      '/api/admin/actions/sync-fx',
+                    ],
+                    [
+                      'Reap batches & prune',
+                      'Reset stale 48-hour Gemini batches and clear expired postings.',
+                      '/api/admin/actions/reap-prune',
+                    ],
+                    [
+                      'Flush search cache',
+                      'Clear the in-memory query cache so fresh updates appear immediately.',
+                      '/api/admin/actions/clear-cache',
+                    ],
+                    [
+                      'Send health digest',
+                      'Dispatch a pipeline summary now to connected Discord or Telegram hooks.',
+                      '/api/admin/actions/send-digest',
+                    ],
+                  ].map(([label, desc, path]) => (
+                    <div
                       key={path}
-                      type="button"
-                      disabled={busyKey !== null}
-                      onClick={() => void runAction(label, path)}
-                      className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] active:scale-[0.98] transition-[background-color,border-color,transform] duration-140 cursor-pointer disabled:opacity-50"
+                      className="py-5 border-b border-[var(--border)] flex items-center justify-between gap-5"
                     >
-                      {busyKey === path ? 'Running...' : label}
-                    </button>
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <span className="text-[15px] font-medium tracking-[-0.012em] text-[var(--ink)]">
+                          {label}
+                        </span>
+                        <span className="text-[13.5px] text-[var(--ink-muted)] leading-snug">
+                          {desc}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => void runAction(label, path)}
+                        className="h-9 max-md:h-11 px-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--neon-text)] text-[13.5px] font-medium text-[var(--ink)] transition-[color,background-color,border-color,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {busyKey === path ? 'Running…' : 'Run'}
+                      </button>
+                    </div>
                   ))}
                 </div>
+
                 {lastOutput && (
                   <p
                     role="status"
-                    className="pt-2 text-xs font-mono text-[var(--ink-muted)] break-all"
+                    className="pt-2 text-[13.5px] font-mono text-[var(--ink-muted)] break-all leading-relaxed"
                   >
                     {lastOutput}
                   </p>
@@ -619,34 +685,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </section>
 
               {/* Source Distribution Hairline Table */}
-              <section className="flex flex-col gap-3">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">Inventory by source</h2>
+              <section className="flex flex-col gap-5">
+                <div className="flex flex-col gap-1.5">
+                  <h2 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.022em] text-[var(--ink)]">
+                    Inventory by source
+                  </h2>
+                  <p className="text-[15px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch]">
+                    Live active job counts and share across each hiring platform and board.
+                  </p>
+                </div>
+
                 <div className="border-t border-[var(--border)] overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
+                  <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
-                        <th className="py-2.5 pr-4 font-medium">Source</th>
-                        <th className="py-2.5 pr-4 font-medium">Active jobs</th>
-                        <th className="py-2.5 pr-4 font-medium">Share</th>
-                        <th className="py-2.5 text-right font-medium">Health</th>
+                      <tr className="border-b border-[var(--border)] text-[13px] text-[var(--ink-subtle)]">
+                        <th className="py-3.5 pr-6 font-medium">Source</th>
+                        <th className="py-3.5 pr-6 font-medium">Active jobs</th>
+                        <th className="py-3.5 pr-6 font-medium">Share</th>
+                        <th className="py-3.5 text-right font-medium">Health</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]">
                       {sortedSources.map((src) => (
-                        <tr key={src.name}>
-                          <td className="py-2.5 pr-4 font-mono text-[var(--ink)]">{src.name}</td>
-                          <td className="py-2.5 pr-4 font-mono tabular-nums text-[var(--ink)]">
+                        <tr key={src.name} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                          <td className="py-4 pr-6 text-[15px] font-medium text-[var(--ink)]">
+                            {src.name}
+                          </td>
+                          <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
                             {src.count.toLocaleString()}
                           </td>
-                          <td className="py-2.5 pr-4 font-mono tabular-nums text-[var(--ink-muted)]">
+                          <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink-muted)]">
                             {src.share}%
                           </td>
                           <td
-                            className={`py-2.5 text-right font-mono ${
-                              src.count === 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-subtle)]'
+                            className={`py-4 text-right text-[14px] font-medium ${
+                              src.count === 0 ? 'text-destructive' : 'text-[var(--neon-text)]'
                             }`}
                           >
-                            {src.count === 0 ? '0-job alarm' : 'OK'}
+                            {src.count === 0 ? '0-job alarm' : 'Healthy'}
                           </td>
                         </tr>
                       ))}
@@ -692,37 +768,155 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
 
           {section === 'companies' && (
-            <div className="flex flex-col gap-6">
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
-                    Employer directory &amp; takedown kill-switch
+            <div className="flex flex-col gap-10">
+              <header className="flex flex-wrap items-end justify-between gap-6">
+                <div className="flex flex-col gap-3">
+                  <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
+                    Employer directory
                   </h1>
-                  <p className="text-sm text-[var(--ink-muted)] mt-1">
-                    {companies.length} employers indexed. Blocking an employer hides all roles immediately and returns HTTP 410 Gone.
+                  <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
+                    {companies.length.toLocaleString()} employers indexed. Blocking an employer hides all roles immediately and returns HTTP 410 Gone.
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={busyKey !== null}
                   onClick={() => void runAction('Sync companies from jobs', '/api/admin/actions/sync-companies')}
-                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] cursor-pointer disabled:opacity-50"
+                  className="h-10 sm:h-11 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] text-[14px] font-semibold transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  {busyKey === '/api/admin/actions/sync-companies' ? 'Syncing...' : 'Sync from jobs'}
+                  {busyKey === '/api/admin/actions/sync-companies' ? 'Syncing…' : 'Sync from jobs'}
                 </button>
-              </div>
+              </header>
 
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
-                <div className="flex items-center gap-5" role="tablist" aria-label="Filter companies">
-                  {(['all', 'active', 'blocked'] as const).map((tab) => (
+              <div className="flex flex-col gap-6">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
+                  <div className="flex items-center gap-7" role="tablist" aria-label="Filter companies">
+                    {(['all', 'active', 'blocked'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        aria-selected={companyFilter === tab}
+                        onClick={() => setCompanyFilter(tab)}
+                        className={`pb-3.5 text-[14px] font-medium capitalize border-b-2 -mb-px transition-colors cursor-pointer ${
+                          companyFilter === tab
+                            ? 'border-[var(--ink)] text-[var(--ink)]'
+                            : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {tab}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pb-3">
+                    <input
+                      type="search"
+                      value={companyQuery}
+                      onChange={(e) => setCompanyQuery(e.target.value)}
+                      placeholder="Filter company or domain…"
+                      aria-label="Filter companies"
+                      className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)] w-64 focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[13px] text-[var(--ink-subtle)]">
+                        <th className="py-3.5 pr-6 font-medium">Company</th>
+                        <th className="py-3.5 pr-6 font-medium">Source</th>
+                        <th className="py-3.5 pr-6 font-medium">Jobs</th>
+                        <th className="py-3.5 pr-6 font-medium">Remote</th>
+                        <th className="py-3.5 pr-6 font-medium">Status</th>
+                        <th className="py-3.5 text-right font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {visibleCompanies.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-10 text-[15px] text-[var(--ink-muted)]">
+                            No employers match this filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleCompanies.map((c) => (
+                          <tr key={c.slug} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                            <td className="py-4 pr-6">
+                              <div className="text-[15px] font-medium text-[var(--ink)]">
+                                {c.canonical_name}
+                              </div>
+                              <div className="text-[13px] font-mono text-[var(--ink-subtle)] mt-0.5">
+                                {c.domain || c.slug}
+                              </div>
+                            </td>
+                            <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">
+                              {c.ats_provider || '—'}
+                            </td>
+                            <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
+                              {c.active_job_count.toLocaleString()}
+                            </td>
+                            <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink-muted)]">
+                              {Math.round((c.remote_rate || 0) * 100)}%
+                            </td>
+                            <td
+                              className={`py-4 pr-6 text-[14px] font-medium ${
+                                c.is_blocked ? 'text-destructive' : 'text-[var(--neon-text)]'
+                              }`}
+                            >
+                              {c.is_blocked ? 'Blocked (410)' : 'Active'}
+                            </td>
+                            <td className="py-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={busyKey === `co:${c.slug}`}
+                                onClick={() => void handleToggleCompanyBlock(c.slug, !c.is_blocked)}
+                                className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                              >
+                                {c.is_blocked ? 'Restore' : 'Block (410)'}
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'reports' && (
+            <div className="flex flex-col gap-10">
+              <header className="flex flex-wrap items-end justify-between gap-6">
+                <div className="flex flex-col gap-3">
+                  <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
+                    User QA reports
+                  </h1>
+                  <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
+                    Listings auto-hide after two independent reports. Confirmed issues export straight to your golden eval set.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportEval()}
+                  className="h-10 sm:h-11 px-5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[14px] font-medium text-[var(--ink)] transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer shrink-0"
+                >
+                  Export golden eval JSON
+                </button>
+              </header>
+
+              <div className="flex flex-col gap-6">
+                <div className="flex items-center gap-7 border-b border-[var(--border)]" role="tablist">
+                  {(['all', 'open', 'confirmed', 'dismissed'] as const).map((tab) => (
                     <button
                       key={tab}
                       type="button"
                       role="tab"
-                      aria-selected={companyFilter === tab}
-                      onClick={() => setCompanyFilter(tab)}
-                      className={`pb-2.5 text-xs font-medium capitalize border-b-2 -mb-px cursor-pointer ${
-                        companyFilter === tab
+                      aria-selected={reportFilter === tab}
+                      onClick={() => setReportFilter(tab)}
+                      className={`pb-3.5 text-[14px] font-medium capitalize border-b-2 -mb-px transition-colors cursor-pointer ${
+                        reportFilter === tab
                           ? 'border-[var(--ink)] text-[var(--ink)]'
                           : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
                       }`}
@@ -731,176 +925,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   ))}
                 </div>
-                <div className="pb-2">
-                  <input
-                    type="search"
-                    value={companyQuery}
-                    onChange={(e) => setCompanyQuery(e.target.value)}
-                    placeholder="Filter company or domain..."
-                    aria-label="Filter companies"
-                    className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-56 focus:outline-none focus:border-[var(--border-strong)]"
-                  />
-                </div>
-              </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
-                      <th className="py-2.5 pr-4 font-medium">Company</th>
-                      <th className="py-2.5 pr-4 font-medium">Source</th>
-                      <th className="py-2.5 pr-4 font-medium">Jobs</th>
-                      <th className="py-2.5 pr-4 font-medium">Remote</th>
-                      <th className="py-2.5 pr-4 font-medium">Status</th>
-                      <th className="py-2.5 text-right font-medium">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {visibleCompanies.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-[var(--ink-muted)]">
-                          No employers match this filter.
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[13px] text-[var(--ink-subtle)]">
+                        <th className="py-3.5 pr-6 font-medium">Listing</th>
+                        <th className="py-3.5 pr-6 font-medium">Reports</th>
+                        <th className="py-3.5 pr-6 font-medium">Reason</th>
+                        <th className="py-3.5 pr-6 font-medium">Status</th>
+                        <th className="py-3.5 text-right font-medium">Decision</th>
                       </tr>
-                    ) : (
-                      visibleCompanies.map((c) => (
-                        <tr key={c.slug} className="hover:bg-[var(--surface-hover)]/50">
-                          <td className="py-3 pr-4">
-                            <div className="font-medium text-[var(--ink)]">{c.canonical_name}</div>
-                            <div className="font-mono text-[11px] text-[var(--ink-subtle)]">
-                              {c.domain || c.slug}
-                            </div>
-                          </td>
-                          <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">
-                            {c.ats_provider || '—'}
-                          </td>
-                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink)]">
-                            {c.active_job_count.toLocaleString()}
-                          </td>
-                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink-muted)]">
-                            {Math.round((c.remote_rate || 0) * 100)}%
-                          </td>
-                          <td
-                            className={`py-3 pr-4 font-mono ${
-                              c.is_blocked ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
-                            }`}
-                          >
-                            {c.is_blocked ? 'Blocked (410)' : 'Active'}
-                          </td>
-                          <td className="py-3 text-right">
-                            <button
-                              type="button"
-                              disabled={busyKey === `co:${c.slug}`}
-                              onClick={() => void handleToggleCompanyBlock(c.slug, !c.is_blocked)}
-                              className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                            >
-                              {c.is_blocked ? 'Restore' : 'Block (410)'}
-                            </button>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {visibleReports.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-[15px] text-[var(--ink-muted)]">
+                            No user reports in queue.
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {section === 'reports' && (
-            <div className="flex flex-col gap-6">
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
-                    User QA reports queue
-                  </h1>
-                  <p className="text-sm text-[var(--ink-muted)] mt-1">
-                    Listings auto-hide after 2 independent reports. Confirmed issues export directly to your golden eval set.
-                  </p>
+                      ) : (
+                        visibleReports.map((r) => (
+                          <tr key={r.job_id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                            <td className="py-4 pr-6">
+                              <div className="text-[15px] font-medium text-[var(--ink)]">
+                                {r.title || r.job_id}
+                              </div>
+                              <div className="text-[13.5px] text-[var(--ink-muted)] mt-0.5">
+                                {r.company}
+                              </div>
+                            </td>
+                            <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
+                              {r.report_count}
+                            </td>
+                            <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">
+                              <span className="font-medium text-[var(--ink)]">{r.latest_reason}</span>
+                              {r.latest_details ? ` · ${r.latest_details}` : ''}
+                            </td>
+                            <td className="py-4 pr-6 text-[14px] capitalize text-[var(--ink-muted)]">
+                              {r.status}
+                            </td>
+                            <td className="py-4 text-right whitespace-nowrap space-x-5">
+                              <button
+                                type="button"
+                                disabled={busyKey === `rep:${r.job_id}`}
+                                onClick={() => void handleResolveReport(r.job_id, 'confirm')}
+                                className="text-[13.5px] font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                              >
+                                Confirm &amp; hide
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyKey === `rep:${r.job_id}`}
+                                onClick={() => void handleResolveReport(r.job_id, 'dismiss')}
+                                className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                              >
+                                Dismiss
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleExportEval()}
-                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] cursor-pointer"
-                >
-                  Export golden eval JSON
-                </button>
-              </div>
-
-              <div className="flex items-center gap-5 border-b border-[var(--border)]" role="tablist">
-                {(['all', 'open', 'confirmed', 'dismissed'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={reportFilter === tab}
-                    onClick={() => setReportFilter(tab)}
-                    className={`pb-2.5 text-xs font-medium capitalize border-b-2 -mb-px cursor-pointer ${
-                      reportFilter === tab
-                        ? 'border-[var(--ink)] text-[var(--ink)]'
-                        : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
-                    }`}
-                  >
-                    {tab}
-                  </button>
-                ))}
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
-                      <th className="py-2.5 pr-4 font-medium">Listing</th>
-                      <th className="py-2.5 pr-4 font-medium">Reports</th>
-                      <th className="py-2.5 pr-4 font-medium">Reason</th>
-                      <th className="py-2.5 pr-4 font-medium">Status</th>
-                      <th className="py-2.5 text-right font-medium">Decision</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {visibleReports.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-[var(--ink-muted)]">
-                          No user reports in queue.
-                        </td>
-                      </tr>
-                    ) : (
-                      visibleReports.map((r) => (
-                        <tr key={r.job_id} className="hover:bg-[var(--surface-hover)]/50">
-                          <td className="py-3 pr-4">
-                            <div className="font-medium text-[var(--ink)]">{r.title || r.job_id}</div>
-                            <div className="text-[11px] text-[var(--ink-muted)]">{r.company}</div>
-                          </td>
-                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink)]">
-                            {r.report_count}
-                          </td>
-                          <td className="py-3 pr-4 text-[var(--ink-muted)]">
-                            <span className="font-mono">{r.latest_reason}</span>
-                            {r.latest_details ? ` · ${r.latest_details}` : ''}
-                          </td>
-                          <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">{r.status}</td>
-                          <td className="py-3 text-right whitespace-nowrap space-x-3">
-                            <button
-                              type="button"
-                              disabled={busyKey === `rep:${r.job_id}`}
-                              onClick={() => void handleResolveReport(r.job_id, 'confirm')}
-                              className="text-xs text-[var(--ink)] underline underline-offset-2 cursor-pointer"
-                            >
-                              Confirm &amp; hide
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyKey === `rep:${r.job_id}`}
-                              onClick={() => void handleResolveReport(r.job_id, 'dismiss')}
-                              className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer"
-                            >
-                              Dismiss
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
               </div>
             </div>
           )}

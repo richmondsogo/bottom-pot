@@ -60,36 +60,36 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+    <div className="flex flex-col gap-10">
+      <header className="flex flex-wrap items-end justify-between gap-6">
+        <div className="flex flex-col gap-3">
+          <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
             Tracked Boards
           </h1>
-          <p className="text-sm text-[var(--ink-muted)] mt-1">
+          <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
             Inspect polling health, reset stuck failure counters, or register a direct employer board.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowAdd((v) => !v)}
-          className="h-9 px-4 rounded-[var(--radius-md)] bg-[var(--ink)] text-[var(--bg)] text-xs font-medium hover:opacity-90 active:scale-[0.98] transition-[opacity,transform] duration-140 cursor-pointer"
+          className="h-10 sm:h-11 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] text-[14px] font-semibold transition-[background-color,transform] duration-140 active:scale-[0.97] cursor-pointer shrink-0"
         >
           {showAdd ? 'Cancel' : 'Add board'}
         </button>
-      </div>
+      </header>
 
       {showAdd && (
         <form
           onSubmit={(e) => void handleSubmitNew(e)}
-          className="py-4 border-y border-[var(--border)] flex flex-wrap items-end gap-3"
+          className="py-6 border-y border-[var(--border)] flex flex-wrap items-end gap-4"
         >
-          <label className="flex flex-col gap-1 text-xs text-[var(--ink-muted)]">
+          <label className="flex flex-col gap-1.5 text-[13.5px] text-[var(--ink-muted)]">
             <span>Provider</span>
             <select
               value={newProvider}
               onChange={(e) => setNewProvider(e.target.value)}
-              className="h-9 px-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)]"
+              className="h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)]"
             >
               {MONITORABLE_PROVIDERS.map((p) => (
                 <option key={p} value={p}>
@@ -98,161 +98,177 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
               ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-xs text-[var(--ink-muted)]">
-            <span>Board slug / token</span>
+          <label className="flex flex-col gap-1.5 text-[13.5px] text-[var(--ink-muted)]">
+            <span>Board slug or token</span>
             <input
               type="text"
               required
               placeholder="e.g. stripe"
               value={newToken}
               onChange={(e) => setNewToken(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-44"
+              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)] w-52"
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs text-[var(--ink-muted)]">
+          <label className="flex flex-col gap-1.5 text-[13.5px] text-[var(--ink-muted)]">
             <span>Company name</span>
             <input
               type="text"
               placeholder="e.g. Stripe"
               value={newCompany}
               onChange={(e) => setNewCompany(e.target.value)}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-48"
+              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)] w-56"
             />
           </label>
           <button
             type="submit"
             disabled={busyKey === 'board:add'}
-            className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] cursor-pointer disabled:opacity-50"
+            className="h-10 px-5 rounded-full bg-[var(--ink)] text-[var(--bg)] hover:opacity-90 text-[14px] font-medium transition-[opacity,transform] duration-140 active:scale-[0.97] cursor-pointer disabled:opacity-50"
           >
-            {busyKey === 'board:add' ? 'Saving...' : 'Register'}
+            {busyKey === 'board:add' ? 'Saving…' : 'Register board'}
           </button>
         </form>
       )}
 
-      {/* Filter underline tabs + inline search */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
-        <div className="flex items-center gap-5" role="tablist" aria-label="Filter boards">
-          {(['all', 'due', 'failing', 'paused'] as const).map((tab) => (
+      <div className="flex flex-col gap-6">
+        {/* Filter underline tabs + inline search */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
+          <div className="flex items-center gap-7" role="tablist" aria-label="Filter boards">
+            {(['all', 'due', 'failing', 'paused'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={boardFilter === tab}
+                onClick={() => onChangeFilter(tab)}
+                className={`pb-3.5 text-[14px] font-medium capitalize border-b-2 -mb-px transition-colors cursor-pointer ${
+                  boardFilter === tab
+                    ? 'border-[var(--ink)] text-[var(--ink)]'
+                    : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSearch();
+            }}
+            className="pb-3 flex items-center gap-2.5"
+          >
+            <input
+              type="search"
+              value={boardQuery}
+              onChange={(e) => onChangeQuery(e.target.value)}
+              placeholder="Filter boards…"
+              aria-label="Filter boards"
+              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)] w-60 focus:outline-none focus:border-[var(--border-strong)]"
+            />
             <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={boardFilter === tab}
-              onClick={() => onChangeFilter(tab)}
-              className={`pb-2.5 text-xs font-medium capitalize border-b-2 -mb-px cursor-pointer ${
-                boardFilter === tab
-                  ? 'border-[var(--ink)] text-[var(--ink)]'
-                  : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
-              }`}
+              type="submit"
+              className="h-10 px-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[14px] font-medium text-[var(--ink)] cursor-pointer"
             >
-              {tab}
+              Search
             </button>
-          ))}
+          </form>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSearch();
-          }}
-          className="pb-2 flex items-center gap-2"
-        >
-          <input
-            type="search"
-            value={boardQuery}
-            onChange={(e) => onChangeQuery(e.target.value)}
-            placeholder="Filter boards..."
-            aria-label="Filter boards"
-            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-52 focus:outline-none focus:border-[var(--border-strong)]"
-          />
-          <button
-            type="submit"
-            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs text-[var(--ink)] cursor-pointer"
-          >
-            Search
-          </button>
-        </form>
-      </div>
-
-      {/* Crisp Hairline Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
-              <th className="py-2.5 pr-4 font-medium">Company</th>
-              <th className="py-2.5 pr-4 font-medium">Provider</th>
-              <th className="py-2.5 pr-4 font-medium">Jobs</th>
-              <th className="py-2.5 pr-4 font-medium">Failures</th>
-              <th className="py-2.5 pr-4 font-medium">Last check</th>
-              <th className="py-2.5 pr-4 font-medium">Status</th>
-              <th className="py-2.5 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--border)]">
-            {boards.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="py-8 text-[var(--ink-muted)]">
-                  No tracked boards match this filter.
-                </td>
+        {/* Crisp Hairline Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-[13px] text-[var(--ink-subtle)]">
+                <th className="py-3.5 pr-6 font-medium">Company</th>
+                <th className="py-3.5 pr-6 font-medium">Provider</th>
+                <th className="py-3.5 pr-6 font-medium">Jobs</th>
+                <th className="py-3.5 pr-6 font-medium">Failures</th>
+                <th className="py-3.5 pr-6 font-medium">Last check</th>
+                <th className="py-3.5 pr-6 font-medium">Status</th>
+                <th className="py-3.5 text-right font-medium">Actions</th>
               </tr>
-            ) : (
-              boards.map((b) => {
-                const paused = b.verification_status === 'rejected';
-                return (
-                  <tr key={b.id} className="hover:bg-[var(--surface-hover)]/50">
-                    <td className="py-3 pr-4">
-                      <div className="font-medium text-[var(--ink)]">{b.company_name || b.board_token}</div>
-                      <div className="font-mono text-[11px] text-[var(--ink-subtle)]">{b.board_token}</div>
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">{b.ats_provider}</td>
-                    <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink)]">{b.active_job_count}</td>
-                    <td
-                      className={`py-3 pr-4 font-mono tabular-nums ${
-                        b.failure_count > 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
-                      }`}
-                    >
-                      {b.failure_count}
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">
-                      {formatRelativeTs(b.last_successful_check)}
-                    </td>
-                    <td className="py-3 pr-4 text-[var(--ink-muted)]">
-                      {paused ? 'Paused' : b.is_due ? 'Due' : 'Healthy'}
-                    </td>
-                    <td className="py-3 text-right whitespace-nowrap space-x-2">
-                      <button
-                        type="button"
-                        disabled={busyKey === `board:${b.id}`}
-                        onClick={() => onBoardAction(b.id, 'force_due')}
-                        className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {boards.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-[15px] text-[var(--ink-muted)]">
+                    No tracked boards match this filter.
+                  </td>
+                </tr>
+              ) : (
+                boards.map((b) => {
+                  const paused = b.verification_status === 'rejected';
+                  return (
+                    <tr key={b.id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                      <td className="py-4 pr-6">
+                        <div className="text-[15px] font-medium text-[var(--ink)]">
+                          {b.company_name || b.board_token}
+                        </div>
+                        <div className="font-mono text-[13px] text-[var(--ink-subtle)] mt-0.5">
+                          {b.board_token}
+                        </div>
+                      </td>
+                      <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">{b.ats_provider}</td>
+                      <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
+                        {b.active_job_count.toLocaleString()}
+                      </td>
+                      <td
+                        className={`py-4 pr-6 font-mono text-[14px] tabular-nums ${
+                          b.failure_count > 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
+                        }`}
                       >
-                        Queue now
-                      </button>
-                      {b.failure_count > 0 && (
+                        {b.failure_count}
+                      </td>
+                      <td className="py-4 pr-6 font-mono text-[13.5px] text-[var(--ink-muted)] whitespace-nowrap">
+                        {formatRelativeTs(b.last_successful_check)}
+                      </td>
+                      <td
+                        className={`py-4 pr-6 text-[14px] font-medium ${
+                          paused
+                            ? 'text-[var(--ink-subtle)]'
+                            : b.is_due
+                              ? 'text-[var(--ink)]'
+                              : 'text-[var(--neon-text)]'
+                        }`}
+                      >
+                        {paused ? 'Paused' : b.is_due ? 'Due' : 'Healthy'}
+                      </td>
+                      <td className="py-4 text-right whitespace-nowrap space-x-4">
                         <button
                           type="button"
                           disabled={busyKey === `board:${b.id}`}
-                          onClick={() => onBoardAction(b.id, 'reset_failures')}
-                          className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                          onClick={() => onBoardAction(b.id, 'force_due')}
+                          className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
                         >
-                          Reset
+                          Queue now
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busyKey === `board:${b.id}`}
-                        onClick={() => onBoardAction(b.id, paused ? 'resume' : 'pause')}
-                        className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                      >
-                        {paused ? 'Resume' : 'Pause'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+                        {b.failure_count > 0 && (
+                          <button
+                            type="button"
+                            disabled={busyKey === `board:${b.id}`}
+                            onClick={() => onBoardAction(b.id, 'reset_failures')}
+                            className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyKey === `board:${b.id}`}
+                          onClick={() => onBoardAction(b.id, paused ? 'resume' : 'pause')}
+                          className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                        >
+                          {paused ? 'Resume' : 'Pause'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
@@ -299,152 +315,166 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+    <div className="flex flex-col gap-10">
+      <header className="flex flex-col gap-3">
+        <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
           Jobs Inspector
         </h1>
-        <p className="text-sm text-[var(--ink-muted)] mt-1">
-          Search across indexed listings, inspect extracted JSON, re-queue for Gemini, or moderate live status.
+        <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
+          Search across indexed listings, inspect extracted JSON, re-queue for Gemini, or moderate live visibility.
         </p>
-      </div>
+      </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
-        <div className="flex items-center gap-5" role="tablist" aria-label="Filter jobs by status">
-          {([
-            ['all', 'All'],
-            ['active', 'Active'],
-            ['flagged_review', 'Flagged'],
-            ['closed', 'Closed'],
-          ] as const).map(([key, label]) => (
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
+          <div className="flex items-center gap-7" role="tablist" aria-label="Filter jobs by status">
+            {([
+              ['all', 'All'],
+              ['active', 'Active'],
+              ['flagged_review', 'Flagged'],
+              ['closed', 'Closed'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={jobStatus === key}
+                onClick={() => onChangeStatus(key)}
+                className={`pb-3.5 text-[14px] font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
+                  jobStatus === key
+                    ? 'border-[var(--ink)] text-[var(--ink)]'
+                    : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSearch();
+            }}
+            className="pb-3 flex items-center gap-2.5"
+          >
+            <input
+              type="search"
+              value={jobQuery}
+              onChange={(e) => onChangeQuery(e.target.value)}
+              placeholder="Title, company, or job ID…"
+              aria-label="Search jobs"
+              className="h-10 px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[14px] text-[var(--ink)] w-64 focus:outline-none focus:border-[var(--border-strong)]"
+            />
             <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={jobStatus === key}
-              onClick={() => onChangeStatus(key)}
-              className={`pb-2.5 text-xs font-medium border-b-2 -mb-px cursor-pointer ${
-                jobStatus === key
-                  ? 'border-[var(--ink)] text-[var(--ink)]'
-                  : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
-              }`}
+              type="submit"
+              className="h-10 px-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[14px] font-medium text-[var(--ink)] cursor-pointer"
             >
-              {label}
+              Search
             </button>
-          ))}
+          </form>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSearch();
-          }}
-          className="pb-2 flex items-center gap-2"
-        >
-          <input
-            type="search"
-            value={jobQuery}
-            onChange={(e) => onChangeQuery(e.target.value)}
-            placeholder="Title, company, or job ID..."
-            aria-label="Search jobs"
-            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-60 focus:outline-none focus:border-[var(--border-strong)]"
-          />
-          <button
-            type="submit"
-            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs text-[var(--ink)] cursor-pointer"
-          >
-            Search
-          </button>
-        </form>
-      </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
-              <th className="py-2.5 pr-4 font-medium">Role</th>
-              <th className="py-2.5 pr-4 font-medium">Source</th>
-              <th className="py-2.5 pr-4 font-medium">Eligibility</th>
-              <th className="py-2.5 pr-4 font-medium">Pipeline</th>
-              <th className="py-2.5 pr-4 font-medium">Status</th>
-              <th className="py-2.5 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--border)]">
-            {jobs.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-8 text-[var(--ink-muted)]">
-                  No jobs found.
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-[13px] text-[var(--ink-subtle)]">
+                <th className="py-3.5 pr-6 font-medium">Role</th>
+                <th className="py-3.5 pr-6 font-medium">Source</th>
+                <th className="py-3.5 pr-6 font-medium">Eligibility</th>
+                <th className="py-3.5 pr-6 font-medium">Pipeline</th>
+                <th className="py-3.5 pr-6 font-medium">Status</th>
+                <th className="py-3.5 text-right font-medium">Actions</th>
               </tr>
-            ) : (
-              jobs.map((j) => (
-                <tr key={j.job_id} className="hover:bg-[var(--surface-hover)]/50">
-                  <td className="py-3 pr-4 max-w-[300px]">
-                    <div className="font-medium text-[var(--ink)] truncate">{j.title}</div>
-                    <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                      {j.company} {j.location ? `· ${j.location}` : ''}
-                    </div>
-                  </td>
-                  <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">{j.provider}</td>
-                  <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">
-                    {j.eligibility}
-                    {j.llm_checked ? ' · llm' : ''}
-                  </td>
-                  <td className="py-3 pr-4 font-mono text-[var(--ink-subtle)]">{j.enrichment_state}</td>
-                  <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">{j.status}</td>
-                  <td className="py-3 text-right whitespace-nowrap space-x-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void openInspector(j.job_id)}
-                      className="text-xs text-[var(--ink)] underline underline-offset-2 cursor-pointer"
-                    >
-                      Inspect
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyKey === `job:${j.job_id}`}
-                      onClick={() => onRequeueJob(j.job_id)}
-                      className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                    >
-                      Re-queue
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyKey === `job:${j.job_id}`}
-                      onClick={() => onSetJobStatus(j.job_id, j.status === 'active' ? 'closed' : 'active')}
-                      className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
-                    >
-                      {j.status === 'active' ? 'Hide' : 'Restore'}
-                    </button>
+            </thead>
+            <tbody className="divide-y divide-[var(--border)]">
+              {jobs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-[15px] text-[var(--ink-muted)]">
+                    No jobs found.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                jobs.map((j) => (
+                  <tr key={j.job_id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                    <td className="py-4 pr-6 max-w-[320px]">
+                      <div className="text-[15px] font-medium text-[var(--ink)] truncate">{j.title}</div>
+                      <div className="text-[13.5px] text-[var(--ink-muted)] truncate mt-0.5">
+                        {j.company} {j.location ? `· ${j.location}` : ''}
+                      </div>
+                    </td>
+                    <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">{j.provider}</td>
+                    <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)] whitespace-nowrap">
+                      {j.eligibility}
+                      {j.llm_checked ? ' · AI' : ''}
+                    </td>
+                    <td className="py-4 pr-6 font-mono text-[13px] text-[var(--ink-subtle)]">
+                      {j.enrichment_state}
+                    </td>
+                    <td
+                      className={`py-4 pr-6 text-[14px] font-medium capitalize ${
+                        j.status === 'active'
+                          ? 'text-[var(--neon-text)]'
+                          : j.status === 'flagged_review'
+                            ? 'text-destructive'
+                            : 'text-[var(--ink-subtle)]'
+                      }`}
+                    >
+                      {j.status.replace('_', ' ')}
+                    </td>
+                    <td className="py-4 text-right whitespace-nowrap space-x-4">
+                      <button
+                        type="button"
+                        onClick={() => void openInspector(j.job_id)}
+                        className="text-[13.5px] font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer"
+                      >
+                        Inspect
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === `job:${j.job_id}`}
+                        onClick={() => onRequeueJob(j.job_id)}
+                        className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                      >
+                        Re-queue
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === `job:${j.job_id}`}
+                        onClick={() => onSetJobStatus(j.job_id, j.status === 'active' ? 'closed' : 'active')}
+                        className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+                      >
+                        {j.status === 'active' ? 'Hide' : 'Restore'}
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Edge-attached Job Inspector Drawer */}
       {(inspectDetail || inspectLoading) && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/40"
+          className="fixed inset-0 z-50 flex justify-end bg-black/45"
           onClick={() => setInspectDetail(null)}
           role="dialog"
           aria-modal="true"
           aria-label="Job JSON inspector"
         >
           <div
-            className="w-full max-w-[540px] h-full bg-[var(--surface)] border-l border-[var(--border)] p-6 overflow-y-auto flex flex-col gap-5"
+            className="w-full max-w-[580px] h-full bg-[var(--surface)] border-l border-[var(--border)] p-7 sm:p-8 overflow-y-auto flex flex-col gap-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[var(--border)]">
+            <div className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border)]">
               <div className="min-w-0">
-                <h2 className="text-base font-semibold text-[var(--ink)]">
-                  {inspectLoading ? 'Loading listing...' : inspectDetail?.title}
+                <h2 className="text-[20px] font-semibold tracking-[-0.02em] leading-snug text-[var(--ink)]">
+                  {inspectLoading ? 'Loading listing…' : inspectDetail?.title}
                 </h2>
                 {inspectDetail && (
-                  <p className="text-xs text-[var(--ink-muted)] font-mono mt-1 break-all">
+                  <p className="text-[13.5px] text-[var(--ink-muted)] font-mono mt-1.5 break-all">
                     {inspectDetail.company} · {inspectDetail.job_id}
                   </p>
                 )}
@@ -453,30 +483,32 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                 type="button"
                 onClick={() => setInspectDetail(null)}
                 aria-label="Close inspector"
-                className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                className="p-2 text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
               >
-                <X className="size-4" />
+                <X className="size-5" />
               </button>
             </div>
 
             {inspectDetail && (
               <>
-                <div className="grid grid-cols-2 gap-3 text-xs border-b border-[var(--border)] pb-4">
+                <div className="grid grid-cols-2 gap-5 text-[14px] border-b border-[var(--border)] pb-6">
                   <div>
-                    <div className="text-[var(--ink-subtle)]">Provider</div>
-                    <div className="font-mono text-[var(--ink)] mt-0.5">{inspectDetail.provider}</div>
+                    <div className="text-[13px] text-[var(--ink-subtle)]">Provider</div>
+                    <div className="font-medium text-[var(--ink)] mt-1">{inspectDetail.provider}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--ink-subtle)]">Status</div>
-                    <div className="font-mono text-[var(--ink)] mt-0.5">{inspectDetail.status}</div>
+                    <div className="text-[13px] text-[var(--ink-subtle)]">Status</div>
+                    <div className="font-medium capitalize text-[var(--ink)] mt-1">{inspectDetail.status}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--ink-subtle)]">Work model</div>
-                    <div className="font-mono text-[var(--ink)] mt-0.5">{inspectDetail.work_model || 'unstated'}</div>
+                    <div className="text-[13px] text-[var(--ink-subtle)]">Work model</div>
+                    <div className="font-medium text-[var(--ink)] mt-1">{inspectDetail.work_model || 'Not stated'}</div>
                   </div>
                   <div>
-                    <div className="text-[var(--ink-subtle)]">Salary</div>
-                    <div className="font-mono text-[var(--ink)] mt-0.5">{inspectDetail.salary || 'blank'}</div>
+                    <div className="text-[13px] text-[var(--ink-subtle)]">Salary</div>
+                    <div className="font-mono text-[13.5px] text-[var(--ink)] mt-1">
+                      {inspectDetail.salary || 'Not stated'}
+                    </div>
                   </div>
                 </div>
 
@@ -485,22 +517,22 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                     href={inspectDetail.source_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
+                    className="text-[14px] font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
                   >
                     {inspectDetail.source_url}
                   </a>
                 )}
 
-                <div className="flex flex-col gap-1.5">
-                  <h3 className="text-xs font-semibold text-[var(--ink)]">Description preview</h3>
-                  <p className="text-xs text-[var(--ink-muted)] leading-relaxed whitespace-pre-wrap">
+                <div className="flex flex-col gap-2">
+                  <h3 className="text-[15px] font-semibold text-[var(--ink)]">Description preview</h3>
+                  <p className="text-[14.5px] text-[var(--ink-muted)] leading-relaxed whitespace-pre-wrap">
                     {inspectDetail.description_preview || 'No description stored.'}
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <h3 className="text-xs font-semibold text-[var(--ink)]">Canonical JSON</h3>
-                  <pre className="p-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] text-[11px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
+                <div className="flex flex-col gap-2">
+                  <h3 className="text-[15px] font-semibold text-[var(--ink)]">Canonical JSON</h3>
+                  <pre className="p-4 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
                     {JSON.stringify(inspectDetail.canonical, null, 2)}
                   </pre>
                 </div>
