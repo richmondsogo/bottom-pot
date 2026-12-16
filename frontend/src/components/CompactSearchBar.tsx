@@ -10,9 +10,7 @@ import {
   MoreHorizontal,
   Download,
   Trash2,
-  Info,
   Link2,
-  Cpu,
   ChevronDown,
   Check,
   SlidersHorizontal,
@@ -157,55 +155,31 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                 <span className="text-[var(--border-strong)]">·</span>
                 <span>Last {searchParams.postAge}d</span>
                 <span className="text-[var(--border-strong)]">·</span>
-                <span className="font-medium text-[var(--ink)]">
-                  {totalResults} {totalResults === 1 ? 'posting' : 'postings'} from {platformCount}{' '}
-                  {platformCount === 1 ? 'platform' : 'platforms'}
+                <span className="font-medium text-[var(--ink)] tabular-nums">
+                  {totalResults.toLocaleString()} {totalResults === 1 ? 'listing' : 'listings'} across{' '}
+                  {platformCount} {platformCount === 1 ? 'source' : 'sources'}
                 </span>
-
-                <Popover>
-                  <PopoverTrigger
-                    type="button"
-                    className="inline-flex items-center gap-1.5 rounded-md text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] h-8 px-3 ml-1 cursor-pointer transition-colors"
-                    title="View search metrics & cache details"
-                  >
-                    <span>Details</span>
-                    <Info className="size-3 text-[var(--ink-subtle)]" aria-hidden="true" />
-                  </PopoverTrigger>
-                  <PopoverContent className="w-72 p-4 text-small" align="start">
-                    <div className="flex flex-col gap-2.5">
-                      <span className="font-semibold text-small text-[var(--ink)] border-b border-[var(--border-subtle)] pb-1.5">
-                        Search Telemetry
-                      </span>
-                      <div className="grid grid-cols-2 gap-2 text-caption">
-                        <span className="text-[var(--ink-muted)]">Search duration:</span>
-                        <span className="text-data text-right">{durationSec || '—'}</span>
-                        <span className="text-[var(--ink-muted)]">Serper queries:</span>
-                        <span className="text-data text-right">{metrics?.serper_queries_used ?? '—'}</span>
-                        <span className="text-[var(--ink-muted)]">Cache status:</span>
-                        <span className="text-data text-right">
-                          {metrics?.cached ? 'Cache hit' : 'Live / Fresh'}
-                        </span>
-                        <span className="text-[var(--ink-muted)]">Platforms searched:</span>
-                        <span className="text-data text-right">{platformCount}</span>
-                      </div>
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                {durationSec && (
+                  <>
+                    <span className="text-[var(--border-strong)]">·</span>
+                    <span className="font-mono text-[12.5px] text-[var(--ink-subtle)]">
+                      {durationSec}
+                    </span>
+                  </>
+                )}
 
                 {onToggleTelemetry && (
                   <button
                     type="button"
                     onClick={onToggleTelemetry}
-                    className={`inline-flex items-center gap-1.5 rounded-md text-xs border h-8 px-3 cursor-pointer transition-colors font-mono select-none ${
+                    className={`ml-1 inline-flex items-center rounded-lg text-[13px] font-medium border h-8 px-3 cursor-pointer transition-colors select-none ${
                       isTelemetryOpen
-                        ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)] font-semibold'
+                        ? 'bg-[var(--surface-hover)] text-[var(--ink)] border-[var(--border-strong)]'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] border-[var(--border)]'
                     }`}
-                    title="Toggle live ATS telemetry & provider cards"
                     aria-expanded={isTelemetryOpen}
                   >
-                    <Cpu className="size-3" aria-hidden="true" />
-                    <span>Telemetry ({platformCount})</span>
+                    <span>{isTelemetryOpen ? 'Hide telemetry' : 'Telemetry'}</span>
                   </button>
                 )}
               </>
