@@ -49,34 +49,23 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
       );
     }
 
-    let bg = 'var(--tag-inperson-bg)';
-    let text = 'var(--tag-inperson-text)';
-    let border = 'var(--tag-inperson-border)';
-    let marker = 'var(--tag-inperson-marker)';
-
     if (kind === 'remote') {
-      bg = 'var(--tag-remote-bg)';
-      text = 'var(--tag-remote-text)';
-      border = 'var(--tag-remote-border)';
-      marker = 'var(--tag-remote-marker)';
-    } else if (kind === 'hybrid') {
-      bg = 'var(--tag-hybrid-bg)';
-      text = 'var(--tag-hybrid-text)';
-      border = 'var(--tag-hybrid-border)';
-      marker = 'var(--tag-hybrid-marker)';
+      return (
+        <span className="text-[12px] font-medium text-[var(--neon-text)] shrink-0">
+          {label}
+        </span>
+      );
     }
-
+    if (kind === 'hybrid') {
+      return (
+        <span className="text-[12px] font-medium text-[var(--ink)] shrink-0">
+          {label}
+        </span>
+      );
+    }
     return (
-      <span
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-[11px] font-medium border shrink-0"
-        style={{ backgroundColor: bg, color: text, borderColor: border }}
-      >
-        <span
-          className="size-1.5 shrink-0"
-          style={{ backgroundColor: marker }}
-          aria-hidden="true"
-        />
-        <span>{label}</span>
+      <span className="text-[12px] font-medium text-[var(--ink-muted)] shrink-0">
+        {label}
       </span>
     );
   };
@@ -147,11 +136,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
                         data-testid="job-age-badge"
                         data-freshness-tier={job.freshnessTier}
                         dateTime={job.postingDateIso}
-                        className={`inline-flex items-center rounded-sm font-mono text-[11px] font-medium tabular-nums shrink-0 ${
-                          job.freshnessTier === 'evergreen' || job.freshnessTier === 'stale'
-                            ? 'px-1.5 py-0.5'
-                            : 'px-0 py-0'
-                        }`}
+                        className="inline-flex items-center text-[12px] tabular-nums shrink-0"
                         style={
                           job.freshnessTier === 'evergreen'
                             ? {
@@ -212,7 +197,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
                 {salaryParts && (
                   <div
                     data-testid="mobile-salary-line"
-                    className="text-[13px] font-mono tabular-nums font-medium text-[var(--ink)] leading-snug break-words"
+                    className="text-[13.5px] tabular-nums font-medium text-[var(--ink)] leading-snug break-words"
                     title={salaryParts.full}
                   >
                     <span>{salaryParts.range}</span>

@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   Bookmark,
 } from 'lucide-react';
+import { apiUrl } from '../lib/apiBase';
 import { Button } from './ui/button';
 import { Steps, StepsItem, StepsTrigger, StepsContent } from './prompt-kit/steps';
 import { Source, SourceTrigger, SourceContent } from './prompt-kit/source';
@@ -91,6 +92,8 @@ const markdownComponents: Components = {
   hr: () => <hr className="my-3 border-[var(--border-subtle)]" />,
 };
 
+const jobDetailCache = new Map<string, { description?: string | null; requirements?: string | null }>();
+
 export const DetailSheet: React.FC<DetailSheetProps> = ({
   job,
   onClose,
@@ -104,11 +107,48 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   variant = 'overlay',
 }) => {
   const [copied, setCopied] = useState(false);
+  const [hydratedDetail, setHydratedDetail] = useState<{
+    id: string;
+    description?: string | null;
+    requirements?: string | null;
+  } | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const isOverlay = variant === 'overlay';
   const isOpen = isOverlay && Boolean(job);
+
+  // Lazy-hydrate full job description on demand from CDN-cached GET /api/jobs/{id}
+  useEffect(() => {
+    const jobId = job?.id;
+    if (!jobId || job.description || job.requirements || jobDetailCache.has(jobId)) {
+      return;
+    }
+    let active = true;
+    const params = applicantCountry ? `?applicant_country=${encodeURIComponent(applicantCountry)}` : '';
+    fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}${params}`), {
+      headers: { Accept: 'application/json' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const entry = {
+          description: data && typeof data.description === 'string' ? data.description : null,
+          requirements: data && typeof data.requirements === 'string' ? data.requirements : null,
+        };
+        jobDetailCache.set(jobId, entry);
+        setHydratedDetail({ id: jobId, ...entry });
+      })
+      .catch(() => {
+        if (!active) return;
+        const emptyEntry = { description: null, requirements: null };
+        jobDetailCache.set(jobId, emptyEntry);
+        setHydratedDetail({ id: jobId, ...emptyEntry });
+      });
+    return () => {
+      active = false;
+    };
+  }, [job?.id, job?.description, job?.requirements, applicantCountry]);
 
   useEffect(() => {
     if (bodyScrollRef.current) {
@@ -286,7 +326,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                   node: (
                     <span
                       data-testid="detail-age-badge"
-                      className="font-mono tabular-nums text-[12px] text-[var(--ink-subtle)]"
+                      className="tabular-nums text-[12.5px] text-[var(--ink-subtle)]"
                     >
                       {job.ageBadgeLabel}
                     </span>
@@ -308,10 +348,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* 2x2 Key Facts Grid (matches prototype .ad-grid) */}
+        {/* Open 2x2 Key Facts Strip (Zero card box) */}
         <div
           data-testid="detail-summary-grid"
-          className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-4 py-3.5 rounded-xl bg-[var(--bg)] border border-[var(--border)]"
+          className="grid grid-cols-2 gap-x-6 gap-y-4 py-4 border-y border-[var(--border-subtle)]"
         >
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">
@@ -327,7 +367,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             <div
               className={`text-[13.5px] font-medium mt-0.5 truncate ${
                 job.displaySalary && job.displaySalary !== EMPTY_VALUE
-                  ? 'text-[var(--ink)] font-mono tabular-nums'
+                  ? 'text-[var(--ink)] tabular-nums'
                   : 'text-[var(--ink-muted)]'
               }`}
               title={
@@ -353,7 +393,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             <div className="text-[12px] text-[var(--ink-subtle)]">
               {mode === 'admin' ? 'Source' : 'Posted'}
             </div>
-            <div className="text-[13.5px] font-medium text-[var(--ink)] mt-0.5 truncate">
+            <div className="text-[13.5px] font-medium tabular-nums text-[var(--ink)] mt-0.5 truncate">
               {mode === 'admin'
                 ? job.provider
                   ? job.provider.charAt(0).toUpperCase() + job.provider.slice(1)
@@ -365,56 +405,76 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Description & Requirements (Markdown-rendered) */}
-        <div className="flex flex-col gap-5 text-small text-[var(--ink)] leading-relaxed">
-          {job.description && (
-            <div className="flex flex-col gap-1.5">
-              <h3 className="font-semibold text-[13px] text-[var(--ink)]">Job overview</h3>
+        {/* Description & Requirements (Markdown-rendered, lazy-hydrated on demand) */}
+        {(() => {
+          const cachedEntry = hydratedDetail?.id === job.id ? hydratedDetail : jobDetailCache.get(job.id);
+          const resolvedDescription = job.description || cachedEntry?.description || null;
+          const resolvedRequirements = job.requirements || cachedEntry?.requirements || null;
+          const isHydrating =
+            typeof window !== 'undefined' &&
+            Boolean(job.id) &&
+            !resolvedDescription &&
+            !resolvedRequirements &&
+            !cachedEntry;
+          return (
+        <div className="flex flex-col gap-6 text-small text-[var(--ink)] leading-relaxed">
+          {resolvedDescription && (
+            <div className="flex flex-col gap-2">
+              <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">Job overview</h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
                   rehypePlugins={[rehypeSanitize]}
                   components={markdownComponents}
                 >
-                  {preserveMarkdownLineBreaks(job.description)}
+                  {preserveMarkdownLineBreaks(resolvedDescription)}
                 </ReactMarkdown>
               </div>
             </div>
           )}
 
-          {job.requirements && (
-            <div className="flex flex-col gap-1.5">
-              <h3 className="font-semibold text-[13px] text-[var(--ink)]">Key requirements</h3>
+          {resolvedRequirements && (
+            <div className="flex flex-col gap-2">
+              <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">Key requirements</h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
                   rehypePlugins={[rehypeSanitize]}
                   components={markdownComponents}
                 >
-                  {preserveMarkdownLineBreaks(job.requirements)}
+                  {preserveMarkdownLineBreaks(resolvedRequirements)}
                 </ReactMarkdown>
               </div>
             </div>
           )}
 
-          {!job.description && !job.requirements && (
-            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg)] text-small text-[var(--ink-muted)]">
+          {isHydrating && (
+            <div className="flex flex-col gap-2.5 animate-pulse motion-reduce:animate-none" aria-busy="true">
+              <div className="h-3.5 w-28 rounded bg-[var(--surface-raised)]" />
+              <div className="h-3 w-full rounded bg-[var(--surface-subtle)]" />
+              <div className="h-3 w-11/12 rounded bg-[var(--surface-subtle)]" />
+              <div className="h-3 w-4/5 rounded bg-[var(--surface-subtle)]" />
+            </div>
+          )}
+
+          {!isHydrating && !resolvedDescription && !resolvedRequirements && (
+            <p className="text-small text-[var(--ink-muted)] leading-relaxed">
               The full job details aren&apos;t available here. Open the employer listing to read the
               complete posting.
-            </div>
+            </p>
           )}
 
           {(job.displayEligibility || applicantCountry) && (
             <section
               aria-label="Country eligibility"
-              className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 flex flex-col gap-2"
+              className="pt-4 border-t border-[var(--border-subtle)] flex flex-col gap-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold text-[13px] text-[var(--ink)]">
+                <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">
                   Country eligibility
                 </h3>
                 {job.displayEligibility?.scopeLabel && (
-                  <span className="text-caption font-mono text-[var(--ink-muted)]">
+                  <span className="text-caption text-[var(--ink-muted)]">
                     {job.displayEligibility.scopeLabel}
                   </span>
                 )}
@@ -648,17 +708,19 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </div>
           </div>
         </div>
+          );
+        })()}
       </div>
 
-      {/* Pinned Bottom Action Footer (matches prototype .ad-actions) */}
+      {/* Pinned Bottom Action Footer */}
       <div
-        className={`shrink-0 border-t border-[var(--border)] bg-[var(--surface)] flex flex-col gap-2.5 ${
+        className={`shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface)] flex flex-col gap-2.5 ${
           isOverlay ? 'px-6 sm:px-7 py-4' : 'px-7 py-4'
         }`}
       >
         <Button
           onClick={handleOpenPosting}
-          className="w-full h-11 rounded-[10px] font-semibold text-[14.5px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer"
+          className="w-full h-11 rounded-full font-semibold text-[14.5px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer"
           style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
         >
           <span>Open employer listing</span>
@@ -673,7 +735,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
               aria-pressed={isSaved}
               aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
               title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
-              className={`flex-1 h-10 max-md:h-11 px-3.5 rounded-[10px] border text-[13.5px] font-medium cursor-pointer ${
+              className={`flex-1 h-10 max-md:h-11 px-3.5 rounded-full border text-[13.5px] font-medium cursor-pointer ${
                 isSaved
                   ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] hover:opacity-95'
                   : 'border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
@@ -694,7 +756,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           <Button
             variant="outline"
             onClick={handleCopyLink}
-            className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-[10px] border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer"
+            className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-full border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer"
             title="Copy listing link"
             aria-label="Copy listing link"
           >

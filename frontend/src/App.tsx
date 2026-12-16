@@ -208,7 +208,7 @@ export function App() {
       keywords: '',
       location: '',
       workModel: 'any',
-      postAge: '7',
+      postAge: '30',
     });
     return initialUrlState?.searchParams
       ? { ...stored, ...initialUrlState.searchParams }
@@ -853,12 +853,21 @@ export function App() {
       return;
     }
 
+    const trimmedKeywords = paramsToUse.keywords.trim();
+    if (!trimmedKeywords) {
+      setIsStreaming(false);
+      setErrorMessage('Enter a role, skill, or company name to search.');
+      switchScreen('form');
+      return;
+    }
+
+    const safeDaysBack = /^\d+$/.test(paramsToUse.postAge) ? paramsToUse.postAge : '30';
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     const queryParams = new URLSearchParams({
-      q: paramsToUse.keywords.trim(),
-      days_back: paramsToUse.postAge,
+      q: trimmedKeywords,
+      days_back: safeDaysBack,
     });
 
     if (paramsToUse.location.trim()) {
@@ -882,7 +891,63 @@ export function App() {
     let switchedOnDone = false;
 
     try {
-      const response = await fetch(apiUrl(`/search?${queryParams.toString()}`), {
+      // Fast-first slim gzipped JSON path for public /app searches (low-network safe, CDN-cached, ~6 KB)
+      if (!isAdminRoute) {
+        const cardsParams = new URLSearchParams(queryParams);
+        cardsParams.set('limit', '80');
+        const cardsUrl = apiUrl(`/api/search/cards?${cardsParams.toString()}`);
+
+        let cardsResponse: Response | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const timeoutId = window.setTimeout(() => controller.abort(), 14000);
+          try {
+            const res = await fetch(cardsUrl, {
+              signal: controller.signal,
+              credentials: apiCredentials(),
+              headers: { Accept: 'application/json' },
+            });
+            window.clearTimeout(timeoutId);
+            cardsResponse = res;
+            break;
+          } catch (fetchErr) {
+            window.clearTimeout(timeoutId);
+            if (controller.signal.aborted || attempt === 1) {
+              if (attempt === 1) break;
+              throw fetchErr;
+            }
+          }
+        }
+
+        if (cardsResponse) {
+          if (cardsResponse.status === 429) {
+            setIsRateLimited(true);
+            throw new Error('Please wait a little before trying again.');
+          }
+          if (cardsResponse.ok) {
+            const payload = (await cardsResponse.json()) as {
+              count?: number;
+              jobs?: JobListing[];
+            };
+            const fastJobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+            if (fastJobs.length > 0) {
+              accumulatedResults = fastJobs;
+              finalMetrics = {
+                total: fastJobs.length,
+                cached: true,
+                partial: false,
+              };
+              setRawResults(fastJobs);
+              setMetrics(finalMetrics);
+              persistResults(fastJobs, finalMetrics);
+              setIsStreaming(false);
+              switchScreen('delivery');
+              return;
+            }
+          }
+        }
+      }
+
+      const response = await fetch(apiUrl(`/api/search?${queryParams.toString()}`), {
         signal: controller.signal,
         credentials: apiCredentials(),
         headers: { Accept: 'text/event-stream' },
@@ -1142,7 +1207,7 @@ export function App() {
       keywords: '',
       location: '',
       workModel: 'any',
-      postAge: '7',
+      postAge: '30',
     });
     switchScreen('form');
   };
@@ -1163,7 +1228,7 @@ export function App() {
       keywords: '',
       location: '',
       workModel: 'any',
-      postAge: '7',
+      postAge: '30',
     });
     runViewTransition(() => {
       setScreen('form');

@@ -37,23 +37,20 @@ function renderWorkModelTag(model: string | null | undefined) {
 
   if (kind === 'remote') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-medium border border-[var(--tag-remote-border)] bg-[var(--tag-remote-bg)] text-[var(--tag-remote-text)]">
-        <span className="size-1.5 inline-block bg-[var(--tag-remote-marker)]" aria-hidden="true" />
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-medium border border-[var(--tag-remote-border)] bg-[var(--tag-remote-bg)] text-[var(--tag-remote-text)]">
         {label}
       </span>
     );
   }
   if (kind === 'hybrid') {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-medium border border-[var(--tag-hybrid-border)] bg-[var(--tag-hybrid-bg)] text-[var(--tag-hybrid-text)]">
-        <span className="size-1.5 inline-block bg-[var(--tag-hybrid-marker)]" aria-hidden="true" />
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-medium border border-[var(--tag-hybrid-border)] bg-[var(--tag-hybrid-bg)] text-[var(--tag-hybrid-text)]">
         {label}
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-xs font-medium border border-[var(--tag-inperson-border)] bg-[var(--tag-inperson-bg)] text-[var(--tag-inperson-text)]">
-      <span className="size-1.5 inline-block bg-[var(--tag-inperson-marker)]" aria-hidden="true" />
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-medium border border-[var(--tag-inperson-border)] bg-[var(--tag-inperson-bg)] text-[var(--tag-inperson-text)]">
       {label}
     </span>
   );
@@ -141,10 +138,10 @@ const ResultRow = React.memo<ResultRowProps>(
     return (
       <tr
         data-freshness-tier={job.freshnessTier}
-        className={`job-row bp-row-virtual group cursor-pointer border-b border-[var(--border-subtle)] transition-[background-color,box-shadow] duration-120 ease-out active:bg-[var(--surface-raised)] hover:shadow-[inset_2px_0_0_0_var(--accent)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+        className={`job-row bp-row-virtual group cursor-pointer transition-[background-color,box-shadow] duration-120 ease-out active:bg-[var(--surface-raised)] hover:shadow-[inset_2px_0_0_0_var(--accent)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
           isSelected
             ? 'bg-[var(--surface-selected)] shadow-[inset_2px_0_0_0_var(--accent)]'
-            : 'hover:bg-[var(--surface-hover)]'
+            : 'hover:bg-[var(--surface-hover)]/70'
         } ${
           isKeyboardActive
             ? 'keyboard-active shadow-[inset_2px_0_0_0_var(--accent)] outline-2 outline-[var(--accent)] outline-offset-[-2px]'
@@ -222,20 +219,20 @@ const ResultRow = React.memo<ResultRowProps>(
 
         {/* Salary Column */}
         {showSalary && (
-          <td data-testid="salary-cell" className="py-3.5 px-3.5 align-middle">
+          <td data-testid="salary-cell" className="py-4 px-3.5 align-middle">
             {salaryParts ? (
               salaryParts.period ? (
                 <div className="flex flex-col min-w-0" title={salaryParts.full}>
-                  <span className="text-[13px] font-mono tabular-nums text-[var(--ink)] leading-snug break-words">
+                  <span className="text-[13.5px] font-medium tabular-nums text-[var(--ink)] leading-snug break-words">
                     {salaryParts.range}
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--ink-subtle)] leading-tight">
+                  <span className="text-[11.5px] tabular-nums text-[var(--ink-subtle)] leading-tight">
                     {salaryParts.period}
                   </span>
                 </div>
               ) : (
                 <span
-                  className="text-[13px] font-mono tabular-nums text-[var(--ink)] leading-snug line-clamp-2 break-words block"
+                  className="text-[13.5px] font-medium tabular-nums text-[var(--ink)] leading-snug line-clamp-2 break-words block"
                   title={salaryParts.full}
                 >
                   {salaryParts.range}
@@ -263,29 +260,23 @@ const ResultRow = React.memo<ResultRowProps>(
         </td>
 
         {/* Posted Date & Age Column */}
-        <td className="py-3.5 px-3.5 text-left text-sm text-[var(--ink-muted)] whitespace-nowrap align-middle">
+        <td className="py-4 px-3.5 text-left text-sm text-[var(--ink-muted)] whitespace-nowrap align-middle">
           <span
             data-testid="job-age-badge"
             data-freshness-tier={job.freshnessTier}
             title={ageTooltip}
-            className="inline-flex items-center px-1.5 py-0.5 rounded-sm font-mono tabular-nums text-[11px] font-medium border cursor-help"
+            className="inline-flex items-center rounded-sm tabular-nums text-[12.5px] font-normal cursor-help"
             style={
               job.freshnessTier === 'evergreen'
                 ? {
-                    backgroundColor: 'var(--tag-remote-bg)',
-                    color: 'var(--tag-remote-text)',
-                    borderColor: 'transparent',
+                    color: 'var(--neon-text)',
                   }
                 : job.freshnessTier === 'stale'
                   ? {
-                      backgroundColor: 'var(--tag-hybrid-bg)',
-                      color: 'var(--tag-hybrid-text)',
-                      borderColor: 'transparent',
+                      color: 'var(--ink-subtle)',
                     }
                   : {
-                      backgroundColor: 'transparent',
                       color: 'var(--ink-muted)',
-                      borderColor: 'transparent',
                     }
             }
           >
@@ -373,8 +364,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <col style={{ width: splitPane ? '80px' : '90px' }} />
         </colgroup>
 
-        <thead className="sticky top-0 z-10 bg-[var(--surface-subtle)]">
-          <tr className="border-b border-[var(--border)] text-left text-xs font-medium text-[var(--ink-muted)]">
+        <thead className="sticky top-0 z-10 bg-[var(--bg)]">
+          <tr className="border-b border-[var(--border)] text-left text-[12.5px] font-medium text-[var(--ink-subtle)]">
             <th
               scope="col"
               className="p-0 font-medium"

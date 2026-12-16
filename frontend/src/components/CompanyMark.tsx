@@ -60,7 +60,7 @@ export function CompanyMark({
         data-logo-source={activeCandidate.source}
         className={cn(
           sizeClass,
-          'rounded-sm flex items-center justify-center shrink-0 border border-[var(--border)] bg-[#FAF8F5] overflow-hidden p-0.5',
+          'rounded-md flex items-center justify-center shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-subtle)] overflow-hidden p-0.5',
           className
         )}
       >

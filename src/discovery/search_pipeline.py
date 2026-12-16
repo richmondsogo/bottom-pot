@@ -9,6 +9,7 @@ results progressively to the client.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import re
 import time
@@ -1488,13 +1489,12 @@ class SearchOrchestrator:
         finally:
             await release_serper_batches_async(
                 active_serper_batches,
-                lambda count, day: call_storage_offload(
-                    cache_store, cache_store.release_daily_budget, count, day
-                ),
+                lambda count, day: call_storage_offload(cache_store, cache_store.release_daily_budget, count, day),
             )
             end_board_candidate_batch(tok_boards)
             _CURRENT_RUN_OUTCOMES.reset(tok_outcomes)
             _CURRENT_DROPPED.reset(tok_dropped)
             _CURRENT_TOTAL_DROPPED.reset(tok_total_dropped)
             if should_close:
-                await http_client.aclose()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(http_client.aclose(), timeout=2.0)
