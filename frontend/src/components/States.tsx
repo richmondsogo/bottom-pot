@@ -52,7 +52,7 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+          <span className="text-xs tabular-nums text-[var(--ink-muted)]">
             {seconds}s elapsed
           </span>
           <Button

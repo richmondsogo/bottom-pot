@@ -78,7 +78,7 @@ const POST_AGE_LABELS: Record<string, string> = {
   '7': 'Past 7d',
   '14': 'Past 14d',
   '30': 'Past 30d',
-  any: 'Any date',
+  '90': 'Past 90d',
 };
 
 const REMOTE_LABELS: Record<string, string> = {
@@ -238,19 +238,19 @@ export const AdminSearchTelemetry: React.FC<AdminSearchTelemetryProps> = ({
               </SelectContent>
             </Select>
             <Select
-              value={searchParams.postAge}
+              value={POST_AGE_LABELS[searchParams.postAge] ? searchParams.postAge : '30'}
               onValueChange={(val) => {
                 if (val) setSearchParams((p) => ({ ...p, postAge: val }));
               }}
             >
               <SelectTrigger aria-label="Posted window" className="h-10 max-md:h-11 min-w-[118px]">
-                <SelectValue>{POST_AGE_LABELS[searchParams.postAge] ?? 'Past 7d'}</SelectValue>
+                <SelectValue>{POST_AGE_LABELS[searchParams.postAge] ?? 'Past 30d'}</SelectValue>
               </SelectTrigger>
               <SelectContent align="start">
                 <SelectItem value="7">Past 7d</SelectItem>
                 <SelectItem value="14">Past 14d</SelectItem>
                 <SelectItem value="30">Past 30d</SelectItem>
-                <SelectItem value="any">Any date</SelectItem>
+                <SelectItem value="90">Past 90d</SelectItem>
               </SelectContent>
             </Select>
             {isStreaming ? (

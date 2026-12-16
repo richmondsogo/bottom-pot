@@ -88,6 +88,7 @@ def execute_monitored_jobs_search(
     limit: int = 50,
     raise_on_error: bool = False,
     parsed_location: ParsedQueryLocation | None = None,
+    include_description: bool = True,
 ) -> list[JobListing]:
     """
     Query persistent ``monitored_jobs`` using two-phase narrow ranking and top-N hydration.
@@ -154,8 +155,10 @@ def execute_monitored_jobs_search(
     if posted_within_days and posted_within_days > 0:
         cutoff = time.time() - (posted_within_days * 86400)
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-        where_clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
-        params.append(cutoff_iso)
+        where_clauses.append(
+            "(m.posted_at >= ? OR (m.posted_at IS NULL AND m.first_discovered_at >= ?))"
+        )
+        params.extend([cutoff_iso, cutoff])
 
     def _append_narrow_rows(rows: list[Any]) -> None:
         for row in rows:
@@ -394,9 +397,11 @@ def execute_monitored_jobs_search(
             if not candidates and query and query.strip():
                 # Multilingual (unaccent) & typo-tolerant (trigram) fallback for French/German/typos
                 narrow_where = " AND ".join(where_clauses)
+                fallback_cols = f"{_NARROW_JOB_COLS}, m.requirements" if include_description else _NARROW_JOB_COLS
+                fallback_limit = 500 if include_description else 400
                 fallback_rows = conn.execute(
-                    f"SELECT {_NARROW_JOB_COLS}, m.requirements FROM monitored_jobs m "
-                    f"WHERE {narrow_where} ORDER BY m.first_discovered_at DESC LIMIT 2000",
+                    f"SELECT {fallback_cols} FROM monitored_jobs m "
+                    f"WHERE {narrow_where} ORDER BY m.first_discovered_at DESC LIMIT {fallback_limit}",
                     tuple(params),
                 ).fetchall()
                 scored: list[tuple[float, _MonitoredCandidate]] = []
@@ -478,9 +483,14 @@ def execute_monitored_jobs_search(
                 for start in range(0, len(selected_ids), 200):
                     chunk = selected_ids[start : start + 200]
                     placeholders = ",".join("?" for _ in chunk)
+                    hydrate_cols = (
+                        "m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at, "
+                        "m.description, m.requirements"
+                        if include_description
+                        else "m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at"
+                    )
                     rows = conn.execute(
-                        "SELECT m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at, "
-                        "m.description, m.requirements "
+                        f"SELECT {hydrate_cols} "
                         f"FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
                         tuple(chunk),
                     ).fetchall()

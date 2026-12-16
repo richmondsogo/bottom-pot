@@ -140,7 +140,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
     <div
       className={`search-summary-bar ${mode === 'admin' ? 'status-strip ' : ''}${
         fullWidth ? 'shrink-0 lg:static sticky top-[var(--header-height)]' : 'sticky top-[var(--header-height)]'
-      } z-20 w-full border-b border-[var(--border)] bg-[var(--bg)] py-2.5 max-md:py-1.5 transition-colors`}
+      } z-20 w-full border-b border-[var(--border-subtle)] bg-[var(--bg)] py-2.5 max-md:py-1.5 transition-colors`}
       style={{ backdropFilter: 'none' }}
     >
       <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-3 max-md:gap-2`}>
@@ -162,7 +162,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                 {durationSec && (
                   <>
                     <span className="text-[var(--border-strong)]">·</span>
-                    <span className="font-mono text-[12.5px] text-[var(--ink-subtle)]">
+                    <span className="tabular-nums text-[13px] text-[var(--ink-subtle)]">
                       {durationSec}
                     </span>
                   </>
@@ -204,9 +204,9 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                 <span className="text-[var(--border-strong)]">·</span>
                 <span
                   data-testid="streaming-indicator"
-                  className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--ink-muted)]"
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]"
                 >
-                  <span className="size-1.5 bg-[var(--accent)] bp-live-dot shrink-0" aria-hidden="true" />
+                  <span className="size-1.5 rounded-full bg-[var(--accent)] bp-live-dot shrink-0" aria-hidden="true" />
                   <span>Checking additional sources…</span>
                 </span>
               </>
@@ -217,7 +217,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                 <span className="text-[var(--border-strong)]">·</span>
                 <span
                   data-testid="partial-results-notice"
-                  className="inline-flex items-center px-1.5 py-0.5 rounded-sm text-xs font-mono text-[var(--ink-muted)] bg-[var(--surface-subtle)] border border-[var(--border)]"
+                  className="text-xs text-[var(--ink-subtle)]"
                 >
                   Results may be incomplete
                 </span>
@@ -245,35 +245,35 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
               variant="outline"
               size="sm"
               onClick={onNewSearch}
-              className="h-8 text-xs px-2 sm:px-3 border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] font-medium cursor-pointer max-md:h-11 max-md:min-w-11"
+              className="h-8 rounded-full text-xs px-3 border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] font-medium cursor-pointer max-md:h-11 max-md:min-w-11"
             >
-              <Plus className="size-3.5 mr-1 sm:mr-1.5 text-[var(--ink-muted)]" aria-hidden="true" />
+              <Plus className="size-3.5 mr-1 text-[var(--ink-muted)]" aria-hidden="true" />
               <span>New search</span>
             </Button>
 
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
               aria-expanded={isEditingQuery}
               onClick={() => setIsEditingQuery((prev) => !prev)}
-              className={`h-8 text-xs px-2 sm:px-3 max-md:hidden border cursor-pointer ${
+              className={`h-8 text-xs px-2.5 max-md:hidden cursor-pointer ${
                 isEditingQuery
-                  ? 'border-[var(--ink)] bg-[var(--surface-subtle)] text-[var(--ink)] font-medium'
-                  : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
+                  ? 'bg-[var(--surface-subtle)] text-[var(--ink)] font-medium'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
-              <Edit2 className="size-3.5 mr-1 sm:mr-1.5 text-[var(--ink-muted)]" aria-hidden="true" />
+              <Edit2 className="size-3.5 mr-1 text-[var(--ink-muted)]" aria-hidden="true" />
               <span>Edit search</span>
             </Button>
 
             {(onDownloadCsv || onDownloadJson) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  className="h-8 text-xs px-2 sm:px-3 max-md:hidden rounded-md inline-flex items-center justify-center gap-1 border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer select-none transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                  className="h-8 text-xs px-2.5 max-md:hidden rounded-md inline-flex items-center justify-center gap-1 hover:bg-[var(--surface-hover)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer select-none transition-[color,background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
                   aria-label="Export results"
                 >
-                  <Download className="size-3.5 mr-0.5 sm:mr-1 text-[var(--ink-muted)]" aria-hidden="true" />
+                  <Download className="size-3.5 mr-0.5 text-[var(--ink-muted)]" aria-hidden="true" />
                   <span>Export</span>
                   <ChevronDown className="hidden sm:inline size-3 ml-0.5 text-[var(--ink-subtle)]" aria-hidden="true" />
                 </DropdownMenuTrigger>
@@ -296,7 +296,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
 
             <DropdownMenu>
               <DropdownMenuTrigger
-                className="h-8 w-8 max-md:size-11 p-2 rounded-md inline-flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer select-none transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                className="h-8 w-8 max-md:size-11 p-2 rounded-md inline-flex items-center justify-center hover:bg-[var(--surface-hover)] text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer select-none transition-[color,background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
                 title="More actions"
                 aria-label="More actions"
               >

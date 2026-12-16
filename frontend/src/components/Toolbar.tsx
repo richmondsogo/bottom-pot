@@ -92,7 +92,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   );
 
   return (
-    <div className="w-full shrink-0 border-b border-[var(--border)] bg-[var(--bg)] py-3 max-md:py-2">
+    <div className="w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg)] py-2.5 max-md:py-2">
       <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-2.5 max-md:gap-2`}>
         {/* Desktop: single horizontal bar via md:contents; Mobile (< md): 2 compact rows */}
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 md:gap-2.5">
@@ -149,7 +149,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 {secondaryCount > 0 && (
                   <span
                     data-testid="toolbar-filters-count"
-                    className="px-1.5 py-0 rounded-sm text-[11px] font-mono bg-[var(--bg)] border border-[var(--border)] text-[var(--ink)]"
+                    className="px-1.5 py-0 rounded-sm text-[11px] tabular-nums bg-[var(--bg)] border border-[var(--border)] text-[var(--ink)]"
                   >
                     {secondaryCount}
                   </span>

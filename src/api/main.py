@@ -736,10 +736,14 @@ _SLIM_CARD_FIELDS = (
     "company_domain",
     "company_logo_url",
     "location",
+    "is_remote",
     "work_model",
     "employment_type",
+    "department",
     "salary",
     "posted_at",
+    "first_seen_at",
+    "last_verified_at",
     "freshness",
     "apply_url",
     "listing_url",
@@ -754,12 +758,14 @@ async def search_cards(
     q: str = Query(..., min_length=1, max_length=120),
     location: Optional[str] = Query(None, max_length=100),
     remote: Optional[bool] = Query(None),
+    days_back: Optional[int] = Query(None, ge=1, le=90),
+    platforms: Optional[str] = Query(None, max_length=400),
     applicant_country: Optional[str] = Query(None, min_length=2, max_length=2),
     min_salary_usd: Optional[float] = Query(None, ge=0),
     sort: Optional[str] = Query(None, pattern="^(relevance|salary)$"),
-    limit: int = Query(25, ge=1, le=100),
+    limit: int = Query(60, ge=1, le=150),
 ):
-    """CDN-cacheable slim search card payload (~500B/job) backed by the monitored index."""
+    """CDN-cacheable slim search card payload (~450B/job, gzipped) backed by the monitored index."""
     cleaned_q, q_error = build_search_query_validation_error(q)
     if q_error or not cleaned_q:
         raise HTTPException(status_code=422, detail=q_error or "Invalid query")
@@ -773,6 +779,16 @@ async def search_cards(
                 detail=f"Unsupported applicant_country code: {applicant_country!r}",
             )
 
+    target_platforms: list[str] | None = (
+        [
+            p.strip().lower()
+            for p in platforms.split(",")
+            if p.strip() and p.strip().lower() != "none"
+        ]
+        if platforms is not None
+        else None
+    )
+
     from src.extraction.relevance_classifier import filter_and_rank_by_relevance
 
     jobs = await call_storage_offload(
@@ -781,7 +797,10 @@ async def search_cards(
         cleaned_q,
         location=location,
         is_remote=remote,
-        limit=limit * 3,
+        platforms=target_platforms,
+        posted_within_days=days_back,
+        limit=min(200, limit * 2),
+        include_description=False,
     )
     ranked = filter_and_rank_by_relevance(cleaned_q, jobs)
     fx_rates, ghost_map, blocked_slugs = await call_storage_offload(
@@ -805,13 +824,20 @@ async def search_cards(
         ghost_sig = ghost_map.get(job.id)
         if ghost_sig is not None:
             dumped["ghost_signals"] = ghost_sig
+        elig_dict: dict[str, object] | None = None
         if job.eligibility is not None:
-            dumped["eligibility"] = {
+            elig_dict = {
                 "classification": job.eligibility.classification,
                 "objective_scope_label": job.eligibility.objective_scope_label,
                 "allowed_country_codes": job.eligibility.allowed_country_codes,
                 "excluded_country_codes": job.eligibility.excluded_country_codes,
                 "allowed_regions": job.eligibility.allowed_regions,
+                "physical_location_country": job.eligibility.physical_location_country,
+                "physical_location_country_code": job.eligibility.physical_location_country_code,
+                "global_remote_explicit": job.eligibility.global_remote_explicit,
+                "residence_restriction_confirmed": job.eligibility.residence_restriction_confirmed,
+                "hybrid_attendance_confirmed": job.eligibility.hybrid_attendance_confirmed,
+                "nigeria_eligible": job.eligibility.nigeria_eligible,
             }
         if norm_country:
             assessment = evaluate_eligibility_for_country(
@@ -821,7 +847,13 @@ async def search_cards(
                 location=job.location,
                 provider=job.provider,
             )
-            dumped["applicant_assessment"] = assessment.model_dump(mode="json")
+            assessment_dump = assessment.model_dump(mode="json")
+            dumped["applicant_assessment"] = assessment_dump
+            if elig_dict is None:
+                elig_dict = {}
+            elig_dict["applicant_assessment"] = assessment_dump
+        if elig_dict is not None:
+            dumped["eligibility"] = elig_dict
         cards.append(dumped)
 
     if sort == "salary":
@@ -976,6 +1008,8 @@ async def search(
     is_admin = verify_admin_cookie(request)
 
     async def event_generator():
+        # Flush SSE response headers immediately so Vercel Edge / browsers never reset idle streams
+        yield ": connected\n\n"
         try:
             async for event_name, event_data in orchestrator.run(
                 search_params, target_platforms, is_disconnected=request.is_disconnected
@@ -1008,8 +1042,7 @@ async def search(
     headers = {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
-        "X-Accel-Buffering": "no",  # prevents Nginx from buffering SSE
-        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",  # prevents proxies from buffering SSE
     }
 
     return StreamingResponse(event_generator(), headers=headers)

@@ -1303,6 +1303,7 @@ class CompanyBoardRegistry:
         limit: int = 50,
         raise_on_error: bool = False,
         parsed_location: Any = None,
+        include_description: bool = True,
     ) -> list[JobListing]:
         """
         Queries persistent monitored jobs matching keyword, location, remote, platform,
@@ -1319,6 +1320,7 @@ class CompanyBoardRegistry:
             limit=limit,
             raise_on_error=raise_on_error,
             parsed_location=parsed_location,
+            include_description=include_description,
         )
 
     def reconcile_missing_jobs(
