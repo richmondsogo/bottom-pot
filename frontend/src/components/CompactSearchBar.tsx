@@ -44,6 +44,7 @@ export interface CompactSearchBarProps {
   isStreaming?: boolean;
   onCancelSearch?: () => void;
   totalResults: number;
+  totalAvailable?: number | null;
   filteredCount?: number;
   onlySavedJobs?: boolean;
   mode?: 'user' | 'admin';
@@ -71,6 +72,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   isStreaming = false,
   onCancelSearch,
   totalResults,
+  totalAvailable = null,
   filteredCount,
   onlySavedJobs,
   mode = 'user',
@@ -96,6 +98,12 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   const visibleCount = filteredCount ?? totalResults;
 
   let summaryText: string;
+  const hasMoreInIndex =
+    !onlySavedJobs &&
+    !isFiltered &&
+    typeof totalAvailable === 'number' &&
+    totalAvailable > totalResults;
+
   if (onlySavedJobs) {
     summaryText = isFiltered
       ? `${filteredCount} of ${totalResults} saved ${totalResults === 1 ? 'role' : 'roles'}`
@@ -103,11 +111,15 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   } else if (!trimmedKeywords) {
     summaryText = isFiltered
       ? `${filteredCount} of ${totalResults} open ${totalResults === 1 ? 'role' : 'roles'}`
-      : `${totalResults} open ${totalResults === 1 ? 'role' : 'roles'}`;
+      : hasMoreInIndex
+        ? `${totalResults.toLocaleString()} of ${totalAvailable.toLocaleString()} open roles`
+        : `${totalResults} open ${totalResults === 1 ? 'role' : 'roles'}`;
   } else {
     summaryText = isFiltered
       ? `${filteredCount} of ${totalResults} ${totalResults === 1 ? 'role' : 'roles'} · ${trimmedKeywords}`
-      : `${totalResults} ${totalResults === 1 ? 'role' : 'roles'} · ${trimmedKeywords}`;
+      : hasMoreInIndex
+        ? `${totalResults.toLocaleString()} of ${totalAvailable.toLocaleString()} roles · ${trimmedKeywords}`
+        : `${totalResults} ${totalResults === 1 ? 'role' : 'roles'} · ${trimmedKeywords}`;
   }
 
   const scopeNotes: string[] = [];
@@ -140,10 +152,9 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
     <div
       className={`search-summary-bar ${mode === 'admin' ? 'status-strip ' : ''}${
         fullWidth ? 'shrink-0 lg:static sticky top-[var(--header-height)]' : 'sticky top-[var(--header-height)]'
-      } z-20 w-full border-b border-[var(--border-subtle)] bg-[var(--bg)] py-2.5 max-md:py-1.5 transition-colors`}
-      style={{ backdropFilter: 'none' }}
+      } z-20 w-full border-b border-[var(--border-subtle)] bg-[var(--bg)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--bg)]/80 py-2 max-md:py-1.5 transition-colors`}
     >
-      <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-3 max-md:gap-2`}>
+      <div className={`${fullWidth ? 'w-full px-4 sm:px-6' : 'page-shell'} flex flex-col gap-2.5 max-md:gap-2`}>
         {/* Primary Sticky Bar: Clear Result Context + Immediate New Search / Edit / Export */}
         <div className="flex flex-wrap items-center justify-between gap-3 max-md:flex-nowrap max-md:gap-2">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-small text-[var(--ink-muted)] min-w-0 max-md:flex-1 max-md:flex-nowrap max-md:overflow-hidden">
@@ -187,7 +198,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
               <>
                 <span
                   data-testid="results-summary-text"
-                  className="font-medium text-[var(--ink)] max-md:truncate"
+                  className="text-[13.5px] font-medium tracking-[-0.01em] tabular-nums text-[var(--ink)] max-md:truncate"
                 >
                   {summaryText}
                 </span>

@@ -71,7 +71,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
   };
 
   return (
-    <div className="cards-mobile-view flex flex-col divide-y divide-[var(--border-subtle)] pb-16" role="list" aria-label="Job postings list">
+    <div className="cards-mobile-view flex flex-col gap-1.5 pb-6" role="list" aria-label="Job postings list">
       {jobs.map((job, index) => {
           const visited = isVisited(job.apply_url || job.id);
           const isSelected = selectedJobId ? matchesJobIdentity(job, selectedJobId) : false;
@@ -86,7 +86,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
                 <div
                   data-testid="older-postings-divider"
                   role="separator"
-                  className="older-postings-divider px-3 py-2 text-[11px] font-medium text-[var(--ink-muted)] bg-[var(--surface-subtle)] uppercase tracking-wider"
+                  className="older-postings-divider my-1 px-3 py-1.5 rounded-lg text-[11.5px] font-medium text-[var(--ink-subtle)] bg-[var(--surface-subtle)]"
                 >
                   Older postings ({staleCount}) · Posted over 90 days ago
                 </div>
@@ -94,8 +94,10 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
               <div
                 role="listitem"
                 data-freshness-tier={job.freshnessTier}
-                className={`mobile-job-card py-3 px-1 flex flex-col gap-1.5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
-                  isSelected ? 'bg-[var(--surface-selected)]' : 'active:bg-[var(--surface-hover)]'
+                className={`mobile-job-card py-3.5 px-3 rounded-xl flex flex-col gap-1.5 cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+                  isSelected
+                    ? 'bg-[var(--surface-selected)] shadow-[inset_0_0_0_1px_var(--border)]'
+                    : 'hover:bg-[var(--surface-hover)]/70 active:bg-[var(--surface-hover)]'
                 }`}
                 onClick={() => onSelectJob(job)}
                 tabIndex={0}
@@ -104,9 +106,6 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
                     e.preventDefault();
                     onSelectJob(job);
                   }
-                }}
-                style={{
-                  borderLeft: isSelected ? '3px solid var(--accent)' : '3px solid transparent',
                 }}
               >
                 {/* Line 1: Company + freshness + 44x44px quick-save toggle */}
@@ -136,22 +135,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
                         data-testid="job-age-badge"
                         data-freshness-tier={job.freshnessTier}
                         dateTime={job.postingDateIso}
-                        className="inline-flex items-center text-[12px] tabular-nums shrink-0"
-                        style={
-                          job.freshnessTier === 'evergreen'
-                            ? {
-                                backgroundColor: 'var(--tag-remote-bg)',
-                                color: 'var(--tag-remote-text)',
-                              }
-                            : job.freshnessTier === 'stale'
-                              ? {
-                                  backgroundColor: 'var(--tag-hybrid-bg)',
-                                  color: 'var(--tag-hybrid-text)',
-                                }
-                              : {
-                                  color: 'var(--ink-muted)',
-                                }
-                        }
+                        className="inline-flex items-center text-[12px] tabular-nums shrink-0 text-[var(--ink-subtle)]"
                       >
                         {job.ageBadgeLabel}
                       </time>

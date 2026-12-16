@@ -71,7 +71,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   savedCount = 0,
   availableProviders,
   availableEmploymentTypes,
-  filteredCount,
   onClearFilters,
   searchInputRef,
   fullWidth = false,
@@ -92,16 +91,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   );
 
   return (
-    <div className="w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg)] py-2.5 max-md:py-2">
-      <div className={`${fullWidth ? 'w-full px-4 sm:px-7' : 'page-shell'} flex flex-col gap-2.5 max-md:gap-2`}>
+    <div className="w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg)] py-2 max-md:py-1.5">
+      <div className={`${fullWidth ? 'w-full px-4 sm:px-6' : 'page-shell'} flex flex-col gap-2`}>
         {/* Desktop: single horizontal bar via md:contents; Mobile (< md): 2 compact rows */}
-        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 md:gap-2.5">
+        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
           {/* Mobile Row 1: Filter input + compact Filters popover trigger */}
           <div className="flex items-center gap-2 w-full md:contents">
             {/* Keyword filter input */}
-            <div className={`relative flex-1 min-w-0 md:flex-1 md:min-w-[220px] ${fullWidth ? 'md:max-w-lg' : 'md:max-w-xs'} md:order-1`}>
+            <div className={`relative flex-1 min-w-0 md:flex-1 md:min-w-[200px] ${fullWidth ? 'md:max-w-[340px]' : 'md:max-w-xs'} md:order-1`}>
               <Search
-                className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[var(--ink-muted)] pointer-events-none"
+                className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-[var(--ink-subtle)] pointer-events-none"
                 aria-hidden="true"
               />
               <Input
@@ -109,7 +108,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 id="table-search-input"
                 name="tableSearch"
                 type="text"
-                className="h-9 max-md:h-11 !pl-9 !pr-8 max-md:!pr-11 text-sm bg-[var(--surface)] border-[var(--border)] text-[var(--ink)] placeholder:text-[var(--ink-subtle)] focus-visible:border-[var(--accent)] shadow-none"
+                className="h-8.5 max-md:h-11 !pl-8.5 !pr-8 max-md:!pr-11 rounded-lg text-[13.5px] bg-[var(--surface-subtle)]/80 hover:bg-[var(--surface-subtle)] border-transparent focus-visible:bg-[var(--surface)] focus-visible:border-[var(--border-strong)] text-[var(--ink)] placeholder:text-[var(--ink-subtle)] shadow-none transition-colors"
                 placeholder="Filter these results…"
                 value={tableSearch}
                 onChange={(e) => setTableSearch(e.target.value)}
@@ -137,10 +136,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 type="button"
                 id="more-filters-trigger"
                 aria-label="More filters"
-                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 max-md:gap-1.5 shrink-0 w-auto md:order-5 transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none whitespace-nowrap ${
+                className={`h-8.5 max-md:h-11 max-md:min-w-11 px-3 rounded-lg text-[13px] border inline-flex items-center justify-center md:justify-start gap-1.5 shrink-0 w-auto md:order-5 transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none whitespace-nowrap ${
                   secondaryCount > 0
                     ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                    : 'border-transparent bg-[var(--surface-subtle)]/80 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
                 <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
@@ -265,7 +264,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <SelectTrigger
                   id="workmodel-filter-trigger"
                   aria-label="Work arrangement"
-                  className="h-9 max-md:data-[size=default]:h-11 px-3 text-sm w-auto md:min-w-[144px] whitespace-nowrap"
+                  className="h-8.5 max-md:data-[size=default]:h-11 px-3 rounded-lg text-[13px] w-auto md:min-w-[136px] whitespace-nowrap border-transparent bg-[var(--surface-subtle)]/80 hover:bg-[var(--surface-hover)] shadow-none"
                 >
                   <SelectValue placeholder="All arrangements">
                     {remoteFilter === 'remote' ? (
@@ -319,10 +318,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   <SelectTrigger
                     id="eligibility-filter-trigger"
                     aria-label="Country eligibility"
-                    className={`h-9 max-md:data-[size=default]:h-11 px-3 text-sm w-auto md:min-w-[152px] whitespace-nowrap ${
+                    className={`h-8.5 max-md:data-[size=default]:h-11 px-3 rounded-lg text-[13px] w-auto md:min-w-[144px] whitespace-nowrap shadow-none ${
                       eligibilityFilter
                         ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
-                        : ''
+                        : 'border-transparent bg-[var(--surface-subtle)]/80 hover:bg-[var(--surface-hover)]'
                     }`}
                   >
                     <SelectValue placeholder="All statuses">
@@ -364,14 +363,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 role="switch"
                 aria-checked={onlySavedJobs}
                 onClick={() => setOnlySavedJobs(!onlySavedJobs)}
-                className={`h-9 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-sm border inline-flex items-center justify-center md:justify-start gap-2 shrink-0 w-auto md:order-4 whitespace-nowrap transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
+                className={`h-8.5 max-md:h-11 max-md:min-w-11 px-3 rounded-lg text-[13px] border inline-flex items-center justify-center md:justify-start gap-1.5 shrink-0 w-auto md:order-4 whitespace-nowrap transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
                   onlySavedJobs
                     ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                    : 'border-transparent bg-[var(--surface-subtle)]/80 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
                 <span
-                  className={`size-2 rounded-full inline-block ${
+                  className={`size-1.5 rounded-full inline-block ${
                     onlySavedJobs ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
                   }`}
                 />
@@ -386,17 +385,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 size="sm"
                 onClick={onClearFilters}
                 aria-label="Clear filters"
-                className="h-9 max-md:h-11 max-md:min-w-11 text-sm px-3 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0 w-auto md:order-6 whitespace-nowrap"
+                className="h-8.5 max-md:h-11 max-md:min-w-11 text-[13px] px-2.5 text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0 w-auto md:order-6 whitespace-nowrap"
               >
-                <X className="size-3.5 mr-1.5" aria-hidden="true" />
-                <span>Clear filters</span>
+                <X className="size-3.5 mr-1" aria-hidden="true" />
+                <span>Clear</span>
               </Button>
-            )}
-
-            {fullWidth && (
-              <span className="hidden lg:inline-block md:order-7 md:ml-auto text-[13px] font-mono tabular-nums text-[var(--ink-subtle)] whitespace-nowrap select-none">
-                {filteredCount} {filteredCount === 1 ? 'role' : 'roles'}
-              </span>
             )}
 
             {/* Keep sr-only selects mounted outside popover for assistive tech */}

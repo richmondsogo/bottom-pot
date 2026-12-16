@@ -47,7 +47,7 @@ interface DetailSheetProps {
 }
 
 const renderMarkdownHeading = ({ children }: { children?: React.ReactNode }) => (
-  <h4 className="font-semibold text-xs text-[var(--ink)] mt-4 mb-1.5 first:mt-0">
+  <h4 className="font-semibold text-[15px] tracking-[-0.015em] text-[var(--ink)] mt-6 mb-2 first:mt-0">
     {children}
   </h4>
 );
@@ -58,22 +58,22 @@ const markdownComponents: Components = {
   h3: renderMarkdownHeading,
   h4: renderMarkdownHeading,
   p: ({ children }) => (
-    <p className="text-small text-[var(--ink-muted)] leading-relaxed mb-2.5 last:mb-0 [text-wrap:pretty]">
+    <p className="text-[14.5px] text-[var(--ink-muted)] leading-[1.68] mb-3 last:mb-0 [text-wrap:pretty]">
       {children}
     </p>
   ),
   ul: ({ children }) => (
-    <ul className="list-disc pl-4 mb-3 space-y-1 text-small text-[var(--ink-muted)] leading-relaxed">
+    <ul className="list-disc pl-5 mb-3.5 space-y-1.5 text-[14.5px] text-[var(--ink-muted)] leading-[1.65]">
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="list-decimal pl-4 mb-3 space-y-1 text-small text-[var(--ink-muted)] leading-relaxed">
+    <ol className="list-decimal pl-5 mb-3.5 space-y-1.5 text-[14.5px] text-[var(--ink-muted)] leading-[1.65]">
       {children}
     </ol>
   ),
   li: ({ children }) => (
-    <li className="pl-0.5 text-[var(--ink-muted)] leading-relaxed">{children}</li>
+    <li className="pl-0.5 text-[var(--ink-muted)] leading-[1.65]">{children}</li>
   ),
   strong: ({ children }) => (
     <strong className="font-semibold text-[var(--ink)]">{children}</strong>
@@ -256,10 +256,11 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
       {/* Scrollable Inspector Body */}
       <div
         ref={bodyScrollRef}
-        className={`flex-1 overflow-y-auto flex flex-col gap-5 ${
-          isOverlay ? 'px-6 sm:px-7 pt-5 pb-6' : 'px-7 pt-6 pb-6'
+        className={`flex-1 overflow-y-auto ${
+          isOverlay ? 'px-6 sm:px-7 pt-5 pb-6' : 'px-8 lg:px-10 pt-8 pb-10'
         }`}
       >
+        <div className={`flex flex-col gap-6 ${isOverlay ? 'w-full' : 'max-w-[680px] mx-auto w-full'}`}>
         {/* Top Row: Company Mark + Company Name + Overlay Close Button */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -298,10 +299,12 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         </div>
 
         {/* Role Title + Inline Metadata Subtitle */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           <h2
             id={isOverlay ? 'detail-title' : 'detail-pane-title'}
-            className="text-[22px] sm:text-[24px] font-semibold leading-[1.16] tracking-[-0.028em] text-[var(--ink)]"
+            className={`${
+              isOverlay ? 'text-[22px] sm:text-[24px]' : 'text-[24px] sm:text-[28px]'
+            } font-semibold leading-[1.15] tracking-[-0.03em] text-[var(--ink)]`}
           >
             {job.displayTitle}
           </h2>
@@ -373,10 +376,12 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Open 2x2 Key Facts Strip (Zero card box) */}
+        {/* Open Key Facts Strip (Zero card box) */}
         <div
           data-testid="detail-summary-grid"
-          className="grid grid-cols-2 gap-x-6 gap-y-4 py-4 border-y border-[var(--border-subtle)]"
+          className={`grid ${
+            isOverlay ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'
+          } gap-x-6 gap-y-4 py-4 border-y border-[var(--border-subtle)]`}
         >
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">
@@ -597,14 +602,14 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </section>
           )}
 
-          {/* Application Stage Selector (always available, auto-saves on click) */}
+          {/* Application Stage Selector (Apple segmented control, auto-saves on click) */}
           {onChangeStage && (
-            <div className="flex flex-col gap-2">
-              <span className="text-[13px] font-semibold text-[var(--ink)]">
+            <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col gap-2.5">
+              <span className="text-[13px] font-medium text-[var(--ink-muted)]">
                 Application status
               </span>
               <div
-                className="flex flex-wrap items-center gap-1.5"
+                className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-xl bg-[var(--surface-subtle)] w-fit"
                 role="group"
                 aria-label="Application status"
               >
@@ -616,10 +621,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                       type="button"
                       onClick={() => onChangeStage(job, stage)}
                       aria-pressed={active}
-                      className={`h-8 max-md:h-11 max-md:min-w-11 px-3 rounded-lg text-[12.5px] border transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
+                      className={`h-8 max-md:h-10 max-md:min-w-11 px-3 rounded-lg text-[12.5px] transition-[background-color,color,box-shadow,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
                         active
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] font-medium'
-                          : 'border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
+                          ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-2xs'
+                          : 'bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
                       }`}
                     >
                       {STAGE_LABELS[stage]}
@@ -752,62 +757,75 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         </div>
           );
         })()}
+        </div>
       </div>
 
-      {/* Pinned Bottom Action Footer */}
+      {/* Pinned Bottom Action Footer (Translucent Apple Glass Layer) */}
       <div
-        className={`shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface)] flex flex-col gap-2.5 ${
-          isOverlay ? 'px-6 sm:px-7 py-4' : 'px-7 py-4'
+        className={`shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface)]/80 ${
+          isOverlay ? 'px-6 sm:px-7 py-4' : 'px-8 lg:px-10 py-3.5'
         }`}
       >
-        <Button
-          onClick={handleOpenPosting}
-          className="w-full h-11 rounded-full font-semibold text-[14.5px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer"
-          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
+        <div
+          className={
+            isOverlay
+              ? 'flex flex-col gap-2.5'
+              : 'max-w-[680px] mx-auto w-full flex items-center gap-2.5'
+          }
         >
-          <span>Open employer listing</span>
-          <ExternalLink className="size-4 ml-2" aria-hidden="true" />
-        </Button>
+          <Button
+            onClick={handleOpenPosting}
+            className={`${
+              isOverlay ? 'w-full h-11' : 'h-10 px-5 shrink-0'
+            } rounded-full font-semibold text-[14px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer`}
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
+          >
+            <span>Open employer listing</span>
+            <ExternalLink className="size-4 ml-2" aria-hidden="true" />
+          </Button>
 
-        <div className="flex items-center gap-2">
-          {onToggleSave && (
+          <div className={isOverlay ? 'flex items-center gap-2' : 'flex items-center gap-2 ml-auto'}>
+            {onToggleSave && (
+              <Button
+                variant="outline"
+                onClick={() => onToggleSave(job)}
+                aria-pressed={isSaved}
+                aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
+                title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
+                className={`${
+                  isOverlay ? 'flex-1 h-10 max-md:h-11' : 'h-10'
+                } px-4 rounded-full border text-[13.5px] font-medium transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer ${
+                  isSaved
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] hover:opacity-95'
+                    : 'border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
+                }`}
+              >
+                <Bookmark
+                  className={`size-4 mr-1.5 ${
+                    isSaved
+                      ? 'fill-[var(--neon-text)] text-[var(--neon-text)]'
+                      : 'text-[var(--ink-muted)]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{isSaved ? 'Saved' : 'Save'}</span>
+              </Button>
+            )}
+
             <Button
               variant="outline"
-              onClick={() => onToggleSave(job)}
-              aria-pressed={isSaved}
-              aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
-              title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
-              className={`flex-1 h-10 max-md:h-11 px-3.5 rounded-full border text-[13.5px] font-medium cursor-pointer ${
-                isSaved
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] hover:opacity-95'
-                  : 'border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
-              }`}
+              onClick={handleCopyLink}
+              className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-full border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] transition-[background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
+              title="Copy listing link"
+              aria-label="Copy listing link"
             >
-              <Bookmark
-                className={`size-4 mr-1.5 ${
-                  isSaved
-                    ? 'fill-[var(--neon-text)] text-[var(--neon-text)]'
-                    : 'text-[var(--ink-muted)]'
-                }`}
-                aria-hidden="true"
-              />
-              <span>{isSaved ? 'Remove from shortlist' : 'Save to shortlist'}</span>
+              {copied ? (
+                <Check className="size-4 text-[var(--neon-text)]" />
+              ) : (
+                <Copy className="size-4 text-[var(--ink-muted)]" />
+              )}
             </Button>
-          )}
-
-          <Button
-            variant="outline"
-            onClick={handleCopyLink}
-            className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-full border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer"
-            title="Copy listing link"
-            aria-label="Copy listing link"
-          >
-            {copied ? (
-              <Check className="size-4 text-[var(--neon-text)]" />
-            ) : (
-              <Copy className="size-4 text-[var(--ink-muted)]" />
-            )}
-          </Button>
+          </div>
         </div>
       </div>
     </>

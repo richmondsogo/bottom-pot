@@ -77,7 +77,7 @@ export const CountryCombobox: React.FC<CountryComboboxProps> = ({
             pill
               ? 'h-10 max-md:h-11 w-full rounded-[10px] border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--border-strong)] px-3.5 font-medium tracking-[-0.008em]'
               : compact
-                ? 'h-9 max-md:h-11 w-auto md:min-w-[205px] whitespace-nowrap rounded-md border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] px-3'
+                ? 'h-8.5 max-md:h-11 w-auto md:min-w-[196px] whitespace-nowrap rounded-lg text-[13px] border-transparent bg-[var(--surface-subtle)]/80 hover:bg-[var(--surface-hover)] px-3'
                 : `h-10 max-md:h-11 sm:h-9 w-full rounded-md border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] px-3${
                     flushMobile
                       ? ' max-md:border-0 max-md:bg-transparent max-md:px-0 max-md:rounded-none max-md:hover:bg-transparent max-md:text-[15px] max-md:focus-visible:ring-0 max-md:focus-visible:outline-2 max-md:focus-visible:outline-[var(--accent)] max-md:focus-visible:outline-offset-2'

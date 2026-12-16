@@ -290,6 +290,164 @@ const ResultRow = React.memo<ResultRowProps>(
 
 ResultRow.displayName = 'ResultRow';
 
+function renderInlineWorkModel(model: string | null | undefined) {
+  const kind = normalizeWorkModelKind(model);
+  const label = formatWorkModelLabel(model);
+  if (!kind || !label) {
+    return (
+      <span
+        data-testid="work-model-not-stated"
+        className="text-[12px] text-[var(--ink-subtle)]"
+      >
+        Not stated
+      </span>
+    );
+  }
+  if (kind === 'remote') {
+    return <span className="text-[12.5px] font-medium text-[var(--neon-text)]">{label}</span>;
+  }
+  if (kind === 'hybrid') {
+    return <span className="text-[12.5px] font-medium text-[var(--ink)]">{label}</span>;
+  }
+  return <span className="text-[12.5px] text-[var(--ink-muted)]">{label}</span>;
+}
+
+const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
+  ({ job, visited, isSelected, savedEntry, isKeyboardActive, mode, onSelectJob }) => {
+    const eligibilityLine = getEligibilityLine(job);
+    const salaryParts = formatSalaryParts(job.salary);
+    const hasLocation = Boolean(job.displayLocation && job.displayLocation !== '—');
+    const ageTooltip =
+      job.last_verified_at && !Number.isNaN(Date.parse(job.last_verified_at))
+        ? `Posted ${job.postingDateFull || job.displayPostedDate} · Last checked ${new Date(
+            job.last_verified_at
+          ).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+        : `Posted ${job.postingDateFull || job.displayPostedDate}`;
+
+    return (
+      <div
+        role="listitem"
+        data-testid="master-job-item"
+        data-freshness-tier={job.freshnessTier}
+        onClick={() => onSelectJob(job)}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelectJob(job);
+          }
+        }}
+        className={`job-row bp-row-virtual group rounded-xl px-3.5 py-3 flex flex-col gap-1 cursor-pointer select-none transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.992] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+          isSelected
+            ? 'bg-[var(--surface-selected)] shadow-[inset_0_0_0_1px_var(--border)]'
+            : 'hover:bg-[var(--surface-hover)]/75'
+        } ${
+          isKeyboardActive
+            ? 'keyboard-active outline-2 outline-[var(--accent)] outline-offset-[-2px]'
+            : ''
+        }`}
+      >
+        {/* Row 1: Company mark + name + age */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <CompanyMark
+              company={job.company}
+              logoUrl={job.company_logo_url}
+              companyDomain={job.company_domain}
+              size="sm"
+            />
+            <span
+              className={`text-[13px] font-medium text-[var(--ink-muted)] truncate ${
+                job.companyIsModified
+                  ? 'underline decoration-dotted decoration-[var(--ink-subtle)] underline-offset-2'
+                  : ''
+              }`}
+              title={job.companyIsModified ? `Listed as: ${job.rawCompany}` : job.company}
+            >
+              {job.displayCompany}
+            </span>
+            {savedEntry && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-[var(--surface-subtle)] text-[var(--ink)] shrink-0">
+                {STAGE_LABELS[savedEntry.stage]}
+              </span>
+            )}
+            {mode === 'admin' && (
+              <span
+                className="font-mono text-[11px] text-[var(--ink-subtle)] lowercase truncate"
+                title={`Source: ${job.provider}`}
+              >
+                {job.provider || 'ats'}
+              </span>
+            )}
+          </div>
+          <span
+            data-testid="job-age-badge"
+            data-freshness-tier={job.freshnessTier}
+            title={ageTooltip}
+            className="text-[12px] tabular-nums text-[var(--ink-subtle)] shrink-0"
+          >
+            {job.ageBadgeLabel}
+          </span>
+        </div>
+
+        {/* Row 2: Role title */}
+        <div
+          className={`text-[14.5px] font-semibold tracking-[-0.015em] leading-[1.3] line-clamp-2 ${
+            visited ? 'title-visited' : 'text-[var(--ink)]'
+          }`}
+          title={job.title}
+        >
+          {job.displayTitle}
+        </div>
+
+        {/* Row 3: Scannable inline facts (Work model · Location · Salary) */}
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-[var(--ink-muted)] leading-snug pt-0.5">
+          {renderInlineWorkModel(job.work_model)}
+          {hasLocation && (
+            <>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">
+                ·
+              </span>
+              <span className="truncate max-w-[230px]" title={job.location || undefined}>
+                {job.displayLocation}
+              </span>
+            </>
+          )}
+          {salaryParts && (
+            <>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">
+                ·
+              </span>
+              <span
+                data-testid="salary-cell"
+                className="font-medium tabular-nums text-[var(--ink)]"
+                title={salaryParts.full}
+              >
+                {salaryParts.range}
+                {salaryParts.period ? ` ${salaryParts.period}` : ''}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Row 4 (optional): Eligibility line */}
+        {eligibilityLine && (
+          <div
+            className={`text-[12px] leading-tight truncate pt-0.5 ${
+              eligibilityLine.tooltip ? 'cursor-help ' : ''
+            }${eligibilityLine.toneClass}`}
+            title={eligibilityLine.tooltip || undefined}
+          >
+            {eligibilityLine.text}
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+
+MasterListItem.displayName = 'MasterListItem';
+
 export const ResultsTable: React.FC<ResultsTableProps> = ({
   jobs,
   sortField,
@@ -327,6 +485,102 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     if (sortField !== field) return 'none';
     return sortAsc ? 'ascending' : 'descending';
   };
+
+  if (splitPane) {
+    const sortOptions: Array<{ field: SortField; label: string }> = [
+      { field: null, label: 'Relevant' },
+      { field: 'date', label: 'Newest' },
+      ...(showSalary ? [{ field: 'salary' as SortField, label: 'Salary' }] : []),
+      { field: 'company', label: 'Company' },
+    ];
+
+    return (
+      <div className="w-full pb-4">
+        <select
+          id="sort-select"
+          name="sortField"
+          value={sortField || 'default'}
+          onChange={(e) => {
+            const val = e.target.value;
+            onSort(val === 'default' ? null : (val as SortField));
+          }}
+          aria-label="Sort job results"
+          className="sr-only"
+        >
+          <option value="default">Default order</option>
+          <option value="date">Date posted</option>
+          <option value="title">Role title</option>
+          <option value="company">Company</option>
+          <option value="salary">Salary</option>
+        </select>
+
+        {/* Quiet Apple-style translucent sort bar */}
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-2 bg-[var(--bg)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--bg)]/80 border-b border-[var(--border-subtle)]">
+          <span className="text-[12px] text-[var(--ink-subtle)] select-none">Sort</span>
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--surface-subtle)]/90" role="group" aria-label="Sort roles">
+            {sortOptions.map((opt) => {
+              const isActive = sortField === opt.field;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => onSort(opt.field)}
+                  aria-pressed={isActive}
+                  className={`h-6.5 px-2.5 rounded-md text-[12px] inline-flex items-center gap-1 cursor-pointer select-none transition-[background-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none ${
+                    isActive
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-2xs'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {isActive && opt.field !== null && (
+                    sortAsc ? (
+                      <ArrowUp className="size-3 text-[var(--ink-muted)]" aria-hidden="true" />
+                    ) : (
+                      <ArrowDown className="size-3 text-[var(--ink-muted)]" aria-hidden="true" />
+                    )
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Breathable tactile Master-Detail job list */}
+        <div className="px-2.5 py-2 flex flex-col gap-1" role="list" aria-label="Job search results">
+          {jobs.map((job, index) => {
+            const visited = isVisited(job.apply_url || job.id);
+            const isSelected = selectedJobId ? matchesJobIdentity(job, selectedJobId) : false;
+            const savedEntry = savedJobsMap ? findSavedJobEntry(job, savedJobsMap) : null;
+            const isKeyboardActive = activeRowIndex === index;
+
+            return (
+              <React.Fragment key={job.id}>
+                {index === firstStaleIndex && staleCount > 0 && (
+                  <div
+                    data-testid="older-postings-divider"
+                    role="separator"
+                    className="older-postings-divider mx-1 my-2 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-[var(--ink-subtle)] bg-[var(--surface-subtle)]"
+                  >
+                    Older postings ({staleCount}) · Posted over 90 days ago
+                  </div>
+                )}
+                <MasterListItem
+                  job={job}
+                  visited={visited}
+                  isSelected={isSelected}
+                  savedEntry={savedEntry}
+                  isKeyboardActive={isKeyboardActive}
+                  mode={mode}
+                  onSelectJob={onSelectJob}
+                />
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`w-full ${splitPane ? 'pb-4' : 'pb-20'} overflow-x-auto`}>
