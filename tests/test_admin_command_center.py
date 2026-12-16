@@ -174,6 +174,79 @@ def test_admin_jobs_inspector_status_requeue_and_company_backfill(monkeypatch, t
     assert req_res.json()["enrichment_state"] == "hydrated"
 
 
+def test_admin_multi_facet_sql_filters_pagination_and_batch_actions(monkeypatch, tmp_path):
+    registry = CompanyBoardRegistry(db_path=str(tmp_path / "admin_filters.sqlite"))
+    j_stripe_remote = _sample_job(
+        "gh:stripe:1", company="Stripe", company_slug="stripe", title="Senior Frontend Engineer"
+    )
+    j_stripe_remote.location = "Lagos, Nigeria"
+    j_stripe_remote.work_model = "remote"
+
+    j_stripe_intern = _sample_job(
+        "gh:stripe:2", company="Stripe", company_slug="stripe", title="Frontend Intern"
+    )
+    j_stripe_intern.location = "Dublin, Ireland"
+    j_stripe_intern.work_model = "onsite"
+
+    # Different company mentioning "Stripe" in its title (must NOT match company=Stripe!)
+    j_other = _sample_job(
+        "lv:acme:3", company="Acme Corp", company_slug="acme-corp", title="Stripe Payments Integrator", provider="lever"
+    )
+    j_other.location = "London, UK"
+    j_other.work_model = "hybrid"
+
+    for j in (j_stripe_remote, j_stripe_intern, j_other):
+        assert registry.upsert_monitored_job(j)
+
+    monkeypatch.setattr(api_main, "board_registry", registry)
+    cookies = _admin_cookies(monkeypatch)
+
+    # Exact company filter isolates Stripe without pulling Acme's "Stripe Payments Integrator"
+    co_res = client.get("/api/admin/jobs?company=Stripe", cookies=cookies)
+    assert co_res.status_code == 200
+    assert co_res.json()["total_count"] == 2
+    assert {j["job_id"] for j in co_res.json()["jobs"]} == {"gh:stripe:1", "gh:stripe:2"}
+
+    # Composable company + multi-token q with -exclusion + work_model + location
+    combo = client.get("/api/admin/jobs?company=Stripe&q=frontend+lagos+-intern&work_model=remote", cookies=cookies)
+    assert combo.status_code == 200
+    assert combo.json()["total_count"] == 1
+    assert combo.json()["jobs"][0]["job_id"] == "gh:stripe:1"
+
+    # Work model alias in_person matches onsite
+    onsite_res = client.get("/api/admin/jobs?work_model=in_person", cookies=cookies)
+    assert onsite_res.status_code == 200
+    assert onsite_res.json()["total_count"] == 1
+    assert onsite_res.json()["jobs"][0]["job_id"] == "gh:stripe:2"
+
+    # Real offset/limit pagination with total_count
+    p1 = client.get("/api/admin/jobs?limit=2&offset=0&sort=company", cookies=cookies).json()
+    p2 = client.get("/api/admin/jobs?limit=2&offset=2&sort=company", cookies=cookies).json()
+    assert p1["total_count"] == 3
+    assert len(p1["jobs"]) == 2
+    assert len(p2["jobs"]) == 1
+    assert {j["job_id"] for j in p1["jobs"] + p2["jobs"]} == {"gh:stripe:1", "gh:stripe:2", "lv:acme:3"}
+
+    # Batch hide -> verify closed -> batch restore
+    batch_hide = client.post(
+        "/api/admin/jobs/batch",
+        json={"job_ids": ["gh:stripe:1", "gh:stripe:2"], "action": "hide"},
+        cookies=cookies,
+    )
+    assert batch_hide.status_code == 200
+    assert batch_hide.json()["updated"] == 2
+    assert client.get("/api/admin/jobs?status=closed", cookies=cookies).json()["total_count"] == 2
+
+    batch_requeue = client.post(
+        "/api/admin/jobs/batch",
+        json={"job_ids": ["gh:stripe:1"], "action": "requeue"},
+        cookies=cookies,
+    )
+    assert batch_requeue.status_code == 200
+    assert batch_requeue.json()["updated"] == 1
+    assert client.get("/api/admin/jobs?enrichment_state=hydrated", cookies=cookies).json()["total_count"] == 1
+
+
 def test_admin_runtime_config_cache_flush_and_fx_rates(monkeypatch, tmp_path):
     registry = CompanyBoardRegistry(db_path=str(tmp_path / "admin_cfg.sqlite"))
     with registry._get_connection() as conn:

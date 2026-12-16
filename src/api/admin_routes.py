@@ -20,11 +20,12 @@ from src.monitoring.observability_digest import (
 )
 from src.storage.admin_ops_store import (
     backfill_companies_from_monitored_jobs,
+    batch_update_admin_jobs,
     get_admin_fx_rates,
     get_admin_job_detail,
     list_admin_audit_log,
-    list_admin_boards,
-    list_admin_jobs,
+    query_admin_boards,
+    query_admin_jobs,
     record_admin_action,
     requeue_job_for_enrichment,
     update_admin_board_status,
@@ -76,6 +77,11 @@ class BoardCreateRequest(BaseModel):
 
 class JobStatusUpdateRequest(BaseModel):
     status: str = Field(..., pattern="^(active|closed|flagged_review)$")
+
+
+class JobBatchActionRequest(BaseModel):
+    job_ids: list[str] = Field(..., min_length=1, max_length=100)
+    action: str = Field(..., pattern="^(hide|restore|requeue)$")
 
 
 class AdminRuntimeConfigPatch(BaseModel):
@@ -476,20 +482,35 @@ async def admin_push_index_url(request: Request, body: PushIndexRequest):
 @router.get("/api/admin/boards")
 async def admin_get_boards(
     request: Request,
-    q: Optional[str] = Query(None, max_length=100),
+    q: Optional[str] = Query(None, max_length=120),
     status: Optional[str] = Query(None, max_length=24),
     provider: Optional[str] = Query(None, max_length=40),
-    limit: int = Query(150, ge=1, le=300),
+    sort: Optional[str] = Query("failures", max_length=24),
+    limit: int = Query(100, ge=1, le=300),
+    offset: int = Query(0, ge=0, le=50000),
 ):
     _require_admin(request)
     registry = _get_registry()
 
     def _load():
         with registry._get_connection() as conn:
-            return list_admin_boards(conn, q=q, status=status, provider=provider, limit=limit)
+            return query_admin_boards(
+                conn,
+                q=q,
+                status=status,
+                provider=provider,
+                sort=sort,
+                limit=limit,
+                offset=offset,
+            )
 
-    boards = await call_storage_offload(registry, _load)
-    return {"count": len(boards), "boards": boards}
+    res = await call_storage_offload(registry, _load)
+    return {
+        "count": len(res["boards"]),
+        "total_count": res["total_count"],
+        "counts": res["counts"],
+        "boards": res["boards"],
+    }
 
 
 @router.post("/api/admin/boards", status_code=201)
@@ -553,20 +574,62 @@ async def admin_update_board_status(request: Request, board_id: int, body: Board
 @router.get("/api/admin/jobs")
 async def admin_get_jobs(
     request: Request,
-    q: Optional[str] = Query(None, max_length=120),
+    q: Optional[str] = Query(None, max_length=160),
+    company: Optional[str] = Query(None, max_length=120),
     status: Optional[str] = Query("all", max_length=32),
     provider: Optional[str] = Query(None, max_length=40),
-    limit: int = Query(60, ge=1, le=150),
+    work_model: Optional[str] = Query(None, max_length=24),
+    enrichment_state: Optional[str] = Query(None, max_length=24),
+    sort: Optional[str] = Query("checked", max_length=24),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=500000),
 ):
     _require_admin(request)
     registry = _get_registry()
 
     def _load():
         with registry._get_connection() as conn:
-            return list_admin_jobs(conn, q=q, status=status, provider=provider, limit=limit)
+            return query_admin_jobs(
+                conn,
+                q=q,
+                company=company,
+                status=status,
+                provider=provider,
+                work_model=work_model,
+                enrichment_state=enrichment_state,
+                sort=sort,
+                limit=limit,
+                offset=offset,
+            )
 
-    jobs = await call_storage_offload(registry, _load)
-    return {"count": len(jobs), "jobs": jobs}
+    res = await call_storage_offload(registry, _load)
+    return {
+        "count": len(res["jobs"]),
+        "total_count": res["total_count"],
+        "limit": limit,
+        "offset": offset,
+        "jobs": res["jobs"],
+    }
+
+
+@router.post("/api/admin/jobs/batch")
+async def admin_batch_jobs(request: Request, body: JobBatchActionRequest):
+    _require_admin(request)
+    registry = _get_registry()
+
+    def _mutate():
+        with registry._get_connection() as conn:
+            updated = batch_update_admin_jobs(conn, body.job_ids, action=body.action)
+            record_admin_action(
+                conn,
+                action=f"job_batch_{body.action}",
+                target=f"{len(body.job_ids)} jobs",
+                summary=f"Applied {body.action} to {updated} listings",
+            )
+            return updated
+
+    updated = await call_storage_offload(registry, _mutate)
+    return {"ok": True, "action": body.action, "updated": updated}
 
 
 @router.get("/api/admin/jobs/{job_id:path}/detail")
