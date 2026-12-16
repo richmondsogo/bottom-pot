@@ -30,6 +30,7 @@ interface AdminBoardsSectionProps {
   onSearch: () => void;
   onBoardAction: (boardId: number, action: 'reset_failures' | 'force_due' | 'pause' | 'resume') => void;
   onAddBoard: (provider: string, token: string, companyName: string) => Promise<boolean>;
+  onViewBoardJobs?: (board: BoardRow) => void;
 }
 
 export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
@@ -42,6 +43,7 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
   onSearch,
   onBoardAction,
   onAddBoard,
+  onViewBoardJobs,
 }) => {
   const [showAdd, setShowAdd] = useState(false);
   const [newProvider, setNewProvider] = useState('greenhouse');
@@ -200,14 +202,24 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
                 boards.map((b) => {
                   const paused = b.verification_status === 'rejected';
                   return (
-                    <tr key={b.id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                    <tr
+                      key={b.id}
+                      onClick={() => onViewBoardJobs?.(b)}
+                      className="group cursor-pointer hover:bg-[var(--surface-hover)]/55 transition-colors"
+                    >
                       <td className="py-4 pr-6">
-                        <div className="text-[15px] font-medium text-[var(--ink)]">
+                        <div className="text-[15px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                           {b.company_name || b.board_token}
                         </div>
-                        <div className="font-mono text-[13px] text-[var(--ink-subtle)] mt-0.5">
+                        <a
+                          href={b.board_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-mono text-[13px] text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:underline underline-offset-4 mt-0.5 inline-block"
+                        >
                           {b.board_token}
-                        </div>
+                        </a>
                       </td>
                       <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">{b.ats_provider}</td>
                       <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
@@ -234,7 +246,10 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
                       >
                         {paused ? 'Paused' : b.is_due ? 'Due' : 'Healthy'}
                       </td>
-                      <td className="py-4 text-right whitespace-nowrap space-x-4">
+                      <td
+                        className="py-4 text-right whitespace-nowrap space-x-4"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           disabled={busyKey === `board:${b.id}`}
@@ -277,11 +292,15 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
 interface AdminJobsSectionProps {
   jobs: AdminJobRow[];
   jobQuery: string;
+  jobProvider?: string;
   jobStatus: 'all' | 'active' | 'flagged_review' | 'closed';
   busyKey: string | null;
   onChangeQuery: (q: string) => void;
   onChangeStatus: (s: 'all' | 'active' | 'flagged_review' | 'closed') => void;
   onSearch: () => void;
+  onFilterCompany?: (company: string) => void;
+  onFilterProvider?: (provider: string) => void;
+  onClearFilters?: () => void;
   onSetJobStatus: (jobId: string, status: 'active' | 'closed' | 'flagged_review') => void;
   onRequeueJob: (jobId: string) => void;
 }
@@ -289,11 +308,15 @@ interface AdminJobsSectionProps {
 export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
   jobs,
   jobQuery,
+  jobProvider = '',
   jobStatus,
   busyKey,
   onChangeQuery,
   onChangeStatus,
   onSearch,
+  onFilterCompany,
+  onFilterProvider,
+  onClearFilters,
   onSetJobStatus,
   onRequeueJob,
 }) => {
@@ -375,6 +398,33 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
           </form>
         </div>
 
+        {(jobProvider || jobQuery.trim()) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-[13.5px] text-[var(--ink-muted)]">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="tabular-nums">{jobs.length} matching listings</span>
+              {jobProvider && (
+                <span>
+                  · Source: <strong className="font-medium text-[var(--ink)]">{jobProvider}</strong>
+                </span>
+              )}
+              {jobQuery.trim() && (
+                <span>
+                  · Query: <strong className="font-medium text-[var(--ink)]">{jobQuery.trim()}</strong>
+                </span>
+              )}
+            </div>
+            {onClearFilters && (
+              <button
+                type="button"
+                onClick={onClearFilters}
+                className="text-[13.5px] font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -396,14 +446,49 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                 </tr>
               ) : (
                 jobs.map((j) => (
-                  <tr key={j.job_id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                  <tr
+                    key={j.job_id}
+                    onClick={() => void openInspector(j.job_id)}
+                    className="group cursor-pointer hover:bg-[var(--surface-hover)]/55 transition-colors"
+                  >
                     <td className="py-4 pr-6 max-w-[320px]">
-                      <div className="text-[15px] font-medium text-[var(--ink)] truncate">{j.title}</div>
+                      <div className="text-[15px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors truncate">
+                        {j.title}
+                      </div>
                       <div className="text-[13.5px] text-[var(--ink-muted)] truncate mt-0.5">
-                        {j.company} {j.location ? `· ${j.location}` : ''}
+                        {onFilterCompany ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onFilterCompany(j.company);
+                            }}
+                            className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
+                          >
+                            {j.company}
+                          </button>
+                        ) : (
+                          j.company
+                        )}
+                        {j.location ? ` · ${j.location}` : ''}
                       </div>
                     </td>
-                    <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">{j.provider}</td>
+                    <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">
+                      {onFilterProvider ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onFilterProvider(j.provider);
+                          }}
+                          className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
+                        >
+                          {j.provider}
+                        </button>
+                      ) : (
+                        j.provider
+                      )}
+                    </td>
                     <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)] whitespace-nowrap">
                       {j.eligibility}
                       {j.llm_checked ? ' · AI' : ''}
@@ -422,7 +507,10 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                     >
                       {j.status.replace('_', ' ')}
                     </td>
-                    <td className="py-4 text-right whitespace-nowrap space-x-4">
+                    <td
+                      className="py-4 text-right whitespace-nowrap space-x-4"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         onClick={() => void openInspector(j.job_id)}
@@ -475,7 +563,22 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                 </h2>
                 {inspectDetail && (
                   <p className="text-[13.5px] text-[var(--ink-muted)] font-mono mt-1.5 break-all">
-                    {inspectDetail.company} · {inspectDetail.job_id}
+                    {onFilterCompany ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const co = inspectDetail.company;
+                          setInspectDetail(null);
+                          onFilterCompany(co);
+                        }}
+                        className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
+                      >
+                        {inspectDetail.company}
+                      </button>
+                    ) : (
+                      inspectDetail.company
+                    )}{' '}
+                    · {inspectDetail.job_id}
                   </p>
                 )}
               </div>
