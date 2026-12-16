@@ -111,7 +111,9 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     id: string;
     description?: string | null;
     requirements?: string | null;
+    failed?: boolean;
   } | null>(null);
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
   const sheetRef = useRef<HTMLDivElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -126,29 +128,52 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     }
     let active = true;
     const params = applicantCountry ? `?applicant_country=${encodeURIComponent(applicantCountry)}` : '';
-    fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}${params}`), {
-      headers: { Accept: 'application/json' },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active) return;
-        const entry = {
-          description: data && typeof data.description === 'string' ? data.description : null,
-          requirements: data && typeof data.requirements === 'string' ? data.requirements : null,
-        };
-        jobDetailCache.set(jobId, entry);
-        setHydratedDetail({ id: jobId, ...entry });
-      })
-      .catch(() => {
-        if (!active) return;
-        const emptyEntry = { description: null, requirements: null };
-        jobDetailCache.set(jobId, emptyEntry);
-        setHydratedDetail({ id: jobId, ...emptyEntry });
-      });
+    const detailUrl = apiUrl(`/api/jobs/${encodeURIComponent(jobId)}${params}`);
+
+    const loadWithRetry = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(detailUrl, { headers: { Accept: 'application/json' } });
+          if (!active) return;
+          if (!res.ok) {
+            if (res.status === 404 || res.status === 410) {
+              const emptyEntry = { description: null, requirements: null };
+              jobDetailCache.set(jobId, emptyEntry);
+              setHydratedDetail({ id: jobId, ...emptyEntry });
+              return;
+            }
+            if (attempt === 0) {
+              await new Promise((r) => window.setTimeout(r, 500));
+              continue;
+            }
+            setHydratedDetail({ id: jobId, description: null, requirements: null, failed: true });
+            return;
+          }
+          const data = await res.json();
+          if (!active) return;
+          const entry = {
+            description: data && typeof data.description === 'string' ? data.description : null,
+            requirements: data && typeof data.requirements === 'string' ? data.requirements : null,
+          };
+          jobDetailCache.set(jobId, entry);
+          setHydratedDetail({ id: jobId, ...entry });
+          return;
+        } catch {
+          if (!active) return;
+          if (attempt === 0) {
+            await new Promise((r) => window.setTimeout(r, 500));
+            continue;
+          }
+          setHydratedDetail({ id: jobId, description: null, requirements: null, failed: true });
+        }
+      }
+    };
+
+    void loadWithRetry();
     return () => {
       active = false;
     };
-  }, [job?.id, job?.description, job?.requirements, applicantCountry]);
+  }, [job?.id, job?.description, job?.requirements, applicantCountry, detailRetryNonce]);
 
   useEffect(() => {
     if (bodyScrollRef.current) {
@@ -458,10 +483,27 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           )}
 
           {!isHydrating && !resolvedDescription && !resolvedRequirements && (
-            <p className="text-small text-[var(--ink-muted)] leading-relaxed">
-              The full job details aren&apos;t available here. Open the employer listing to read the
-              complete posting.
-            </p>
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-small text-[var(--ink-muted)] leading-relaxed">
+                {hydratedDetail?.id === job.id && hydratedDetail.failed
+                  ? 'Connection dropped while loading full job details.'
+                  : "The full job details aren't available here. Open the employer listing to read the complete posting."}
+              </p>
+              {hydratedDetail?.id === job.id && hydratedDetail.failed && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setHydratedDetail(null);
+                    setDetailRetryNonce((n) => n + 1);
+                  }}
+                  className="-ml-2.5 text-xs cursor-pointer"
+                >
+                  Retry loading details
+                </Button>
+              )}
+            </div>
           )}
 
           {(job.displayEligibility || applicantCountry) && (
