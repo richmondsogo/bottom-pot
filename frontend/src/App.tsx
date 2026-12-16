@@ -293,6 +293,9 @@ export function App() {
           rawResults: JobListing[];
           metrics: DoneMetrics | null;
           savedAt: number;
+          totalAvailable?: number | null;
+          hasMore?: boolean;
+          cardsQuery?: string | null;
         };
       }
     } catch {
@@ -338,6 +341,12 @@ export function App() {
   const [savedTimestamp, setSavedTimestamp] = useState<number | null>(
     () => savedResultsData?.savedAt || null
   );
+  const [totalAvailable, setTotalAvailable] = useState<number | null>(
+    () => (typeof savedResultsData?.totalAvailable === 'number' ? savedResultsData.totalAvailable : null)
+  );
+  const [hasMore, setHasMore] = useState<boolean>(() => Boolean(savedResultsData?.hasMore));
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const lastCardsQueryRef = useRef<string | null>(savedResultsData?.cardsQuery ?? null);
 
   // Screen state: 'form' | 'loading' | 'delivery' | 'error'
   const [screen, setScreen] = useState<'form' | 'loading' | 'delivery' | 'error'>(() => {
@@ -472,13 +481,18 @@ export function App() {
   }, [screen]);
 
   // Persist results safely
-  const persistResults = (results: JobListing[], currentMetrics: DoneMetrics | null) => {
+  const persistResults = (
+    results: JobListing[],
+    currentMetrics: DoneMetrics | null,
+    pagination?: { totalAvailable: number | null; hasMore: boolean; cardsQuery: string | null }
+  ) => {
     try {
       const timestamp = Date.now();
       const payload = JSON.stringify({
         rawResults: results,
         metrics: currentMetrics,
         savedAt: timestamp,
+        ...(pagination ?? {}),
       });
       if (payload.length <= 3 * 1024 * 1024) {
         localStorage.setItem('bp.savedResults', payload);
@@ -504,6 +518,9 @@ export function App() {
     setSavedTimestamp(null);
     setRawResults([]);
     setMetrics(null);
+    setTotalAvailable(null);
+    setHasMore(false);
+    lastCardsQueryRef.current = null;
     setSelectedJob(null);
     switchScreen('form');
 
@@ -809,6 +826,10 @@ export function App() {
     setRecentSearches(recordRecentSearch(paramsToUse));
     setRawResults([]);
     setMetrics(null);
+    setTotalAvailable(null);
+    setHasMore(false);
+    setIsLoadingMore(false);
+    lastCardsQueryRef.current = null;
     setSelectedJob(null);
     setTableSearch('');
     setProviderFilter('');
@@ -893,8 +914,10 @@ export function App() {
     try {
       // Fast-first slim gzipped JSON path for public /app searches (low-network safe, CDN-cached, ~6 KB)
       if (!isAdminRoute) {
+        const baseCardsQuery = queryParams.toString();
         const cardsParams = new URLSearchParams(queryParams);
-        cardsParams.set('limit', '80');
+        cardsParams.set('limit', '50');
+        cardsParams.set('offset', '0');
         const cardsUrl = apiUrl(`/api/search/cards?${cardsParams.toString()}`);
 
         let cardsResponse: Response | null = null;
@@ -926,19 +949,31 @@ export function App() {
           if (cardsResponse.ok) {
             const payload = (await cardsResponse.json()) as {
               count?: number;
+              total_count?: number;
+              has_more?: boolean;
               jobs?: JobListing[];
             };
             const fastJobs = Array.isArray(payload.jobs) ? payload.jobs : [];
             if (fastJobs.length > 0) {
+              const totalCount =
+                typeof payload.total_count === 'number' ? payload.total_count : fastJobs.length;
+              const moreAvailable = Boolean(payload.has_more);
               accumulatedResults = fastJobs;
               finalMetrics = {
                 total: fastJobs.length,
                 cached: true,
                 partial: false,
               };
+              lastCardsQueryRef.current = baseCardsQuery;
+              setTotalAvailable(totalCount);
+              setHasMore(moreAvailable);
               setRawResults(fastJobs);
               setMetrics(finalMetrics);
-              persistResults(fastJobs, finalMetrics);
+              persistResults(fastJobs, finalMetrics, {
+                totalAvailable: totalCount,
+                hasMore: moreAvailable,
+                cardsQuery: baseCardsQuery,
+              });
               setIsStreaming(false);
               switchScreen('delivery');
               return;
@@ -1044,6 +1079,64 @@ export function App() {
     } finally {
       setIsStreaming(false);
       abortControllerRef.current = null;
+    }
+  };
+
+  const handleLoadMore = async () => {
+    if (isLoadingMore || !hasMore || !lastCardsQueryRef.current) return;
+    setIsLoadingMore(true);
+    try {
+      const nextParams = new URLSearchParams(lastCardsQueryRef.current);
+      nextParams.set('limit', '50');
+      nextParams.set('offset', String(rawResults.length));
+      const url = apiUrl(`/api/search/cards?${nextParams.toString()}`);
+
+      let res: Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await fetch(url, {
+            credentials: apiCredentials(),
+            headers: { Accept: 'application/json' },
+          });
+          if (res.ok || res.status === 429) break;
+        } catch {
+          if (attempt === 1) break;
+          await new Promise((r) => window.setTimeout(r, 450));
+        }
+      }
+
+      if (!res || !res.ok) {
+        toast.error('Could not load more roles. Please try again.');
+        return;
+      }
+
+      const payload = (await res.json()) as {
+        total_count?: number;
+        has_more?: boolean;
+        jobs?: JobListing[];
+      };
+      const nextBatch = Array.isArray(payload.jobs) ? payload.jobs : [];
+      const { results: merged } = upsertJobBatch(rawResults, nextBatch);
+      const nextTotal =
+        typeof payload.total_count === 'number'
+          ? Math.max(payload.total_count, merged.length)
+          : merged.length;
+      const nextHasMore = Boolean(payload.has_more) && nextBatch.length > 0;
+      const nextMetrics: DoneMetrics = {
+        ...(metrics ?? { cached: true, partial: false }),
+        total: merged.length,
+      };
+      setRawResults(merged);
+      setMetrics(nextMetrics);
+      setTotalAvailable(nextTotal);
+      setHasMore(nextHasMore);
+      persistResults(merged, nextMetrics, {
+        totalAvailable: nextTotal,
+        hasMore: nextHasMore,
+        cardsQuery: lastCardsQueryRef.current,
+      });
+    } finally {
+      setIsLoadingMore(false);
     }
   };
 
@@ -1540,6 +1633,10 @@ export function App() {
               rawResults,
               normalizedList,
               sortedResults,
+              totalAvailable,
+              hasMore,
+              isLoadingMore,
+              handleLoadMore,
               metrics,
               savedTimestamp,
               savedJobsMap,

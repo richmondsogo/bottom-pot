@@ -763,7 +763,8 @@ async def search_cards(
     applicant_country: Optional[str] = Query(None, min_length=2, max_length=2),
     min_salary_usd: Optional[float] = Query(None, ge=0),
     sort: Optional[str] = Query(None, pattern="^(relevance|salary)$"),
-    limit: int = Query(60, ge=1, le=150),
+    limit: int = Query(50, ge=1, le=150),
+    offset: int = Query(0, ge=0, le=5000),
 ):
     """CDN-cacheable slim search card payload (~450B/job, gzipped) backed by the monitored index."""
     cleaned_q, q_error = build_search_query_validation_error(q)
@@ -791,6 +792,7 @@ async def search_cards(
 
     from src.extraction.relevance_classifier import filter_and_rank_by_relevance
 
+    pool_limit = min(800, max(250, offset + limit * 2))
     jobs = await call_storage_offload(
         board_registry,
         board_registry.search_monitored_jobs,
@@ -799,7 +801,7 @@ async def search_cards(
         is_remote=remote,
         platforms=target_platforms,
         posted_within_days=days_back,
-        limit=min(200, limit * 2),
+        limit=pool_limit,
         include_description=False,
     )
     ranked = filter_and_rank_by_relevance(cleaned_q, jobs)
@@ -861,10 +863,20 @@ async def search_cards(
             key=lambda c: float(c.get("salary_usd_annual_max") or c.get("salary_usd_annual_min") or -1.0),
             reverse=True,
         )
-    cards = cards[:limit]
+    total_count = len(cards)
+    page_cards = cards[offset : offset + limit]
+    has_more = (offset + len(page_cards)) < total_count
 
     return JSONResponse(
-        content={"query": cleaned_q, "count": len(cards), "jobs": cards},
+        content={
+            "query": cleaned_q,
+            "count": len(page_cards),
+            "total_count": total_count,
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "jobs": page_cards,
+        },
         headers={"Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=60"},
     )
 

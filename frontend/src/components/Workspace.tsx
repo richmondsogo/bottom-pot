@@ -101,6 +101,10 @@ export interface WorkspaceResultProps {
   rawResults: JobListing[];
   normalizedList: NormalizedJob[];
   sortedResults: NormalizedJob[];
+  totalAvailable?: number | null;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  handleLoadMore?: () => void;
   metrics: DoneMetrics | null;
   savedTimestamp: number | null;
   savedJobsMap: Record<string, SavedJobEntry>;
@@ -195,6 +199,10 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
     rawResults,
     normalizedList,
     sortedResults,
+    totalAvailable = null,
+    hasMore = false,
+    isLoadingMore = false,
+    handleLoadMore,
     metrics,
     savedTimestamp,
     savedJobsMap,
@@ -327,6 +335,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
               isStreaming={isStreaming}
               onCancelSearch={handleCancelSearch}
               totalResults={onlySavedJobs ? normalizedList.length : rawResults.length}
+              totalAvailable={onlySavedJobs ? null : totalAvailable}
               filteredCount={sortedResults.length}
               onlySavedJobs={onlySavedJobs}
               mode={mode}
@@ -440,14 +449,14 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 </div>
               </div>
             ) : (
-              /* Full-Bleed Split-Pane Workspace: Scrollable List Left + Pinned 464px Detail Inspector Right */
+              /* Full-Bleed Apple Master-Detail Workspace: Focused List Left + Editorial Reading Pane Right */
               <div
                 ref={resultsContainerRef}
                 data-testid="workspace-split-pane"
-                className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_464px]"
+                className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] xl:grid-cols-[448px_minmax(0,1fr)]"
               >
                 {/* Left Pane: Results List */}
-                <div className="flex flex-col min-h-0 min-w-0 lg:border-r lg:border-[var(--border)]">
+                <div className="flex flex-col min-h-0 min-w-0 bg-[var(--bg)] lg:border-r lg:border-[var(--border-subtle)]">
                   {(mode === 'admin' && (metrics || isStreaming)) ||
                   metrics?.budget_exhausted ||
                   metrics?.incomplete ? (
@@ -482,7 +491,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                     </div>
                   ) : null}
 
-                  {/* Desktop scrollable full-bleed table */}
+                  {/* Desktop scrollable Master-Detail list */}
                   <div className="table-desktop-view hidden md:flex md:flex-col flex-1 min-h-0 overflow-y-auto">
                     <ResultsTable
                       jobs={sortedResults}
@@ -499,10 +508,29 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                       mode={mode}
                       splitPane
                     />
+                    {hasMore && !onlySavedJobs && handleLoadMore && (
+                      <div className="px-4 pt-1 pb-6 flex flex-col items-center gap-2 shrink-0">
+                        {typeof totalAvailable === 'number' && totalAvailable > rawResults.length && (
+                          <span className="text-[12px] tabular-nums text-[var(--ink-subtle)]">
+                            Showing {rawResults.length.toLocaleString()} of{' '}
+                            {totalAvailable.toLocaleString()} roles
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="load-more-button"
+                          disabled={isLoadingMore}
+                          onClick={handleLoadMore}
+                          className="h-9 px-5 rounded-full text-[13px] font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-60 cursor-pointer select-none transition-[background-color,opacity,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                        >
+                          {isLoadingMore ? 'Loading more roles…' : 'Load more roles'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Mobile cards */}
-                  <div className="block md:hidden px-4 py-2">
+                  <div className="block md:hidden px-3 py-2">
                     <ResultsCards
                       jobs={sortedResults}
                       sortField={sortField}
@@ -515,10 +543,29 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                       onToggleSave={handleToggleSave}
                       mode={mode}
                     />
+                    {hasMore && !onlySavedJobs && handleLoadMore && (
+                      <div className="pt-2 pb-12 flex flex-col items-center gap-2">
+                        {typeof totalAvailable === 'number' && totalAvailable > rawResults.length && (
+                          <span className="text-[12px] tabular-nums text-[var(--ink-subtle)]">
+                            Showing {rawResults.length.toLocaleString()} of{' '}
+                            {totalAvailable.toLocaleString()} roles
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="load-more-button-mobile"
+                          disabled={isLoadingMore}
+                          onClick={handleLoadMore}
+                          className="h-11 px-6 rounded-full text-[13.5px] font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] disabled:opacity-60 cursor-pointer select-none transition-[background-color,opacity,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                        >
+                          {isLoadingMore ? 'Loading more roles…' : 'Load more roles'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                {/* Right Pane (Desktop >= lg): Pinned 464px Job Detail Inspector */}
+                {/* Right Pane (Desktop >= lg): Spacious Editorial Reading Pane */}
                 {activeDesktopJob && (
                   <div className="hidden lg:flex flex-col min-h-0 bg-[var(--surface)] overflow-hidden">
                     <Suspense fallback={null}>

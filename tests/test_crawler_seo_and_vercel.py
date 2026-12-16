@@ -254,3 +254,51 @@ def test_cdn_cached_slim_search_cards_and_job_detail_endpoints(monkeypatch, tmp_
     # Unknown job returns 404
     missing_res = client.get("/api/jobs/greenhouse:paystack:does-not-exist")
     assert missing_res.status_code == 404
+
+
+def test_search_cards_pagination_offset_and_has_more(monkeypatch, tmp_path):
+    db_path = tmp_path / "cards_pagination.sqlite"
+    registry = CompanyBoardRegistry(db_path=str(db_path))
+    for i in range(5):
+        job = JobListing(
+            id=f"greenhouse:acme:eng-{i}",
+            provider="greenhouse",
+            data_source="api",
+            title=f"Software Engineer {i}",
+            company="Acme Corp",
+            company_domain="acme.com",
+            location="Remote",
+            work_model="remote",
+            description="Full role details " * 40,
+            apply_url=f"https://boards.greenhouse.io/acme/jobs/{100 + i}",
+            source_url=f"https://boards.greenhouse.io/acme/jobs/{100 + i}",
+            scraped_at=datetime.now(timezone.utc),
+            query_used="software engineer",
+            ats_source="greenhouse",
+        )
+        assert registry.upsert_monitored_job(job)
+    monkeypatch.setattr(api_main, "board_registry", registry)
+
+    page1 = client.get("/api/search/cards?q=Software+Engineer&limit=2&offset=0")
+    assert page1.status_code == 200
+    body1 = page1.json()
+    assert body1["count"] == 2
+    assert body1["total_count"] == 5
+    assert body1["offset"] == 0
+    assert body1["limit"] == 2
+    assert body1["has_more"] is True
+
+    page2 = client.get("/api/search/cards?q=Software+Engineer&limit=2&offset=2")
+    assert page2.status_code == 200
+    body2 = page2.json()
+    assert body2["count"] == 2
+    assert body2["total_count"] == 5
+    assert body2["has_more"] is True
+    assert {j["id"] for j in body1["jobs"]}.isdisjoint({j["id"] for j in body2["jobs"]})
+
+    page3 = client.get("/api/search/cards?q=Software+Engineer&limit=2&offset=4")
+    assert page3.status_code == 200
+    body3 = page3.json()
+    assert body3["count"] == 1
+    assert body3["total_count"] == 5
+    assert body3["has_more"] is False
