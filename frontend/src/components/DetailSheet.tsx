@@ -47,7 +47,7 @@ interface DetailSheetProps {
 }
 
 const renderMarkdownHeading = ({ children }: { children?: React.ReactNode }) => (
-  <h4 className="font-semibold text-[15px] tracking-[-0.015em] text-[var(--ink)] mt-6 mb-2 first:mt-0">
+  <h4 className="font-semibold text-[15.5px] tracking-[-0.016em] text-[var(--ink)] mt-7 mb-2 first:mt-0">
     {children}
   </h4>
 );
@@ -58,22 +58,22 @@ const markdownComponents: Components = {
   h3: renderMarkdownHeading,
   h4: renderMarkdownHeading,
   p: ({ children }) => (
-    <p className="text-[14.5px] text-[var(--ink-muted)] leading-[1.68] mb-3 last:mb-0 [text-wrap:pretty]">
+    <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.72] mb-3.5 last:mb-0 [text-wrap:pretty]">
       {children}
     </p>
   ),
   ul: ({ children }) => (
-    <ul className="list-disc pl-5 mb-3.5 space-y-1.5 text-[14.5px] text-[var(--ink-muted)] leading-[1.65]">
+    <ul className="list-disc pl-5 mb-4 space-y-2 text-[15.5px] text-[var(--ink-muted)] leading-[1.68]">
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="list-decimal pl-5 mb-3.5 space-y-1.5 text-[14.5px] text-[var(--ink-muted)] leading-[1.65]">
+    <ol className="list-decimal pl-5 mb-4 space-y-2 text-[15.5px] text-[var(--ink-muted)] leading-[1.68]">
       {children}
     </ol>
   ),
   li: ({ children }) => (
-    <li className="pl-0.5 text-[var(--ink-muted)] leading-[1.65]">{children}</li>
+    <li className="pl-0.5 text-[var(--ink-muted)] leading-[1.68]">{children}</li>
   ),
   strong: ({ children }) => (
     <strong className="font-semibold text-[var(--ink)]">{children}</strong>
@@ -257,10 +257,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
       <div
         ref={bodyScrollRef}
         className={`flex-1 overflow-y-auto ${
-          isOverlay ? 'px-6 sm:px-7 pt-5 pb-6' : 'px-8 lg:px-10 pt-8 pb-10'
+          isOverlay ? 'px-6 sm:px-7 pt-5 pb-8' : 'px-8 lg:px-12 pt-9 pb-12'
         }`}
       >
-        <div className={`flex flex-col gap-6 ${isOverlay ? 'w-full' : 'max-w-[680px] mx-auto w-full'}`}>
+        <div className={`flex flex-col gap-7 ${isOverlay ? 'w-full' : 'max-w-[660px] mx-auto w-full'}`}>
         {/* Top Row: Company Mark + Company Name + Overlay Close Button */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -299,19 +299,19 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         </div>
 
         {/* Role Title + Inline Metadata Subtitle */}
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2.5 -mt-2">
           <h2
             id={isOverlay ? 'detail-title' : 'detail-pane-title'}
             className={`${
-              isOverlay ? 'text-[22px] sm:text-[24px]' : 'text-[24px] sm:text-[28px]'
-            } font-semibold leading-[1.15] tracking-[-0.03em] text-[var(--ink)]`}
+              isOverlay ? 'text-[24px] sm:text-[26px]' : 'text-[28px] sm:text-[34px]'
+            } font-semibold leading-[1.1] tracking-[-0.034em] [text-wrap:balance] text-[var(--ink)]`}
           >
             {job.displayTitle}
           </h2>
 
           <div
             data-testid="detail-meta-header"
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--ink-muted)]"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-[var(--ink-muted)]"
           >
             {(() => {
               const items: Array<{ key: string; node: React.ReactNode }> = [];
@@ -376,18 +376,20 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Open Key Facts Strip (Zero card box) */}
+        {/* Open Tonal Key Facts Band (Zero horizontal divider lines, zero salary truncation) */}
         <div
           data-testid="detail-summary-grid"
-          className={`grid ${
-            isOverlay ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'
-          } gap-x-6 gap-y-4 py-4 border-y border-[var(--border-subtle)]`}
+          className={`rounded-2xl bg-[var(--surface-subtle)]/75 px-5 py-4 ${
+            isOverlay
+              ? 'grid grid-cols-2 gap-x-6 gap-y-3.5'
+              : 'grid grid-cols-2 sm:flex sm:flex-wrap sm:items-start gap-x-9 gap-y-3.5'
+          }`}
         >
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">
               {countryEntry ? countryEntry.name : 'Country fit'}
             </div>
-            <div className={`text-[13.5px] font-semibold mt-0.5 truncate ${summaryEligTone}`}>
+            <div className={`text-[14.5px] font-semibold tracking-[-0.01em] mt-1 ${summaryEligTone}`}>
               {summaryEligText}
             </div>
           </div>
@@ -395,10 +397,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">Pay</div>
             <div
-              className={`text-[13.5px] font-medium mt-0.5 truncate ${
+              className={`text-[14.5px] font-semibold tracking-[-0.01em] mt-1 ${
                 job.displaySalary && job.displaySalary !== EMPTY_VALUE
                   ? 'text-[var(--ink)] tabular-nums'
-                  : 'text-[var(--ink-muted)]'
+                  : 'text-[var(--ink-muted)] font-medium'
               }`}
               title={
                 job.displaySalary && job.displaySalary !== EMPTY_VALUE
@@ -414,7 +416,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
 
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">Setup</div>
-            <div className="text-[13.5px] font-medium text-[var(--ink)] mt-0.5 truncate">
+            <div className="text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--ink)] mt-1">
               {workModelLabel || 'Not stated'}
             </div>
           </div>
@@ -423,7 +425,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             <div className="text-[12px] text-[var(--ink-subtle)]">
               {mode === 'admin' ? 'Source' : 'Posted'}
             </div>
-            <div className="text-[13.5px] font-medium tabular-nums text-[var(--ink)] mt-0.5 truncate">
+            <div className="text-[14.5px] font-semibold tracking-[-0.01em] tabular-nums text-[var(--ink)] mt-1">
               {mode === 'admin'
                 ? job.provider
                   ? job.provider.charAt(0).toUpperCase() + job.provider.slice(1)
@@ -447,10 +449,12 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             !resolvedRequirements &&
             !cachedEntry;
           return (
-        <div className="flex flex-col gap-6 text-small text-[var(--ink)] leading-relaxed">
+        <div className="flex flex-col gap-8 text-[15.5px] text-[var(--ink)] leading-[1.72]">
           {resolvedDescription && (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">Job overview</h3>
+            <div className="flex flex-col gap-3">
+              <h3 className="font-semibold text-[18px] tracking-[-0.022em] text-[var(--ink)]">
+                Job overview
+              </h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -464,8 +468,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           )}
 
           {resolvedRequirements && (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">Key requirements</h3>
+            <div className="flex flex-col gap-3">
+              <h3 className="font-semibold text-[18px] tracking-[-0.022em] text-[var(--ink)]">
+                Key requirements
+              </h3>
               <div className="markdown-preview text-[var(--ink-muted)]">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -514,14 +520,14 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           {(job.displayEligibility || applicantCountry) && (
             <section
               aria-label="Country eligibility"
-              className="pt-4 border-t border-[var(--border-subtle)] flex flex-col gap-2"
+              className="flex flex-col gap-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold text-[13.5px] text-[var(--ink)]">
+                <h3 className="font-semibold text-[18px] tracking-[-0.022em] text-[var(--ink)]">
                   Country eligibility
                 </h3>
                 {job.displayEligibility?.scopeLabel && (
-                  <span className="text-caption text-[var(--ink-muted)]">
+                  <span className="text-[13px] text-[var(--ink-muted)]">
                     {job.displayEligibility.scopeLabel}
                   </span>
                 )}
@@ -561,7 +567,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
               )}
 
               {job.displayEligibility && job.displayEligibility.items.length > 0 && (
-                <dl className="grid grid-cols-[minmax(124px,auto)_1fr] max-md:grid-cols-1 gap-x-4 gap-y-1.5 max-md:gap-y-2.5 text-caption pt-2 border-t border-[var(--border-subtle)]">
+                <dl className="grid grid-cols-[minmax(124px,auto)_1fr] max-md:grid-cols-1 gap-x-4 gap-y-2 max-md:gap-y-2.5 text-[13px] pt-1">
                   {job.displayEligibility.items.map((item) => (
                     <div
                       key={item.label}
@@ -576,7 +582,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
 
               {(job.displayEligibility?.evidenceExcerpt ||
                 job.displayEligibility?.evidenceUrl) && (
-                <details className="pt-2 border-t border-[var(--border-subtle)] text-caption">
+                <details className="pt-1 text-[13px]">
                   <summary className="cursor-pointer select-none max-md:min-h-11 max-md:flex max-md:items-center font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]">
                     Why this label?
                   </summary>
@@ -602,9 +608,9 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </section>
           )}
 
-          {/* Application Stage Selector (Apple segmented control, auto-saves on click) */}
+          {/* Application Stage Selector (Apple segmented control, zero top divider) */}
           {onChangeStage && (
-            <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col gap-2.5">
+            <div className="flex flex-col gap-2.5">
               <span className="text-[13px] font-medium text-[var(--ink-muted)]">
                 Application status
               </span>
@@ -621,9 +627,9 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                       type="button"
                       onClick={() => onChangeStage(job, stage)}
                       aria-pressed={active}
-                      className={`h-8 max-md:h-10 max-md:min-w-11 px-3 rounded-lg text-[12.5px] transition-[background-color,color,box-shadow,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
+                      className={`h-8.5 max-md:h-10 max-md:min-w-11 px-3.5 rounded-lg text-[13px] transition-[background-color,color,box-shadow,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
                         active
-                          ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-2xs'
+                          ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-[0_1px_2px_rgba(14,16,14,0.08)] dark:bg-[var(--surface-raised)]'
                           : 'bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
                       }`}
                     >
@@ -709,8 +715,8 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </div>
           )}
 
-          {/* Timestamp & Report Link */}
-          <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-caption text-[var(--ink-subtle)]">
+          {/* Timestamp & Report Link (zero divider line) */}
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[13px] text-[var(--ink-subtle)]">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="inline-flex items-center gap-1">
                 <Clock className="size-3" aria-hidden="true" />
@@ -760,17 +766,17 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         </div>
       </div>
 
-      {/* Pinned Bottom Action Footer (Translucent Apple Glass Layer) */}
+      {/* Pinned Bottom Action Footer (Translucent Apple Glass Layer, soft ambient separation) */}
       <div
-        className={`shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface)]/80 ${
-          isOverlay ? 'px-6 sm:px-7 py-4' : 'px-8 lg:px-10 py-3.5'
+        className={`shrink-0 bg-[var(--surface)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface)]/80 shadow-[0_-12px_32px_-16px_rgba(14,16,14,0.12)] dark:shadow-[0_-12px_32px_-16px_rgba(0,0,0,0.5)] ${
+          isOverlay ? 'px-6 sm:px-7 py-4' : 'px-8 lg:px-12 py-4'
         }`}
       >
         <div
           className={
             isOverlay
               ? 'flex flex-col gap-2.5'
-              : 'max-w-[680px] mx-auto w-full flex items-center gap-2.5'
+              : 'max-w-[660px] mx-auto w-full flex items-center gap-2.5'
           }
         >
           <Button

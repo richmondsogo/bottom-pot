@@ -86,13 +86,15 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <>
       <header
-        className="sticky top-0 z-40 w-full border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-xl transition-colors duration-150"
+        className={`sticky top-0 z-40 w-full ${
+          fullWidth ? '' : 'border-b border-[var(--border-subtle)]'
+        } bg-[var(--bg)]/85 backdrop-blur-xl transition-colors duration-150`}
         style={{ height: 'var(--header-height)' }}
       >
         <div
           className={
             fullWidth
-              ? 'w-full h-full px-4 sm:px-7 flex items-center justify-between gap-4'
+              ? 'w-full h-full px-4 sm:px-6 flex items-center justify-between gap-4'
               : 'page-shell h-full grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-4'
           }
         >

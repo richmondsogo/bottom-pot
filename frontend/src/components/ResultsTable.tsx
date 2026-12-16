@@ -337,10 +337,10 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
             onSelectJob(job);
           }
         }}
-        className={`job-row bp-row-virtual group rounded-xl px-3.5 py-3 flex flex-col gap-1 cursor-pointer select-none transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.992] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+        className={`job-row bp-row-virtual group rounded-2xl px-4 py-3.5 flex flex-col gap-1.5 cursor-pointer select-none transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.992] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
           isSelected
-            ? 'bg-[var(--surface-selected)] shadow-[inset_0_0_0_1px_var(--border)]'
-            : 'hover:bg-[var(--surface-hover)]/75'
+            ? 'bg-[var(--surface)] shadow-[0_1px_3px_rgba(14,16,14,0.08),0_1px_2px_rgba(14,16,14,0.04)] dark:bg-[var(--surface-raised)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.45)]'
+            : 'hover:bg-[var(--surface)]/70 dark:hover:bg-[var(--surface-hover)]'
         } ${
           isKeyboardActive
             ? 'keyboard-active outline-2 outline-[var(--accent)] outline-offset-[-2px]'
@@ -392,7 +392,7 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
 
         {/* Row 2: Role title */}
         <div
-          className={`text-[14.5px] font-semibold tracking-[-0.015em] leading-[1.3] line-clamp-2 ${
+          className={`text-[15.5px] font-semibold tracking-[-0.02em] leading-[1.3] line-clamp-2 ${
             visited ? 'title-visited' : 'text-[var(--ink)]'
           }`}
           title={job.title}
@@ -401,14 +401,14 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
         </div>
 
         {/* Row 3: Scannable inline facts (Work model · Location · Salary) */}
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-[var(--ink-muted)] leading-snug pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[var(--ink-muted)] leading-snug">
           {renderInlineWorkModel(job.work_model)}
           {hasLocation && (
             <>
               <span className="text-[var(--border-strong)]" aria-hidden="true">
                 ·
               </span>
-              <span className="truncate max-w-[230px]" title={job.location || undefined}>
+              <span className="truncate max-w-[240px]" title={job.location || undefined}>
                 {job.displayLocation}
               </span>
             </>
@@ -420,7 +420,7 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
               </span>
               <span
                 data-testid="salary-cell"
-                className="font-medium tabular-nums text-[var(--ink)]"
+                className="text-[13px] font-medium tabular-nums text-[var(--ink)]"
                 title={salaryParts.full}
               >
                 {salaryParts.range}
@@ -433,7 +433,7 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
         {/* Row 4 (optional): Eligibility line */}
         {eligibilityLine && (
           <div
-            className={`text-[12px] leading-tight truncate pt-0.5 ${
+            className={`text-[12px] leading-tight truncate ${
               eligibilityLine.tooltip ? 'cursor-help ' : ''
             }${eligibilityLine.toneClass}`}
             title={eligibilityLine.tooltip || undefined}
@@ -514,10 +514,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <option value="salary">Salary</option>
         </select>
 
-        {/* Quiet Apple-style translucent sort bar */}
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-2 bg-[var(--bg)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--bg)]/80 border-b border-[var(--border-subtle)]">
-          <span className="text-[12px] text-[var(--ink-subtle)] select-none">Sort</span>
-          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--surface-subtle)]/90" role="group" aria-label="Sort roles">
+        {/* Quiet Apple-style translucent sort bar (zero divider line) */}
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 pt-3.5 pb-2 bg-[var(--surface-subtle)]/90 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface-subtle)]/80">
+          <span className="text-[12px] font-medium text-[var(--ink-subtle)] select-none">Sort</span>
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--surface-raised)]/75 dark:bg-[var(--surface)]/70" role="group" aria-label="Sort roles">
             {sortOptions.map((opt) => {
               const isActive = sortField === opt.field;
               return (
@@ -526,9 +526,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   type="button"
                   onClick={() => onSort(opt.field)}
                   aria-pressed={isActive}
-                  className={`h-6.5 px-2.5 rounded-md text-[12px] inline-flex items-center gap-1 cursor-pointer select-none transition-[background-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none ${
+                  className={`h-7 px-2.5 rounded-md text-[12px] inline-flex items-center gap-1 cursor-pointer select-none transition-[background-color,color,box-shadow,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none ${
                     isActive
-                      ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-2xs'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] font-medium shadow-[0_1px_2px_rgba(14,16,14,0.08)] dark:bg-[var(--surface-raised)]'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
@@ -547,7 +547,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         </div>
 
         {/* Breathable tactile Master-Detail job list */}
-        <div className="px-2.5 py-2 flex flex-col gap-1" role="list" aria-label="Job search results">
+        <div className="px-3 pt-1 pb-2 flex flex-col gap-1.5" role="list" aria-label="Job search results">
           {jobs.map((job, index) => {
             const visited = isVisited(job.apply_url || job.id);
             const isSelected = selectedJobId ? matchesJobIdentity(job, selectedJobId) : false;

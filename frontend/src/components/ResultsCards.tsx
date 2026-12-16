@@ -71,7 +71,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
   };
 
   return (
-    <div className="cards-mobile-view flex flex-col gap-1.5 pb-6" role="list" aria-label="Job postings list">
+    <div className="cards-mobile-view flex flex-col gap-2 pb-6" role="list" aria-label="Job postings list">
       {jobs.map((job, index) => {
           const visited = isVisited(job.apply_url || job.id);
           const isSelected = selectedJobId ? matchesJobIdentity(job, selectedJobId) : false;
@@ -94,10 +94,10 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
               <div
                 role="listitem"
                 data-freshness-tier={job.freshnessTier}
-                className={`mobile-job-card py-3.5 px-3 rounded-xl flex flex-col gap-1.5 cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+                className={`mobile-job-card py-3.5 px-3.5 rounded-2xl flex flex-col gap-1.5 cursor-pointer transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
                   isSelected
-                    ? 'bg-[var(--surface-selected)] shadow-[inset_0_0_0_1px_var(--border)]'
-                    : 'hover:bg-[var(--surface-hover)]/70 active:bg-[var(--surface-hover)]'
+                    ? 'bg-[var(--surface-subtle)]'
+                    : 'hover:bg-[var(--surface-subtle)]/70 active:bg-[var(--surface-hover)]'
                 }`}
                 onClick={() => onSelectJob(job)}
                 tabIndex={0}
@@ -169,7 +169,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
 
                 {/* Line 2: Full-width job title (2-line clamp, zero trailing icon) */}
                 <div
-                  className={`line-clamp-2 text-[15px] font-medium leading-snug break-words ${
+                  className={`line-clamp-2 text-[15.5px] font-semibold tracking-[-0.018em] leading-[1.3] break-words ${
                     visited ? 'title-visited' : 'text-[var(--ink)]'
                   }`}
                   title={job.title}

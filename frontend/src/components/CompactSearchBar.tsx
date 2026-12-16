@@ -151,8 +151,10 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   return (
     <div
       className={`search-summary-bar ${mode === 'admin' ? 'status-strip ' : ''}${
-        fullWidth ? 'shrink-0 lg:static sticky top-[var(--header-height)]' : 'sticky top-[var(--header-height)]'
-      } z-20 w-full border-b border-[var(--border-subtle)] bg-[var(--bg)]/85 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--bg)]/80 py-2 max-md:py-1.5 transition-colors`}
+        fullWidth
+          ? 'shrink-0 lg:static sticky top-[var(--header-height)] pt-1 pb-2 max-md:py-1.5'
+          : 'sticky top-[var(--header-height)] border-b border-[var(--border-subtle)] py-2.5 max-md:py-1.5'
+      } z-20 w-full bg-[var(--bg)]/90 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--bg)]/82 transition-colors`}
     >
       <div className={`${fullWidth ? 'w-full px-4 sm:px-6' : 'page-shell'} flex flex-col gap-2.5 max-md:gap-2`}>
         {/* Primary Sticky Bar: Clear Result Context + Immediate New Search / Edit / Export */}
@@ -198,12 +200,12 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
               <>
                 <span
                   data-testid="results-summary-text"
-                  className="text-[13.5px] font-medium tracking-[-0.01em] tabular-nums text-[var(--ink)] max-md:truncate"
+                  className="text-[14.5px] font-semibold tracking-[-0.016em] tabular-nums text-[var(--ink)] max-md:truncate"
                 >
                   {summaryText}
                 </span>
                 {scopeNotes.length > 0 && (
-                  <span className="text-xs text-[var(--ink-subtle)] truncate max-md:hidden">
+                  <span className="text-[13px] text-[var(--ink-subtle)] truncate max-md:hidden">
                     · {scopeNotes.join(' · ')}
                   </span>
                 )}
