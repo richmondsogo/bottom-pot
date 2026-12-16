@@ -7,6 +7,7 @@ handlers so ``SafetyError`` always propagates uncaught.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -22,6 +23,48 @@ _CREATE_AUDIT_LOG_SQL = (
     "target TEXT NOT NULL, "
     "summary TEXT NOT NULL)"
 )
+
+_TOKEN_RE = re.compile(r'(-?)"([^"]+)"|(\S+)')
+_MAX_QUERY_TOKENS = 8
+
+
+def _parse_search_tokens(raw_q: str | None) -> tuple[list[str], list[str]]:
+    """Split a search string into ``(include_terms, exclude_terms)``.
+
+    Supports multi-word AND queries, quoted phrases (``"product manager"``),
+    and leading ``-`` exclusions (``-intern``, ``-"us only"``).
+    """
+    text = (raw_q or "").strip()
+    if not text:
+        return [], []
+    includes: list[str] = []
+    excludes: list[str] = []
+    for match in _TOKEN_RE.finditer(text):
+        if len(includes) + len(excludes) >= _MAX_QUERY_TOKENS:
+            break
+        neg_flag, quoted, bare = match.groups()
+        if quoted is not None:
+            term = quoted.strip().lower()
+            if not term:
+                continue
+            if neg_flag == "-":
+                excludes.append(term)
+            else:
+                includes.append(term)
+        elif bare:
+            if bare.startswith("-") and len(bare) > 1:
+                term = bare[1:].strip().lower()
+                if term:
+                    excludes.append(term)
+            else:
+                term = bare.strip().lower()
+                if term:
+                    includes.append(term)
+    return includes, excludes
+
+
+def _slugify_company(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").strip().lower()).strip("-")
 
 
 def ensure_audit_log_table(conn: Any) -> None:
@@ -60,7 +103,7 @@ def record_admin_action(
     }
 
 
-def list_admin_audit_log(conn: Any, *, limit: int = 60) -> list[dict[str, Any]]:
+def list_admin_audit_log(conn: Any, *, limit: int = 80) -> list[dict[str, Any]]:
     ensure_audit_log_table(conn)
     cap = max(1, min(200, int(limit)))
     rows = conn.execute(
@@ -80,76 +123,134 @@ def list_admin_audit_log(conn: Any, *, limit: int = 60) -> list[dict[str, Any]]:
     ]
 
 
+_BOARD_SORT_SQL: dict[str, str] = {
+    "failures": "failure_count DESC, active_job_count DESC, id ASC",
+    "jobs": "active_job_count DESC, LOWER(company_name) ASC, id ASC",
+    "name": "LOWER(company_name) ASC, id ASC",
+    "stale": "COALESCE(last_successful_check, 0) ASC, active_job_count DESC, id ASC",
+}
+
+
+def query_admin_boards(
+    conn: Any,
+    *,
+    q: str | None = None,
+    status: str | None = None,
+    provider: str | None = None,
+    sort: str | None = "failures",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """SQL-native filtered, sorted, paginated query across all tracked ATS boards."""
+    now = time.time()
+    cap = max(1, min(300, int(limit)))
+    off = max(0, int(offset))
+
+    # Global tab counts (independent of active tab, still respecting provider + query)
+    base_clauses: list[str] = []
+    base_params: list[Any] = []
+
+    prov_filter = (provider or "").strip().lower()
+    if prov_filter and prov_filter != "all":
+        base_clauses.append("LOWER(ats_provider) = ?")
+        base_params.append(prov_filter)
+
+    includes, excludes = _parse_search_tokens(q)
+    board_search_expr = (
+        "(LOWER(COALESCE(company_name, '')) LIKE ? "
+        "OR LOWER(COALESCE(company_slug, '')) LIKE ? "
+        "OR LOWER(COALESCE(board_token, '')) LIKE ? "
+        "OR LOWER(COALESCE(ats_provider, '')) LIKE ? "
+        "OR LOWER(COALESCE(board_url, '')) LIKE ?)"
+    )
+    for term in includes:
+        like = f"%{term}%"
+        base_clauses.append(board_search_expr)
+        base_params.extend([like, like, like, like, like])
+    for term in excludes:
+        like = f"%{term}%"
+        base_clauses.append(f"NOT {board_search_expr}")
+        base_params.extend([like, like, like, like, like])
+
+    base_where = f"WHERE {' AND '.join(base_clauses)}" if base_clauses else ""
+    cnt_row = conn.execute(
+        "SELECT "
+        "COUNT(*), "
+        "SUM(CASE WHEN next_scheduled_check IS NULL OR next_scheduled_check <= ? THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN COALESCE(failure_count, 0) > 0 THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN verification_status = 'rejected' THEN 1 ELSE 0 END) "
+        f"FROM company_boards {base_where}",
+        tuple([now] + base_params),
+    ).fetchone()
+    counts = {
+        "all": int(cnt_row[0] or 0) if cnt_row else 0,
+        "due": int(cnt_row[1] or 0) if cnt_row else 0,
+        "failing": int(cnt_row[2] or 0) if cnt_row else 0,
+        "paused": int(cnt_row[3] or 0) if cnt_row else 0,
+    }
+
+    clauses = list(base_clauses)
+    params = list(base_params)
+    st_filter = (status or "").strip().lower()
+    if st_filter == "failing":
+        clauses.append("COALESCE(failure_count, 0) > 0")
+    elif st_filter == "due":
+        clauses.append("(next_scheduled_check IS NULL OR next_scheduled_check <= ?)")
+        params.append(now)
+    elif st_filter == "paused":
+        clauses.append("verification_status = 'rejected'")
+    elif st_filter == "active":
+        clauses.append("verification_status != 'rejected'")
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    total_row = conn.execute(f"SELECT COUNT(*) FROM company_boards {where}", tuple(params)).fetchone()
+    total_count = int(total_row[0] or 0) if total_row else 0
+
+    order_sql = _BOARD_SORT_SQL.get((sort or "failures").strip().lower(), _BOARD_SORT_SQL["failures"])
+    rows = conn.execute(
+        "SELECT id, company_name, company_slug, ats_provider, board_token, board_url, "
+        "verification_status, monitoring_capability, last_successful_check, next_scheduled_check, "
+        "failure_count, active_job_count "
+        f"FROM company_boards {where} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+        tuple(params + [cap, off]),
+    ).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        next_chk = float(r[9]) if r[9] is not None else None
+        out.append(
+            {
+                "id": int(r[0]),
+                "company_name": str(r[1] or ""),
+                "company_slug": str(r[2] or ""),
+                "ats_provider": str(r[3] or "").lower(),
+                "board_token": str(r[4] or ""),
+                "board_url": str(r[5] or ""),
+                "verification_status": str(r[6] or ""),
+                "monitoring_capability": str(r[7] or ""),
+                "last_successful_check": float(r[8]) if r[8] is not None else None,
+                "next_scheduled_check": next_chk,
+                "failure_count": int(r[10] or 0),
+                "active_job_count": int(r[11] or 0),
+                "is_due": bool(next_chk is None or next_chk <= now),
+            }
+        )
+    return {"boards": out, "total_count": total_count, "counts": counts}
+
+
 def list_admin_boards(
     conn: Any,
     *,
     q: str | None = None,
     status: str | None = None,
     provider: str | None = None,
+    sort: str | None = "failures",
     limit: int = 150,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
-    now = time.time()
-    cap = max(1, min(300, int(limit)))
-    rows = conn.execute(
-        "SELECT id, company_name, company_slug, ats_provider, board_token, board_url, "
-        "verification_status, monitoring_capability, last_successful_check, next_scheduled_check, "
-        "failure_count, active_job_count "
-        "FROM company_boards ORDER BY failure_count DESC, active_job_count DESC, id ASC LIMIT 500"
-    ).fetchall()
-
-    needle = (q or "").strip().lower()
-    prov_filter = (provider or "").strip().lower()
-    st_filter = (status or "").strip().lower()
-
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        b_id = int(r[0])
-        comp = str(r[1] or "")
-        slug = str(r[2] or "")
-        prov = str(r[3] or "").lower()
-        token = str(r[4] or "")
-        b_url = str(r[5] or "")
-        v_status = str(r[6] or "")
-        cap_state = str(r[7] or "")
-        last_ok = float(r[8]) if r[8] is not None else None
-        next_chk = float(r[9]) if r[9] is not None else None
-        failures = int(r[10] or 0)
-        active_cnt = int(r[11] or 0)
-        is_due = bool(next_chk is None or next_chk <= now)
-
-        if needle and needle not in comp.lower() and needle not in slug.lower() and needle not in token.lower():
-            continue
-        if prov_filter and prov != prov_filter:
-            continue
-        if st_filter == "failing" and failures <= 0:
-            continue
-        if st_filter == "due" and not is_due:
-            continue
-        if st_filter == "paused" and v_status != "rejected":
-            continue
-        if st_filter == "active" and v_status == "rejected":
-            continue
-
-        out.append(
-            {
-                "id": b_id,
-                "company_name": comp,
-                "company_slug": slug,
-                "ats_provider": prov,
-                "board_token": token,
-                "board_url": b_url,
-                "verification_status": v_status,
-                "monitoring_capability": cap_state,
-                "last_successful_check": last_ok,
-                "next_scheduled_check": next_chk,
-                "failure_count": failures,
-                "active_job_count": active_cnt,
-                "is_due": is_due,
-            }
-        )
-        if len(out) >= cap:
-            break
-    return out
+    return query_admin_boards(
+        conn, q=q, status=status, provider=provider, sort=sort, limit=limit, offset=offset
+    )["boards"]
 
 
 def update_admin_board_status(
@@ -200,44 +301,105 @@ def update_admin_board_status(
     }
 
 
-def list_admin_jobs(
+_JOB_SORT_SQL: dict[str, str] = {
+    "checked": "m.last_checked_at DESC, m.job_id ASC",
+    "posted": "COALESCE(m.posted_at, '') DESC, m.last_checked_at DESC",
+    "company": "LOWER(COALESCE(m.company_name, '')) ASC, LOWER(COALESCE(m.title, '')) ASC",
+    "title": "LOWER(COALESCE(m.title, '')) ASC, m.last_checked_at DESC",
+}
+
+
+def query_admin_jobs(
     conn: Any,
     *,
     q: str | None = None,
+    company: str | None = None,
     status: str | None = None,
     provider: str | None = None,
-    limit: int = 60,
-) -> list[dict[str, Any]]:
-    cap = max(1, min(150, int(limit)))
+    work_model: str | None = None,
+    enrichment_state: str | None = None,
+    sort: str | None = "checked",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """SQL-native multi-facet filtered, sorted, paginated query across all monitored jobs."""
+    ensure_state_tables(conn)
+    cap = max(1, min(200, int(limit)))
+    off = max(0, int(offset))
+
     clauses: list[str] = []
     params: list[Any] = []
-    if status and status.strip() and status.strip().lower() != "all":
-        clauses.append("status = ?")
-        params.append(status.strip().lower())
-    if provider and provider.strip():
-        clauses.append("LOWER(ats_provider) = ?")
-        params.append(provider.strip().lower())
-    if q and q.strip():
-        like = f"%{q.strip().lower()}%"
-        clauses.append("(LOWER(title) LIKE ? OR LOWER(company_name) LIKE ? OR LOWER(job_id) LIKE ?)")
-        params.extend([like, like, like])
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = (
-        "SELECT job_id, ats_provider, company_name, title, location, work_model, salary, "
-        "status, posted_at, first_discovered_at, last_checked_at, canonical_json "
-        f"FROM monitored_jobs {where} ORDER BY last_checked_at DESC LIMIT ?"
-    )
-    rows = conn.execute(sql, tuple(params + [cap])).fetchall()
 
-    # Optional enrichment state lookup
-    states: dict[str, str] = {}
-    try:
-        for jid, st in conn.execute("SELECT job_id, state FROM enrichment_job_states").fetchall():
-            states[str(jid)] = str(st or "")
-    except SafetyError:
-        raise
-    except DB_ERRORS:
-        pass
+    st = (status or "").strip().lower()
+    if st and st != "all":
+        clauses.append("m.status = ?")
+        params.append(st)
+
+    prov = (provider or "").strip().lower()
+    if prov and prov != "all":
+        clauses.append("LOWER(m.ats_provider) = ?")
+        params.append(prov)
+
+    comp = (company or "").strip()
+    if comp:
+        comp_low = comp.lower()
+        comp_slug = _slugify_company(comp)
+        clauses.append(
+            "(LOWER(TRIM(COALESCE(m.company_name, ''))) = ? "
+            "OR LOWER(TRIM(COALESCE(m.company_slug, ''))) = ?)"
+        )
+        params.extend([comp_low, comp_slug or comp_low])
+
+    wm = (work_model or "").strip().lower()
+    if wm and wm != "all":
+        if wm == "remote":
+            clauses.append("LOWER(COALESCE(m.work_model, '')) = 'remote'")
+        elif wm == "hybrid":
+            clauses.append("LOWER(COALESCE(m.work_model, '')) = 'hybrid'")
+        elif wm in ("onsite", "in_person", "in-person"):
+            clauses.append("LOWER(COALESCE(m.work_model, '')) IN ('onsite', 'in_person', 'in-person')")
+        elif wm in ("unstated", "unknown", "not_specified"):
+            clauses.append("(m.work_model IS NULL OR TRIM(m.work_model) = '' OR LOWER(m.work_model) = 'unknown')")
+
+    estate = (enrichment_state or "").strip().lower()
+    if estate and estate != "all":
+        if estate == "untracked":
+            clauses.append("e.state IS NULL")
+        else:
+            clauses.append("LOWER(COALESCE(e.state, '')) = ?")
+            params.append(estate)
+
+    includes, excludes = _parse_search_tokens(q)
+    job_search_expr = (
+        "(LOWER(COALESCE(m.title, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.company_name, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.location, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.job_id, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.ats_provider, '')) LIKE ?)"
+    )
+    for term in includes:
+        like = f"%{term}%"
+        clauses.append(job_search_expr)
+        params.extend([like, like, like, like, like])
+    for term in excludes:
+        like = f"%{term}%"
+        clauses.append(f"NOT {job_search_expr}")
+        params.extend([like, like, like, like, like])
+
+    from_join = "FROM monitored_jobs m LEFT JOIN enrichment_job_states e ON e.job_id = m.job_id"
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    total_row = conn.execute(f"SELECT COUNT(*) {from_join} {where}", tuple(params)).fetchone()
+    total_count = int(total_row[0] or 0) if total_row else 0
+
+    order_sql = _JOB_SORT_SQL.get((sort or "checked").strip().lower(), _JOB_SORT_SQL["checked"])
+    sql = (
+        "SELECT m.job_id, m.ats_provider, m.company_name, m.title, m.location, m.work_model, "
+        "m.salary, m.status, m.posted_at, m.first_discovered_at, m.last_checked_at, "
+        "m.canonical_json, COALESCE(e.state, 'untracked') "
+        f"{from_join} {where} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+    )
+    rows = conn.execute(sql, tuple(params + [cap, off])).fetchall()
 
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -268,10 +430,37 @@ def list_admin_jobs(
                 "last_checked_at": float(r[10] or 0.0),
                 "eligibility": elig_class,
                 "llm_checked": llm_checked,
-                "enrichment_state": states.get(jid, "untracked"),
+                "enrichment_state": str(r[12] or "untracked"),
             }
         )
-    return out
+    return {"jobs": out, "total_count": total_count}
+
+
+def list_admin_jobs(
+    conn: Any,
+    *,
+    q: str | None = None,
+    company: str | None = None,
+    status: str | None = None,
+    provider: str | None = None,
+    work_model: str | None = None,
+    enrichment_state: str | None = None,
+    sort: str | None = "checked",
+    limit: int = 60,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    return query_admin_jobs(
+        conn,
+        q=q,
+        company=company,
+        status=status,
+        provider=provider,
+        work_model=work_model,
+        enrichment_state=enrichment_state,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )["jobs"]
 
 
 def get_admin_job_detail(conn: Any, job_id: str) -> dict[str, Any] | None:
@@ -310,14 +499,12 @@ def get_admin_job_detail(conn: Any, job_id: str) -> dict[str, Any] | None:
 
 
 def update_admin_job_status(conn: Any, job_id: str, *, status: str) -> bool:
-    if status not in ("active", "closed", "flagged_review"):
+    row = conn.execute("SELECT job_id FROM monitored_jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if row is None:
         return False
-    cur = conn.execute(
-        "UPDATE monitored_jobs SET status = ? WHERE job_id = ?",
-        (status, job_id),
-    )
+    conn.execute("UPDATE monitored_jobs SET status = ? WHERE job_id = ?", (status, job_id))
     conn.commit()
-    return int(cur.rowcount or 0) > 0
+    return True
 
 
 def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
@@ -330,11 +517,10 @@ def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
     raw_cj = row[0]
     if raw_cj:
         try:
-            data = json.loads(raw_cj)
-            if isinstance(data, dict) and isinstance(data.get("eligibility"), dict):
-                data["eligibility"].pop("llm_checked_fp", None)
-                data["eligibility"]["classification"] = "unknown"
-                raw_cj = json.dumps(data, ensure_ascii=False)
+            parsed = json.loads(raw_cj)
+            if isinstance(parsed, dict) and isinstance(parsed.get("eligibility"), dict):
+                parsed["eligibility"]["llm_checked_fp"] = None
+                raw_cj = json.dumps(parsed)
         except ValueError:
             pass
     conn.execute(
@@ -345,6 +531,25 @@ def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
     transition_job_state(conn, job_id, "hydrated")
     conn.commit()
     return True
+
+
+def batch_update_admin_jobs(conn: Any, job_ids: list[str], *, action: str) -> int:
+    """Apply ``hide``, ``restore``, or ``requeue`` across up to 100 job IDs."""
+    clean_ids = [jid.strip() for jid in job_ids if isinstance(jid, str) and jid.strip()][:100]
+    if not clean_ids:
+        return 0
+    updated = 0
+    for jid in clean_ids:
+        if action == "hide":
+            if update_admin_job_status(conn, jid, status="closed"):
+                updated += 1
+        elif action == "restore":
+            if update_admin_job_status(conn, jid, status="active"):
+                updated += 1
+        elif action == "requeue":
+            if requeue_job_for_enrichment(conn, jid):
+                updated += 1
+    return updated
 
 
 def get_admin_fx_rates(conn: Any) -> list[dict[str, Any]]:

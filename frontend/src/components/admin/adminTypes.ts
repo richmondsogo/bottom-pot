@@ -7,6 +7,28 @@ export type AdminSectionId =
   | 'controls'
   | 'audit';
 
+export type BoardStatusTab = 'all' | 'due' | 'failing' | 'paused';
+export type BoardSortKey = 'failures' | 'jobs' | 'name' | 'stale';
+
+export type JobStatusTab = 'all' | 'active' | 'flagged_review' | 'closed';
+export type JobWorkModelFilter = '' | 'remote' | 'hybrid' | 'onsite' | 'unstated';
+export type JobEnrichmentFilter =
+  | ''
+  | 'published'
+  | 'hydrated'
+  | 'in_batch'
+  | 'retryable'
+  | 'dead_letter'
+  | 'untracked';
+export type JobSortKey = 'checked' | 'posted' | 'company' | 'title';
+
+export interface BoardTabCounts {
+  all: number;
+  due: number;
+  failing: number;
+  paused: number;
+}
+
 export interface HealthSummary {
   healthy: boolean;
   total_active_jobs: number;

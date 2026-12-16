@@ -149,24 +149,40 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
             last_checked_at: 1730000000,
           },
         ]}
-        jobQuery="Stripe"
+        totalCount={50090}
+        jobQuery="frontend"
+        jobCompany="Stripe"
         jobProvider="greenhouse"
+        jobWorkModel="remote"
         jobStatus="all"
+        jobOffset={0}
+        jobLimit={100}
         busyKey={null}
         onChangeQuery={() => {}}
         onChangeStatus={() => {}}
+        onChangeCompany={() => {}}
+        onChangeProvider={() => {}}
+        onChangeWorkModel={() => {}}
+        onChangeEnrichment={() => {}}
+        onChangeSort={() => {}}
+        onChangeOffset={() => {}}
+        onChangeLimit={() => {}}
         onSearch={() => {}}
         onFilterCompany={() => {}}
         onFilterProvider={() => {}}
         onClearFilters={() => {}}
         onSetJobStatus={() => {}}
         onRequeueJob={() => {}}
+        onBatchAction={async () => {}}
       />
     );
     expect(jobsHtml).toContain('Jobs Inspector');
     expect(jobsHtml).toContain('Staff Frontend Engineer');
+    expect(jobsHtml).toContain('50,090');
+    expect(jobsHtml).toContain('Company: Stripe');
     expect(jobsHtml).toContain('Clear filters');
     expect(jobsHtml).toContain('greenhouse');
+    expect(jobsHtml).not.toContain('divide-y');
 
     const controlsHtml = renderToStaticMarkup(
       <AdminControlsSection

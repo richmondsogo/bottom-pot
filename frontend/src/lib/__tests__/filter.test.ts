@@ -135,6 +135,52 @@ describe('filterJobs', () => {
     expect(notSpecifiedIds).not.toContain('3'); // hybrid
   });
 
+  it('supports multi-token AND search, quoted phrases, -exclusions, accent folding, and onsite/in_person normalization', () => {
+    const richJobs: JobListing[] = [
+      ...sampleJobs,
+      {
+        id: '6',
+        provider: 'simplify',
+        ats_source: 'greenhouse',
+        title: 'Infirmière Clinique Senior',
+        company: 'Santé Zürich',
+        location: 'Paris, France',
+        work_model: 'onsite',
+        employment_type: 'Full-time',
+        salary: null,
+        description: 'Soins hospitaliers et coordination.',
+        apply_url: 'https://example.com/apply/6',
+        source_url: 'https://example.com/job/6',
+        data_source: 'ats',
+      },
+    ];
+    const rich = richJobs.map((j) => normalizeJob(j));
+
+    // Non-adjacent multi-word AND search across title + location + description
+    const multi = filterJobs(rich, { searchQuery: 'senior lagos kubernetes' });
+    expect(multi.map((j) => j.id)).toEqual(['1']);
+
+    // Exclusion syntax drops matching jobs
+    const excl = filterJobs(rich, { searchQuery: 'nigeria -intern' });
+    expect(excl.map((j) => j.id)).toEqual(['1']);
+
+    // Accent-insensitive multilingual search
+    const accented = filterJobs(rich, { searchQuery: 'infirmiere zurich' });
+    expect(accented.map((j) => j.id)).toEqual(['6']);
+
+    // Backend 'onsite' matches UI 'in_person' filter
+    const onsite = filterJobs(rich, { workModel: 'in_person' });
+    expect(onsite.map((j) => j.id)).toEqual(['2', '6']);
+
+    // Normalized employment type ('Full-time' <-> 'full_time')
+    const fullTime = filterJobs(rich, { employmentType: 'full_time' });
+    expect(fullTime.map((j) => j.id)).toEqual(['1', '6']);
+
+    // Provider filter also matches ats_source
+    const gh = filterJobs(rich, { provider: 'greenhouse' });
+    expect(gh.map((j) => j.id)).toEqual(['1', '6']);
+  });
+
   it('filters by salary only', () => {
     const withSalary = filterJobs(normalized, { salaryOnly: true });
     expect(withSalary).toHaveLength(2);
