@@ -36,6 +36,8 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('Flush search cache');
     expect(html).toContain('Inventory by source');
     expect(html).toContain('Sign out');
+    expect(html).not.toContain('/ admin');
+    expect(html).not.toContain('bg-[var(--neon)] shrink-0');
   });
 
   it('renders Boards, Jobs, Controls, and Audit sub-sections cleanly', () => {
@@ -92,18 +94,24 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
             last_checked_at: 1730000000,
           },
         ]}
-        jobQuery=""
+        jobQuery="Stripe"
+        jobProvider="greenhouse"
         jobStatus="all"
         busyKey={null}
         onChangeQuery={() => {}}
         onChangeStatus={() => {}}
         onSearch={() => {}}
+        onFilterCompany={() => {}}
+        onFilterProvider={() => {}}
+        onClearFilters={() => {}}
         onSetJobStatus={() => {}}
         onRequeueJob={() => {}}
       />
     );
     expect(jobsHtml).toContain('Jobs Inspector');
     expect(jobsHtml).toContain('Staff Frontend Engineer');
+    expect(jobsHtml).toContain('Clear filters');
+    expect(jobsHtml).toContain('greenhouse');
 
     const controlsHtml = renderToStaticMarkup(
       <AdminControlsSection

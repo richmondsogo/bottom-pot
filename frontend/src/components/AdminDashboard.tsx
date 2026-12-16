@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiUrl } from '../lib/apiBase';
 import { LogoSymbol } from './BottomPotLogo';
@@ -21,15 +22,20 @@ export interface AdminDashboardProps {
   onLogout: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
+const PRIMARY_NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
   { id: 'overview', label: 'Overview', keyHint: '1' },
   { id: 'boards', label: 'Boards', keyHint: '2' },
   { id: 'jobs', label: 'Jobs', keyHint: '3' },
   { id: 'companies', label: 'Companies', keyHint: '4' },
   { id: 'reports', label: 'QA Reports', keyHint: '5' },
+];
+
+const SYSTEM_NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
   { id: 'controls', label: 'Controls', keyHint: '6' },
   { id: 'audit', label: 'Audit Log', keyHint: '7' },
 ];
+
+const NAV_ITEMS = [...PRIMARY_NAV_ITEMS, ...SYSTEM_NAV_ITEMS];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenSearchWorkspace,
@@ -48,6 +54,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [boardQuery, setBoardQuery] = useState('');
   const [boardFilter, setBoardFilter] = useState<'all' | 'due' | 'failing' | 'paused'>('all');
   const [jobQuery, setJobQuery] = useState('');
+  const [jobProvider, setJobProvider] = useState('');
   const [jobStatus, setJobStatus] = useState<'all' | 'active' | 'flagged_review' | 'closed'>('all');
   const [companyQuery, setCompanyQuery] = useState('');
   const [companyFilter, setCompanyFilter] = useState<'all' | 'active' | 'blocked'>('all');
@@ -162,9 +169,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const loadJobs = async (q = jobQuery, st = jobStatus) => {
+  const loadJobs = async (q = jobQuery, st = jobStatus, prov = jobProvider) => {
     const params = new URLSearchParams({ limit: '80', status: st });
     if (q.trim()) params.set('q', q.trim());
+    if (prov.trim()) params.set('provider', prov.trim());
     const res = await fetch(apiUrl(`/api/admin/jobs?${params.toString()}`), {
       credentials: 'include',
     });
@@ -172,6 +180,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const data = await res.json();
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
     }
+  };
+
+  const openJobsFor = (opts: {
+    q?: string;
+    provider?: string;
+    status?: 'all' | 'active' | 'flagged_review' | 'closed';
+  }) => {
+    const nextQ = opts.q ?? '';
+    const nextProv = opts.provider ?? '';
+    const nextStatus = opts.status ?? 'all';
+    setJobQuery(nextQ);
+    setJobProvider(nextProv);
+    setJobStatus(nextStatus);
+    setSection('jobs');
+    void loadJobs(nextQ, nextStatus, nextProv);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openBoardsFor = (opts: { q?: string; status?: 'all' | 'due' | 'failing' | 'paused' }) => {
+    const nextQ = opts.q ?? '';
+    const nextStatus = opts.status ?? 'all';
+    setBoardQuery(nextQ);
+    setBoardFilter(nextStatus);
+    setSection('boards');
+    void loadBoards(nextQ, nextStatus);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const runAction = async (label: string, path: string) => {
@@ -402,9 +436,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [summary]);
 
   const navCounts: Partial<Record<AdminSectionId, number>> = {
-    boards: summary?.total_boards ?? boards.length,
-    companies: companies.length,
-    reports: summary?.open_reports_count ?? 0,
+    boards: summary?.total_boards ?? (boards.length > 0 ? boards.length : undefined),
+    companies: companies.length > 0 ? companies.length : undefined,
+    reports: summary && summary.open_reports_count > 0 ? summary.open_reports_count : undefined,
+  };
+
+  const renderNavButton = (item: { id: AdminSectionId; label: string; keyHint: string }) => {
+    const active = section === item.id;
+    const badgeCount = navCounts[item.id];
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setSection(item.id)}
+        aria-current={active ? 'page' : undefined}
+        title={`${item.label} (${item.keyHint})`}
+        className={`h-9 max-md:h-11 px-3 rounded-lg text-[14px] flex items-center justify-between gap-4 whitespace-nowrap transition-colors duration-140 cursor-pointer ${
+          active
+            ? 'bg-[var(--surface-hover)] text-[var(--ink)] font-medium'
+            : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 font-normal'
+        }`}
+      >
+        <span>{item.label}</span>
+        {badgeCount !== undefined && (
+          <span className="font-mono text-[12px] tabular-nums text-[var(--ink-subtle)]">
+            {badgeCount.toLocaleString()}
+          </span>
+        )}
+      </button>
+    );
   };
 
   const toggleTheme = () => {
@@ -422,81 +482,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       className="min-h-screen w-full bg-[var(--bg)] text-[var(--ink)] font-sans flex flex-col md:flex-row"
     >
       {/* Left Navigation Rail (Desktop) / Spacious Top Nav (Mobile) */}
-      <aside className="w-full md:w-[256px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col justify-between md:sticky md:top-0 md:h-screen">
-        <div className="px-5 py-5 md:px-6 md:py-8 flex flex-col gap-6 md:gap-8">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <LogoSymbol className="h-5 w-auto text-[var(--ink)] shrink-0" aria-hidden="true" />
-              <span className="text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--ink)] truncate">
+      <aside className="w-full md:w-[248px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col justify-between md:sticky md:top-0 md:h-screen">
+        <div className="flex flex-col">
+          {/* Brand bar aligned to site header rhythm (72px desktop) */}
+          <div className="h-[64px] md:h-[72px] px-5 md:px-6 md:border-b border-[var(--border)] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 select-none">
+              <LogoSymbol
+                className="h-5 w-auto text-[var(--logo-symbol)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-[15.5px] font-semibold tracking-[-0.024em] text-[var(--ink)] whitespace-nowrap">
                 Bottom Pot
               </span>
-              <span className="text-[13px] text-[var(--ink-subtle)]">/ admin</span>
             </div>
             <button
               type="button"
               onClick={() => void refreshAll()}
               disabled={loading}
+              aria-label="Refresh data"
               title="Refresh data (r)"
-              className="text-[13px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+              className="size-8 rounded-lg inline-flex items-center justify-center text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-40 shrink-0"
             >
-              {loading ? 'Syncing…' : 'Refresh'}
+              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
           </div>
 
-          <nav aria-label="Admin sections" className="flex md:flex-col gap-1.5 overflow-x-auto pb-1 md:pb-0">
-            {NAV_ITEMS.map((item) => {
-              const active = section === item.id;
-              const badgeCount = navCounts[item.id];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSection(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`h-10 max-md:h-11 px-3.5 rounded-lg text-[14.5px] flex items-center justify-between gap-4 whitespace-nowrap transition-colors duration-140 cursor-pointer ${
-                    active
-                      ? 'bg-[var(--surface-hover)] text-[var(--ink)] font-semibold'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 font-normal'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    {active && (
-                      <span
-                        className="size-1.5 rounded-full bg-[var(--neon)] shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{item.label}</span>
-                  </span>
-                  <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-subtle)]">
-                    {badgeCount !== undefined ? badgeCount.toLocaleString() : item.keyHint}
-                  </span>
-                </button>
-              );
-            })}
+          <nav
+            aria-label="Admin sections"
+            className="px-4 pb-3 md:px-4 md:py-5 flex md:flex-col gap-1 overflow-x-auto"
+          >
+            <div className="flex md:flex-col gap-0.5">
+              {PRIMARY_NAV_ITEMS.map(renderNavButton)}
+            </div>
+            <div className="flex md:flex-col gap-0.5 md:mt-4 md:pt-4 md:border-t md:border-[var(--border)]">
+              {SYSTEM_NAV_ITEMS.map(renderNavButton)}
+            </div>
           </nav>
         </div>
 
         {/* Bottom Rail Utilities */}
-        <div className="hidden md:flex flex-col gap-1 px-6 py-5 border-t border-[var(--border)]">
+        <div className="hidden md:flex flex-col gap-0.5 px-4 py-4 border-t border-[var(--border)]">
           <button
             type="button"
             onClick={onOpenSearchWorkspace}
-            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
+            className="h-9 px-3 rounded-lg text-left text-[13.5px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Search &amp; telemetry
           </button>
           <button
             type="button"
             onClick={toggleTheme}
-            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
+            className="h-9 px-3 rounded-lg text-left text-[13.5px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Toggle theme
           </button>
           <button
             type="button"
             onClick={onLogout}
-            className="h-10 px-3.5 rounded-lg text-left text-[14px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
+            className="h-9 px-3 rounded-lg text-left text-[13.5px] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 transition-colors cursor-pointer"
           >
             Sign out
           </button>
@@ -504,16 +547,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </aside>
 
       {/* Main Content Canvas */}
-      <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-16 py-10 sm:py-14 lg:py-16">
-        <div className="max-w-[1040px] mx-auto flex flex-col gap-14 sm:gap-16">
+      <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-14 pt-10 sm:pt-12 lg:pt-14 pb-20">
+        <div className="max-w-[1020px] mx-auto flex flex-col gap-14 sm:gap-16">
           {section === 'overview' && (
             <>
               <header className="flex flex-wrap items-end justify-between gap-6">
-                <div className="flex flex-col gap-3">
-                  <h1 className="text-[28px] sm:text-[36px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
+                <div className="flex flex-col gap-2.5">
+                  <h1 className="text-[28px] sm:text-[34px] font-semibold tracking-[-0.032em] leading-[1.08] text-[var(--ink)] [text-wrap:balance]">
                     Operations Control Center
                   </h1>
-                  <p className="text-[15.5px] sm:text-[16.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
+                  <p className="text-[15.5px] text-[var(--ink-muted)] leading-relaxed max-w-[58ch] [text-wrap:pretty]">
                     {summary
                       ? `${summary.healthy ? 'Pipeline healthy' : 'Attention required'} · ${
                           config?.gemini_free_tier_mode
@@ -544,24 +587,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </header>
 
-              {/* Borderless Hairline KPI Strip */}
+              {/* Borderless Hairline KPI Strip (Clickable drill-downs + symmetric divider geometry) */}
               <section
                 aria-label="Pipeline metrics"
-                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-8 py-8 sm:py-10 border-y border-[var(--border)] lg:divide-x lg:divide-[var(--border)]"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-8 lg:gap-x-0 gap-y-8 py-8 sm:py-9 border-y border-[var(--border)] lg:divide-x lg:divide-[var(--border)]"
               >
-                <div className="lg:pr-6 flex flex-col gap-2">
-                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Active jobs</span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
+                <button
+                  type="button"
+                  onClick={() => openJobsFor({ status: 'active' })}
+                  className="group text-left lg:pr-8 flex flex-col gap-2 cursor-pointer focus-visible:outline-none"
+                >
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+                    Active jobs
+                  </span>
+                  <span className="text-[32px] sm:text-[36px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                     {summary ? summary.total_active_jobs.toLocaleString() : '—'}
                   </span>
                   <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
                     {summary ? `${summary.hydration_pct}% full descriptions` : '—'}
                   </span>
-                </div>
+                </button>
 
-                <div className="lg:px-8 flex flex-col gap-2">
-                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Tracked boards</span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
+                <button
+                  type="button"
+                  onClick={() => openBoardsFor({ status: 'all' })}
+                  className="group text-left lg:px-8 flex flex-col gap-2 cursor-pointer focus-visible:outline-none"
+                >
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+                    Tracked boards
+                  </span>
+                  <span className="text-[32px] sm:text-[36px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                     {summary ? summary.total_boards.toLocaleString() : '—'}
                   </span>
                   <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
@@ -569,11 +624,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? `${summary.due_boards} due · ${summary.zero_job_alarms.length} alarms`
                       : '—'}
                   </span>
-                </div>
+                </button>
 
-                <div className="lg:px-8 flex flex-col gap-2">
-                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Gemini spend</span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
+                <button
+                  type="button"
+                  onClick={() => setSection('controls')}
+                  className="group text-left lg:px-8 flex flex-col gap-2 cursor-pointer focus-visible:outline-none"
+                >
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+                    Gemini spend
+                  </span>
+                  <span className="text-[32px] sm:text-[36px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                     {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
                   </span>
                   <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
@@ -581,11 +642,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? `$${summary.month_cap_usd.toFixed(2)} monthly cap · ${summary.thoughts_token_count} thinking`
                       : '—'}
                   </span>
-                </div>
+                </button>
 
-                <div className="lg:pl-8 flex flex-col gap-2">
-                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)]">Employers &amp; QA</span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)]">
+                <button
+                  type="button"
+                  onClick={() => setSection('companies')}
+                  className="group text-left lg:pl-8 flex flex-col gap-2 cursor-pointer focus-visible:outline-none"
+                >
+                  <span className="text-[13.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+                    Employers &amp; QA
+                  </span>
+                  <span className="text-[32px] sm:text-[36px] font-semibold tracking-[-0.036em] leading-[1.05] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                     {companies.length.toLocaleString()}
                   </span>
                   <span className="text-[13.5px] text-[var(--ink-muted)] tabular-nums">
@@ -593,7 +660,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? `${summary.open_reports_count} open reports · ${summary.blocked_companies_count} blocked`
                       : '—'}
                   </span>
-                </div>
+                </button>
               </section>
 
               {/* Manual Operations: Open 2-Column Hairline Directory (Matches SourcesPage craft) */}
@@ -707,8 +774,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]">
                       {sortedSources.map((src) => (
-                        <tr key={src.name} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
-                          <td className="py-4 pr-6 text-[15px] font-medium text-[var(--ink)]">
+                        <tr
+                          key={src.name}
+                          onClick={() => openJobsFor({ provider: src.name, status: 'active' })}
+                          className="group cursor-pointer hover:bg-[var(--surface-hover)]/55 transition-colors"
+                        >
+                          <td className="py-4 pr-6 text-[15px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                             {src.name}
                           </td>
                           <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
@@ -747,6 +818,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onSearch={() => void loadBoards()}
               onBoardAction={(id, action) => void handleBoardAction(id, action)}
               onAddBoard={handleAddBoard}
+              onViewBoardJobs={(board) =>
+                openJobsFor({
+                  q: board.company_name || board.board_token,
+                  provider: board.ats_provider,
+                  status: 'all',
+                })
+              }
             />
           )}
 
@@ -754,14 +832,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <AdminJobsSection
               jobs={jobs}
               jobQuery={jobQuery}
+              jobProvider={jobProvider}
               jobStatus={jobStatus}
               busyKey={busyKey}
               onChangeQuery={setJobQuery}
               onChangeStatus={(st) => {
                 setJobStatus(st);
-                void loadJobs(jobQuery, st);
+                void loadJobs(jobQuery, st, jobProvider);
               }}
               onSearch={() => void loadJobs()}
+              onFilterCompany={(company) => openJobsFor({ q: company, provider: '', status: 'all' })}
+              onFilterProvider={(provider) =>
+                openJobsFor({ q: jobQuery, provider, status: jobStatus })
+              }
+              onClearFilters={() => openJobsFor({ q: '', provider: '', status: 'all' })}
               onSetJobStatus={(id, st) => void handleSetJobStatus(id, st)}
               onRequeueJob={(id) => void handleRequeueJob(id)}
             />
@@ -841,9 +925,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </tr>
                       ) : (
                         visibleCompanies.map((c) => (
-                          <tr key={c.slug} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                          <tr
+                            key={c.slug}
+                            onClick={() => openJobsFor({ q: c.canonical_name, provider: '', status: 'all' })}
+                            className="group cursor-pointer hover:bg-[var(--surface-hover)]/55 transition-colors"
+                          >
                             <td className="py-4 pr-6">
-                              <div className="text-[15px] font-medium text-[var(--ink)]">
+                              <div className="text-[15px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                                 {c.canonical_name}
                               </div>
                               <div className="text-[13px] font-mono text-[var(--ink-subtle)] mt-0.5">
@@ -851,7 +939,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </div>
                             </td>
                             <td className="py-4 pr-6 text-[14px] text-[var(--ink-muted)]">
-                              {c.ats_provider || '—'}
+                              {c.ats_provider ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openJobsFor({ provider: c.ats_provider ?? '', status: 'active' });
+                                  }}
+                                  className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
+                                >
+                                  {c.ats_provider}
+                                </button>
+                              ) : (
+                                '—'
+                              )}
                             </td>
                             <td className="py-4 pr-6 font-mono text-[14px] tabular-nums text-[var(--ink)]">
                               {c.active_job_count.toLocaleString()}
@@ -866,7 +967,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               {c.is_blocked ? 'Blocked (410)' : 'Active'}
                             </td>
-                            <td className="py-4 text-right whitespace-nowrap">
+                            <td
+                              className="py-4 text-right whitespace-nowrap space-x-4"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openJobsFor({ q: c.canonical_name, provider: '', status: 'all' })
+                                }
+                                className="text-[13.5px] font-medium text-[var(--ink)] hover:text-[var(--neon-text)] underline underline-offset-4 cursor-pointer"
+                              >
+                                View jobs
+                              </button>
                               <button
                                 type="button"
                                 disabled={busyKey === `co:${c.slug}`}
@@ -946,9 +1059,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </tr>
                       ) : (
                         visibleReports.map((r) => (
-                          <tr key={r.job_id} className="hover:bg-[var(--surface-hover)]/45 transition-colors">
+                          <tr
+                            key={r.job_id}
+                            onClick={() => openJobsFor({ q: r.job_id, status: 'all' })}
+                            className="group cursor-pointer hover:bg-[var(--surface-hover)]/55 transition-colors"
+                          >
                             <td className="py-4 pr-6">
-                              <div className="text-[15px] font-medium text-[var(--ink)]">
+                              <div className="text-[15px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                                 {r.title || r.job_id}
                               </div>
                               <div className="text-[13.5px] text-[var(--ink-muted)] mt-0.5">
@@ -965,7 +1082,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <td className="py-4 pr-6 text-[14px] capitalize text-[var(--ink-muted)]">
                               {r.status}
                             </td>
-                            <td className="py-4 text-right whitespace-nowrap space-x-5">
+                            <td
+                              className="py-4 text-right whitespace-nowrap space-x-5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
                                 disabled={busyKey === `rep:${r.job_id}`}
