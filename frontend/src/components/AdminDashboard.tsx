@@ -1,134 +1,120 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Ban,
-  CheckCircle2,
-  Coins,
-  Database,
-  Download,
-  Flag,
-  LogOut,
-  Play,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { apiUrl } from '../lib/apiBase';
 import { LogoSymbol } from './BottomPotLogo';
-
-interface HealthSummary {
-  healthy: boolean;
-  total_active_jobs: number;
-  hydrated_jobs: number;
-  hydration_pct: number;
-  total_boards: number;
-  due_boards: number;
-  jobs_by_source: Record<string, number>;
-  zero_job_alarms: string[];
-  mtd_gemini_spend_usd: number;
-  month_cap_usd: number;
-  day_gemini_spend_usd: number;
-  day_cap_usd: number;
-  thoughts_token_count: number;
-  publish_gate_rejections: number;
-  ghost_risk_count: number;
-  open_reports_count: number;
-  blocked_companies_count: number;
-  fx_currencies_count: number;
-  fx_last_synced_at: number;
-  gemini_configured: boolean;
-}
-
-interface CompanyRow {
-  slug: string;
-  canonical_name: string;
-  domain: string | null;
-  ats_provider: string | null;
-  sponsor_rate: number;
-  remote_rate: number;
-  active_job_count: number;
-  is_blocked: boolean;
-}
-
-interface ReportRow {
-  job_id: string;
-  status: string;
-  report_count: number;
-  latest_reason: string;
-  latest_details: string;
-  last_reported_at: number;
-  title: string;
-  company: string;
-  job_status: string;
-}
+import { AdminBoardsSection, AdminJobsSection } from './admin/AdminBoardsAndJobs';
+import { AdminAuditSection, AdminControlsSection } from './admin/AdminControlsAndAudit';
+import type {
+  AdminJobRow,
+  AdminSectionId,
+  AuditEntry,
+  BoardRow,
+  CompanyRow,
+  FxRateRow,
+  HealthSummary,
+  ReportRow,
+  RuntimeConfig,
+} from './admin/adminTypes';
 
 export interface AdminDashboardProps {
   onOpenSearchWorkspace: () => void;
   onLogout: () => void;
 }
 
+const NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
+  { id: 'overview', label: 'Overview', keyHint: '1' },
+  { id: 'boards', label: 'Boards', keyHint: '2' },
+  { id: 'jobs', label: 'Jobs', keyHint: '3' },
+  { id: 'companies', label: 'Companies', keyHint: '4' },
+  { id: 'reports', label: 'QA Reports', keyHint: '5' },
+  { id: 'controls', label: 'Controls', keyHint: '6' },
+  { id: 'audit', label: 'Audit Log', keyHint: '7' },
+];
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenSearchWorkspace,
   onLogout,
 }) => {
+  const [section, setSection] = useState<AdminSectionId>('overview');
   const [summary, setSummary] = useState<HealthSummary | null>(null);
+  const [boards, setBoards] = useState<BoardRow[]>([]);
+  const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
-  const [companyQuery, setCompanyQuery] = useState('');
   const [reports, setReports] = useState<ReportRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [actionBanner, setActionBanner] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [config, setConfig] = useState<RuntimeConfig | null>(null);
+  const [fxRates, setFxRates] = useState<FxRateRow[]>([]);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
 
-  const fetchAllData = useCallback(async (searchFilter = '') => {
-    const qParam = searchFilter.trim() ? `&q=${encodeURIComponent(searchFilter.trim())}` : '';
-    const [hRes, cRes, rRes] = await Promise.all([
+  const [boardQuery, setBoardQuery] = useState('');
+  const [boardFilter, setBoardFilter] = useState<'all' | 'due' | 'failing' | 'paused'>('all');
+  const [jobQuery, setJobQuery] = useState('');
+  const [jobStatus, setJobStatus] = useState<'all' | 'active' | 'flagged_review' | 'closed'>('all');
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [companyFilter, setCompanyFilter] = useState<'all' | 'active' | 'blocked'>('all');
+  const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'confirmed' | 'dismissed'>('all');
+
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [lastOutput, setLastOutput] = useState<string | null>(null);
+
+  const fetchCore = useCallback(async () => {
+    const [hRes, cRes, rRes, cfgRes, bRes, jRes, fxRes, audRes] = await Promise.all([
       fetch(apiUrl('/api/admin/health-summary'), { credentials: 'include' }),
-      fetch(apiUrl(`/api/admin/companies?include_blocked=true${qParam}`), {
-        credentials: 'include',
-      }),
+      fetch(apiUrl('/api/admin/companies?include_blocked=true'), { credentials: 'include' }),
       fetch(apiUrl('/api/admin/reports'), { credentials: 'include' }),
+      fetch(apiUrl('/api/admin/config'), { credentials: 'include' }),
+      fetch(apiUrl('/api/admin/boards?limit=250'), { credentials: 'include' }),
+      fetch(apiUrl('/api/admin/jobs?limit=60'), { credentials: 'include' }),
+      fetch(apiUrl('/api/admin/fx-rates'), { credentials: 'include' }),
+      fetch(apiUrl('/api/admin/audit-log?limit=80'), { credentials: 'include' }),
     ]);
-    const nextSummary = hRes.ok ? ((await hRes.json()) as HealthSummary) : null;
-    const cData = cRes.ok ? await cRes.json() : null;
-    const nextCompanies =
-      cData && Array.isArray(cData.companies) ? (cData.companies as CompanyRow[]) : null;
-    const rData = rRes.ok ? await rRes.json() : null;
-    const nextReports =
-      rData && Array.isArray(rData.reports) ? (rData.reports as ReportRow[]) : null;
-    return { nextSummary, nextCompanies, nextReports };
+    return {
+      summary: hRes.ok ? ((await hRes.json()) as HealthSummary) : null,
+      companies: cRes.ok ? (((await cRes.json()).companies ?? []) as CompanyRow[]) : null,
+      reports: rRes.ok ? (((await rRes.json()).reports ?? []) as ReportRow[]) : null,
+      config: cfgRes.ok ? ((await cfgRes.json()) as RuntimeConfig) : null,
+      boards: bRes.ok ? (((await bRes.json()).boards ?? []) as BoardRow[]) : null,
+      jobs: jRes.ok ? (((await jRes.json()).jobs ?? []) as AdminJobRow[]) : null,
+      fxRates: fxRes.ok ? (((await fxRes.json()).rates ?? []) as FxRateRow[]) : null,
+      audit: audRes.ok ? (((await audRes.json()).entries ?? []) as AuditEntry[]) : null,
+    };
   }, []);
 
-  const loadAll = useCallback(
-    async (searchFilter = '') => {
-      setLoading(true);
-      setErrorMsg(null);
-      try {
-        const { nextSummary, nextCompanies, nextReports } = await fetchAllData(searchFilter);
-        if (nextSummary) setSummary(nextSummary);
-        if (nextCompanies) setCompanies(nextCompanies);
-        if (nextReports) setReports(nextReports);
-      } catch {
-        setErrorMsg('Unable to load admin operations data.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [fetchAllData]
-  );
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await fetchCore();
+      if (data.summary) setSummary(data.summary);
+      if (data.companies) setCompanies(data.companies);
+      if (data.reports) setReports(data.reports);
+      if (data.config) setConfig(data.config);
+      if (data.boards) setBoards(data.boards);
+      if (data.jobs) setJobs(data.jobs);
+      if (data.fxRates) setFxRates(data.fxRates);
+      if (data.audit) setAuditEntries(data.audit);
+    } catch {
+      toast.error('Failed to refresh admin data.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchCore]);
 
   useEffect(() => {
     let active = true;
-    fetchAllData('')
-      .then(({ nextSummary, nextCompanies, nextReports }) => {
+    fetchCore()
+      .then((data) => {
         if (!active) return;
-        if (nextSummary) setSummary(nextSummary);
-        if (nextCompanies) setCompanies(nextCompanies);
-        if (nextReports) setReports(nextReports);
+        if (data.summary) setSummary(data.summary);
+        if (data.companies) setCompanies(data.companies);
+        if (data.reports) setReports(data.reports);
+        if (data.config) setConfig(data.config);
+        if (data.boards) setBoards(data.boards);
+        if (data.jobs) setJobs(data.jobs);
+        if (data.fxRates) setFxRates(data.fxRates);
+        if (data.audit) setAuditEntries(data.audit);
       })
       .catch(() => {
-        if (active) setErrorMsg('Unable to load admin operations data.');
+        if (active) toast.error('Unable to load admin operations data.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -136,71 +122,192 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => {
       active = false;
     };
-  }, [fetchAllData]);
+  }, [fetchCore]);
+
+  // Keyboard shortcuts: 1-7 switch sections, R refreshes (ignored inside inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < NAV_ITEMS.length) {
+        setSection(NAV_ITEMS[idx].id);
+      } else if (e.key.toLowerCase() === 'r') {
+        void refreshAll();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [refreshAll]);
+
+  const loadBoards = async (q = boardQuery, st = boardFilter) => {
+    const params = new URLSearchParams({ limit: '250' });
+    if (q.trim()) params.set('q', q.trim());
+    if (st !== 'all') params.set('status', st);
+    const res = await fetch(apiUrl(`/api/admin/boards?${params.toString()}`), {
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setBoards(Array.isArray(data.boards) ? data.boards : []);
+    }
+  };
+
+  const loadJobs = async (q = jobQuery, st = jobStatus) => {
+    const params = new URLSearchParams({ limit: '80', status: st });
+    if (q.trim()) params.set('q', q.trim());
+    const res = await fetch(apiUrl(`/api/admin/jobs?${params.toString()}`), {
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+    }
+  };
 
   const runAction = async (label: string, path: string) => {
-    setBusyAction(path);
-    setActionBanner(null);
+    setBusyKey(path);
     try {
       const res = await fetch(apiUrl(path), { method: 'POST', credentials: 'include' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setActionBanner(`${label} failed (${res.status}).`);
+        toast.error(`${label} failed (${res.status})`);
       } else {
-        setActionBanner(`${label} completed: ${JSON.stringify(data)}`);
-        await loadAll(companyQuery);
+        setLastOutput(`${label}: ${JSON.stringify(data)}`);
+        toast.success(`${label} completed`);
+        await refreshAll();
       }
     } catch {
-      setActionBanner(`${label} request failed.`);
+      toast.error(`${label} request failed`);
     } finally {
-      setBusyAction(null);
+      setBusyKey(null);
     }
   };
 
-  const handleToggleBlock = async (slug: string, nextBlocked: boolean) => {
-    setBusyAction(`block:${slug}`);
+  const handleBoardAction = async (
+    boardId: number,
+    action: 'reset_failures' | 'force_due' | 'pause' | 'resume'
+  ) => {
+    setBusyKey(`board:${boardId}`);
+    try {
+      const res = await fetch(apiUrl(`/api/admin/boards/${boardId}/status`), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        toast.success(`Board updated (${action})`);
+        await loadBoards();
+      } else {
+        toast.error('Failed to update board');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAddBoard = async (provider: string, token: string, companyName: string) => {
+    setBusyKey('board:add');
+    try {
+      const res = await fetch(apiUrl('/api/admin/boards'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ats_provider: provider,
+          board_token: token,
+          company_name: companyName || token,
+        }),
+      });
+      if (res.ok) {
+        toast.success(`Registered ${provider}:${token}`);
+        await refreshAll();
+        return true;
+      }
+      toast.error('Unable to register board');
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSetJobStatus = async (jobId: string, nextStatus: 'active' | 'closed' | 'flagged_review') => {
+    setBusyKey(`job:${jobId}`);
+    try {
+      const res = await fetch(apiUrl(`/api/admin/jobs/${encodeURIComponent(jobId)}/status`), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (res.ok) {
+        toast.success(`Job marked ${nextStatus}`);
+        await loadJobs();
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRequeueJob = async (jobId: string) => {
+    setBusyKey(`job:${jobId}`);
+    try {
+      const res = await fetch(apiUrl(`/api/admin/jobs/${encodeURIComponent(jobId)}/requeue`), {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        toast.success('Re-queued for Gemini enrichment');
+        await loadJobs();
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleCompanyBlock = async (slug: string, blocked: boolean) => {
+    setBusyKey(`co:${slug}`);
     try {
       const res = await fetch(apiUrl(`/api/admin/companies/${encodeURIComponent(slug)}/block`), {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocked: nextBlocked }),
+        body: JSON.stringify({ blocked }),
       });
       if (res.ok) {
-        setActionBanner(
-          nextBlocked
-            ? `Blocked ${slug} (410 Gone active immediately).`
-            : `Restored ${slug} listings.`
-        );
-        await loadAll(companyQuery);
+        toast.success(blocked ? `Blocked ${slug} (410 Gone)` : `Restored ${slug}`);
+        await refreshAll();
       }
     } finally {
-      setBusyAction(null);
+      setBusyKey(null);
     }
   };
 
   const handleResolveReport = async (jobId: string, action: 'confirm' | 'dismiss') => {
-    setBusyAction(`rep:${jobId}`);
+    setBusyKey(`rep:${jobId}`);
     try {
-      const res = await fetch(
-        apiUrl(`/api/admin/reports/${encodeURIComponent(jobId)}/resolve`),
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action }),
-        }
-      );
+      const res = await fetch(apiUrl(`/api/admin/reports/${encodeURIComponent(jobId)}/resolve`), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
       if (res.ok) {
-        setActionBanner(
-          action === 'confirm'
-            ? `Confirmed and hid ${jobId} (added to golden eval export).`
-            : `Dismissed reports and restored ${jobId}.`
-        );
-        await loadAll(companyQuery);
+        toast.success(action === 'confirm' ? 'Confirmed & hidden' : 'Dismissed & restored');
+        await refreshAll();
       }
     } finally {
-      setBusyAction(null);
+      setBusyKey(null);
     }
   };
 
@@ -217,380 +324,605 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const monthPct = summary
-    ? Math.min(100, Math.round((summary.mtd_gemini_spend_usd / Math.max(0.01, summary.month_cap_usd)) * 100))
-    : 0;
-  const dayPct = summary
-    ? Math.min(100, Math.round((summary.day_gemini_spend_usd / Math.max(0.01, summary.day_cap_usd)) * 100))
-    : 0;
+  const handlePatchConfig = async (patch: Partial<RuntimeConfig>) => {
+    const firstKey = Object.keys(patch)[0] || 'save';
+    setBusyKey(`cfg:${firstKey}`);
+    try {
+      const res = await fetch(apiUrl('/api/admin/config'), {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        setConfig((await res.json()) as RuntimeConfig);
+        toast.success('Runtime setting updated');
+        await refreshAll();
+      } else {
+        toast.error('Failed to update setting');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePushIndex = async (url: string, action: 'URL_UPDATED' | 'URL_DELETED') => {
+    setBusyKey('push-index');
+    try {
+      const res = await fetch(apiUrl('/api/admin/actions/push-index'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setLastOutput(`Push index (${action}): ${JSON.stringify(data.result)}`);
+        toast.success(`Dispatched ${action}`);
+      } else {
+        toast.error('Push index request failed');
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const visibleCompanies = useMemo(() => {
+    const needle = companyQuery.trim().toLowerCase();
+    return companies.filter((c) => {
+      if (companyFilter === 'active' && c.is_blocked) return false;
+      if (companyFilter === 'blocked' && !c.is_blocked) return false;
+      if (
+        needle &&
+        !c.canonical_name.toLowerCase().includes(needle) &&
+        !c.slug.toLowerCase().includes(needle) &&
+        !(c.domain || '').toLowerCase().includes(needle)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [companies, companyQuery, companyFilter]);
+
+  const visibleReports = useMemo(() => {
+    if (reportFilter === 'all') return reports;
+    return reports.filter((r) => r.status === reportFilter);
+  }, [reports, reportFilter]);
+
+  const sortedSources = useMemo(() => {
+    if (!summary) return [];
+    const total = Math.max(1, summary.total_active_jobs);
+    return Object.entries(summary.jobs_by_source)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, count]) => ({
+        name,
+        count,
+        share: ((count / total) * 100).toFixed(1),
+      }));
+  }, [summary]);
+
+  const navCounts: Partial<Record<AdminSectionId, number>> = {
+    boards: summary?.total_boards ?? boards.length,
+    companies: companies.length,
+    reports: summary?.open_reports_count ?? 0,
+  };
+
+  const toggleTheme = () => {
+    const isDark = document.documentElement.classList.toggle('dark');
+    try {
+      localStorage.setItem('bp.theme', isDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   return (
     <div
       data-testid="admin-operations-dashboard"
-      className="min-h-screen w-full bg-[var(--bg)] text-[var(--ink)] font-sans"
+      className="min-h-screen w-full bg-[var(--bg)] text-[var(--ink)] font-sans flex flex-col md:flex-row"
     >
-      {/* Top Admin Command Bar */}
-      <header className="border-b border-[var(--border)] bg-[var(--surface)] sticky top-0 z-20">
-        <div className="page-shell py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <LogoSymbol className="h-5 w-auto text-[var(--ink)]" aria-hidden="true" />
-            <span className="font-semibold text-sm tracking-tight">Bottom Pot</span>
-            <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--surface-subtle)]">
-              ADMIN
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Left Navigation Rail (Desktop) / Compact Top Nav (Mobile) */}
+      <aside className="w-full md:w-[224px] shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--bg)] flex flex-col justify-between md:sticky md:top-0 md:h-screen">
+        <div className="p-4 md:p-5 flex flex-col gap-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <LogoSymbol className="h-4 w-auto text-[var(--ink)]" aria-hidden="true" />
+              <span className="font-semibold text-sm tracking-[-0.02em]">Bottom Pot</span>
+              <span className="text-[11px] font-mono text-[var(--ink-subtle)]">/ admin</span>
+            </div>
             <button
               type="button"
-              onClick={onOpenSearchWorkspace}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Search className="size-3.5" aria-hidden="true" />
-              Search &amp; telemetry
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadAll(companyQuery)}
+              onClick={() => void refreshAll()}
               disabled={loading}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              title="Refresh data (r)"
+              className="text-xs font-mono text-[var(--ink-subtle)] hover:text-[var(--ink)] cursor-pointer disabled:opacity-40"
             >
-              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-              Refresh
-            </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="size-3.5" aria-hidden="true" />
-              Sign out
+              {loading ? '...' : 'sync'}
             </button>
           </div>
-        </div>
-      </header>
 
-      <main className="page-shell py-6 md:py-8 flex flex-col gap-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-[-0.02em]">Operations Control Center</h1>
-            <p className="text-sm text-[var(--ink-muted)] mt-1">
-              Live ingestion health, Gemini budget lock, employer kill-switch, and user QA loop.
-            </p>
-          </div>
-          {summary && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)]">
-              {summary.healthy ? (
-                <CheckCircle2 className="size-3.5 text-[var(--ink)]" aria-hidden="true" />
-              ) : (
-                <AlertTriangle className="size-3.5 text-[var(--ink)]" aria-hidden="true" />
-              )}
-              {summary.healthy ? 'Pipeline healthy' : 'Needs attention'} ·{' '}
-              {summary.gemini_configured ? 'Gemini key active' : 'Gemini key unset ($0 mode)'}
-            </span>
-          )}
-        </div>
-
-        {errorMsg && (
-          <div role="alert" className="p-3 rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 text-xs font-mono">
-            {errorMsg}
-          </div>
-        )}
-
-        {actionBanner && (
-          <div role="status" className="p-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] text-xs font-mono break-all">
-            {actionBanner}
-          </div>
-        )}
-
-        {/* KPI Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Pipeline metrics">
-          <div className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>Active monitored jobs</span>
-              <Database className="size-4" aria-hidden="true" />
-            </div>
-            <div className="text-2xl font-semibold font-mono tabular-nums">
-              {summary ? summary.total_active_jobs.toLocaleString() : '—'}
-            </div>
-            <div className="text-xs text-[var(--ink-muted)] font-mono tabular-nums">
-              Hydration: {summary ? `${summary.hydration_pct}%` : '—'} · Ghost risk:{' '}
-              {summary ? summary.ghost_risk_count : '—'}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>Monitored boards</span>
-              <Activity className="size-4" aria-hidden="true" />
-            </div>
-            <div className="text-2xl font-semibold font-mono tabular-nums">
-              {summary ? summary.total_boards.toLocaleString() : '—'}
-            </div>
-            <div className="text-xs text-[var(--ink-muted)] font-mono tabular-nums">
-              Due: {summary ? summary.due_boards : '—'} · 0-job alarms:{' '}
-              {summary ? summary.zero_job_alarms.length : '—'}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>Gemini budget lock</span>
-              <Coins className="size-4" aria-hidden="true" />
-            </div>
-            <div className="text-lg font-semibold font-mono tabular-nums">
-              {summary
-                ? `$${summary.mtd_gemini_spend_usd.toFixed(3)} / $${summary.month_cap_usd.toFixed(2)}`
-                : '—'}
-            </div>
-            <div className="w-full h-1.5 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] overflow-hidden">
-              <div className="h-full bg-[var(--ink)]" style={{ width: `${monthPct}%` }} />
-            </div>
-            <div className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums">
-              Today: {summary ? `$${summary.day_gemini_spend_usd.toFixed(3)} / $${summary.day_cap_usd.toFixed(2)} (${dayPct}%)` : '—'} · thoughts=
-              {summary ? summary.thoughts_token_count : 0}
-            </div>
-          </div>
-
-          <div className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-              <span>QA &amp; governance</span>
-              <ShieldCheck className="size-4" aria-hidden="true" />
-            </div>
-            <div className="text-2xl font-semibold font-mono tabular-nums">
-              {summary ? summary.open_reports_count : '—'}{' '}
-              <span className="text-xs font-normal text-[var(--ink-muted)]">open reports</span>
-            </div>
-            <div className="text-xs text-[var(--ink-muted)] font-mono tabular-nums">
-              Blocked: {summary ? summary.blocked_companies_count : '—'} · FX currencies:{' '}
-              {summary ? summary.fx_currencies_count : '—'}
-            </div>
-          </div>
-        </section>
-
-        {/* One-Click Operational Triggers */}
-        <section className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3">
-          <h2 className="text-sm font-semibold">Manual triggers</h2>
-          <div className="flex flex-wrap gap-2">
-            {[
-              ['Run board monitor (5 boards)', '/api/admin/actions/monitor?max_boards=5'],
-              ['Run eligibility enricher', '/api/admin/actions/enrich'],
-              ['Sync daily FX rates', '/api/admin/actions/sync-fx'],
-              ['Reap 48h batches & prune Neon', '/api/admin/actions/reap-prune'],
-            ].map(([label, path]) => (
-              <button
-                key={path}
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => void runAction(label, path)}
-                className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Play className="size-3" aria-hidden="true" />
-                {busyAction === path ? 'Running...' : label}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* Per-Source Health */}
-        {summary && (
-          <section className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3">
-            <h2 className="text-sm font-semibold">Jobs by source</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-              {Object.entries(summary.jobs_by_source).map(([src, cnt]) => (
-                <div
-                  key={src}
-                  className="px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] flex items-center justify-between text-xs"
+          <nav aria-label="Admin sections" className="flex md:flex-col gap-1 overflow-x-auto">
+            {NAV_ITEMS.map((item) => {
+              const active = section === item.id;
+              const badgeCount = navCounts[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`h-8 px-2.5 rounded-[var(--radius-md)] text-xs flex items-center justify-between gap-3 whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-[var(--surface-hover)] text-[var(--ink)] font-medium'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60'
+                  }`}
                 >
-                  <span className="font-medium truncate">{src}</span>
-                  <span className="font-mono tabular-nums text-[var(--ink-muted)]">
-                    {cnt}
-                    {cnt === 0 ? ' !' : ''}
+                  <span>{item.label}</span>
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--ink-subtle)]">
+                    {badgeCount !== undefined ? badgeCount : item.keyHint}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Rail Actions */}
+        <div className="hidden md:flex flex-col gap-1 p-4 border-t border-[var(--border)] text-xs">
+          <button
+            type="button"
+            onClick={onOpenSearchWorkspace}
+            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+          >
+            Search &amp; telemetry
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+          >
+            Toggle theme
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="h-8 px-2.5 rounded-[var(--radius-md)] text-left text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]/60 cursor-pointer"
+          >
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Canvas */}
+      <main className="flex-1 min-w-0 px-5 sm:px-8 md:px-12 py-8 md:py-10">
+        <div className="max-w-[980px] flex flex-col gap-10">
+          {section === 'overview' && (
+            <>
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+                    Operations Control Center
+                  </h1>
+                  <p className="text-sm text-[var(--ink-muted)] mt-1">
+                    {summary
+                      ? `${summary.healthy ? 'Pipeline healthy' : 'Attention required'} · ${
+                          config?.gemini_free_tier_mode
+                            ? 'Gemini Free Tier mode ($0)'
+                            : summary.gemini_configured
+                              ? 'Gemini paid budget lock active'
+                              : 'Gemini key unset'
+                        }`
+                      : 'Loading live telemetry...'}
+                  </p>
+                </div>
+                <div className="flex md:hidden items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={onOpenSearchWorkspace}
+                    className="text-[var(--ink-muted)] underline underline-offset-4 cursor-pointer"
+                  >
+                    Search workspace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="text-[var(--ink-muted)] underline underline-offset-4 cursor-pointer"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </div>
+
+              {/* Borderless Hairline KPI Strip */}
+              <section
+                aria-label="Pipeline metrics"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-y-6 py-6 border-y border-[var(--border)] lg:divide-x lg:divide-[var(--border)]"
+              >
+                <div className="lg:pr-6 flex flex-col gap-1">
+                  <span className="text-xs text-[var(--ink-subtle)]">Active jobs</span>
+                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                    {summary ? summary.total_active_jobs.toLocaleString() : '—'}
+                  </span>
+                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                    {summary ? `${summary.hydration_pct}% hydrated` : '—'}
                   </span>
                 </div>
-              ))}
-            </div>
-          </section>
-        )}
 
-        {/* Employer Kill-Switch (companies table) */}
-        <section className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold">Employer directory &amp; takedown kill-switch</h2>
-              <p className="text-xs text-[var(--ink-muted)]">
-                Blocking an employer sets companies.is_blocked and serves HTTP 410 Gone immediately.
-              </p>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void loadAll(companyQuery);
-              }}
-              className="flex items-center gap-2"
-            >
-              <input
-                type="search"
-                value={companyQuery}
-                onChange={(e) => setCompanyQuery(e.target.value)}
-                placeholder="Filter company or domain..."
-                className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] text-xs"
-              />
-              <button
-                type="submit"
-                className="h-9 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg)] text-xs font-medium cursor-pointer"
-              >
-                Filter
-              </button>
-            </form>
-          </div>
+                <div className="lg:px-6 flex flex-col gap-1">
+                  <span className="text-xs text-[var(--ink-subtle)]">Tracked boards</span>
+                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                    {summary ? summary.total_boards.toLocaleString() : '—'}
+                  </span>
+                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                    {summary ? `${summary.due_boards} due · ${summary.zero_job_alarms.length} alarms` : '—'}
+                  </span>
+                </div>
 
-          <div className="overflow-x-auto border-t border-[var(--border)]">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[var(--ink-muted)]">
-                  <th className="py-2 pr-3 font-medium">Company</th>
-                  <th className="py-2 pr-3 font-medium">Domain</th>
-                  <th className="py-2 pr-3 font-medium">Jobs</th>
-                  <th className="py-2 pr-3 font-medium">Remote</th>
-                  <th className="py-2 pr-3 font-medium">Visa</th>
-                  <th className="py-2 pr-3 font-medium">Status</th>
-                  <th className="py-2 text-right font-medium">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {companies.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-4 text-[var(--ink-muted)]">
-                      No employers normalized yet.
-                    </td>
-                  </tr>
-                ) : (
-                  companies.slice(0, 30).map((co) => (
-                    <tr key={co.slug}>
-                      <td className="py-2 pr-3 font-medium">{co.canonical_name}</td>
-                      <td className="py-2 pr-3 font-mono text-[var(--ink-muted)]">
-                        {co.domain || '—'}
-                      </td>
-                      <td className="py-2 pr-3 font-mono tabular-nums">{co.active_job_count}</td>
-                      <td className="py-2 pr-3 font-mono tabular-nums">
-                        {Math.round(co.remote_rate * 100)}%
-                      </td>
-                      <td className="py-2 pr-3 font-mono tabular-nums">
-                        {Math.round(co.sponsor_rate * 100)}%
-                      </td>
-                      <td className="py-2 pr-3">
-                        <span className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] font-mono">
-                          {co.is_blocked ? 'Blocked (410)' : 'Active'}
-                        </span>
-                      </td>
-                      <td className="py-2 text-right">
-                        <button
-                          type="button"
-                          disabled={busyAction === `block:${co.slug}`}
-                          onClick={() => void handleToggleBlock(co.slug, !co.is_blocked)}
-                          className="h-7 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Ban className="size-3" aria-hidden="true" />
-                          {co.is_blocked ? 'Unblock' : 'Block'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                <div className="lg:px-6 flex flex-col gap-1">
+                  <span className="text-xs text-[var(--ink-subtle)]">Gemini spend</span>
+                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                    {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
+                  </span>
+                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                    {summary
+                      ? `cap $${summary.month_cap_usd.toFixed(2)} · thoughts=${summary.thoughts_token_count}`
+                      : '—'}
+                  </span>
+                </div>
+
+                <div className="lg:pl-6 flex flex-col gap-1">
+                  <span className="text-xs text-[var(--ink-subtle)]">Directory &amp; QA</span>
+                  <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight">
+                    {companies.length.toLocaleString()}
+                  </span>
+                  <span className="text-xs font-mono text-[var(--ink-muted)]">
+                    {summary
+                      ? `${summary.open_reports_count} open reports · ${summary.blocked_companies_count} blocked`
+                      : '—'}
+                  </span>
+                </div>
+              </section>
+
+              {/* Manual Operations Bar */}
+              <section className="flex flex-col gap-3">
+                <h2 className="text-sm font-semibold text-[var(--ink)]">Manual triggers</h2>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
+                    ['Run eligibility enricher', '/api/admin/actions/enrich'],
+                    ['Sync global & RSS feeds', '/api/admin/actions/sync-feeds'],
+                    ['Sync companies from jobs', '/api/admin/actions/sync-companies'],
+                    ['Sync daily FX rates', '/api/admin/actions/sync-fx'],
+                    ['Reap batches & prune', '/api/admin/actions/reap-prune'],
+                    ['Flush search cache', '/api/admin/actions/clear-cache'],
+                    ['Send health digest', '/api/admin/actions/send-digest'],
+                  ].map(([label, path]) => (
+                    <button
+                      key={path}
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => void runAction(label, path)}
+                      className="h-9 px-3.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] active:scale-[0.98] transition-[background-color,border-color,transform] duration-140 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyKey === path ? 'Running...' : label}
+                    </button>
+                  ))}
+                </div>
+                {lastOutput && (
+                  <p
+                    role="status"
+                    className="pt-2 text-xs font-mono text-[var(--ink-muted)] break-all"
+                  >
+                    {lastOutput}
+                  </p>
                 )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+              </section>
 
-        {/* User-Powered QA Reports Queue */}
-        <section className="p-4 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Flag className="size-4 text-[var(--ink-muted)]" aria-hidden="true" />
-              <div>
-                <h2 className="text-sm font-semibold">User QA reports queue</h2>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  Listings auto-hide after 2 independent user reports. Confirmed issues export to your golden eval set.
-                </p>
+              {/* Source Distribution Hairline Table */}
+              <section className="flex flex-col gap-3">
+                <h2 className="text-sm font-semibold text-[var(--ink)]">Inventory by source</h2>
+                <div className="border-t border-[var(--border)] overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
+                        <th className="py-2.5 pr-4 font-medium">Source</th>
+                        <th className="py-2.5 pr-4 font-medium">Active jobs</th>
+                        <th className="py-2.5 pr-4 font-medium">Share</th>
+                        <th className="py-2.5 text-right font-medium">Health</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {sortedSources.map((src) => (
+                        <tr key={src.name}>
+                          <td className="py-2.5 pr-4 font-mono text-[var(--ink)]">{src.name}</td>
+                          <td className="py-2.5 pr-4 font-mono tabular-nums text-[var(--ink)]">
+                            {src.count.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 pr-4 font-mono tabular-nums text-[var(--ink-muted)]">
+                            {src.share}%
+                          </td>
+                          <td
+                            className={`py-2.5 text-right font-mono ${
+                              src.count === 0 ? 'text-destructive font-semibold' : 'text-[var(--ink-subtle)]'
+                            }`}
+                          >
+                            {src.count === 0 ? '0-job alarm' : 'OK'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          )}
+
+          {section === 'boards' && (
+            <AdminBoardsSection
+              boards={boards}
+              boardQuery={boardQuery}
+              boardFilter={boardFilter}
+              busyKey={busyKey}
+              onChangeQuery={setBoardQuery}
+              onChangeFilter={(f) => {
+                setBoardFilter(f);
+                void loadBoards(boardQuery, f);
+              }}
+              onSearch={() => void loadBoards()}
+              onBoardAction={(id, action) => void handleBoardAction(id, action)}
+              onAddBoard={handleAddBoard}
+            />
+          )}
+
+          {section === 'jobs' && (
+            <AdminJobsSection
+              jobs={jobs}
+              jobQuery={jobQuery}
+              jobStatus={jobStatus}
+              busyKey={busyKey}
+              onChangeQuery={setJobQuery}
+              onChangeStatus={(st) => {
+                setJobStatus(st);
+                void loadJobs(jobQuery, st);
+              }}
+              onSearch={() => void loadJobs()}
+              onSetJobStatus={(id, st) => void handleSetJobStatus(id, st)}
+              onRequeueJob={(id) => void handleRequeueJob(id)}
+            />
+          )}
+
+          {section === 'companies' && (
+            <div className="flex flex-col gap-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+                    Employer directory &amp; takedown kill-switch
+                  </h1>
+                  <p className="text-sm text-[var(--ink-muted)] mt-1">
+                    {companies.length} employers indexed. Blocking an employer hides all roles immediately and returns HTTP 410 Gone.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() => void runAction('Sync companies from jobs', '/api/admin/actions/sync-companies')}
+                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] cursor-pointer disabled:opacity-50"
+                >
+                  {busyKey === '/api/admin/actions/sync-companies' ? 'Syncing...' : 'Sync from jobs'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)]">
+                <div className="flex items-center gap-5" role="tablist" aria-label="Filter companies">
+                  {(['all', 'active', 'blocked'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={companyFilter === tab}
+                      onClick={() => setCompanyFilter(tab)}
+                      className={`pb-2.5 text-xs font-medium capitalize border-b-2 -mb-px cursor-pointer ${
+                        companyFilter === tab
+                          ? 'border-[var(--ink)] text-[var(--ink)]'
+                          : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+                <div className="pb-2">
+                  <input
+                    type="search"
+                    value={companyQuery}
+                    onChange={(e) => setCompanyQuery(e.target.value)}
+                    placeholder="Filter company or domain..."
+                    aria-label="Filter companies"
+                    className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--ink)] w-56 focus:outline-none focus:border-[var(--border-strong)]"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
+                      <th className="py-2.5 pr-4 font-medium">Company</th>
+                      <th className="py-2.5 pr-4 font-medium">Source</th>
+                      <th className="py-2.5 pr-4 font-medium">Jobs</th>
+                      <th className="py-2.5 pr-4 font-medium">Remote</th>
+                      <th className="py-2.5 pr-4 font-medium">Status</th>
+                      <th className="py-2.5 text-right font-medium">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {visibleCompanies.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-[var(--ink-muted)]">
+                          No employers match this filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleCompanies.map((c) => (
+                        <tr key={c.slug} className="hover:bg-[var(--surface-hover)]/50">
+                          <td className="py-3 pr-4">
+                            <div className="font-medium text-[var(--ink)]">{c.canonical_name}</div>
+                            <div className="font-mono text-[11px] text-[var(--ink-subtle)]">
+                              {c.domain || c.slug}
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">
+                            {c.ats_provider || '—'}
+                          </td>
+                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink)]">
+                            {c.active_job_count.toLocaleString()}
+                          </td>
+                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink-muted)]">
+                            {Math.round((c.remote_rate || 0) * 100)}%
+                          </td>
+                          <td
+                            className={`py-3 pr-4 font-mono ${
+                              c.is_blocked ? 'text-destructive font-semibold' : 'text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            {c.is_blocked ? 'Blocked (410)' : 'Active'}
+                          </td>
+                          <td className="py-3 text-right">
+                            <button
+                              type="button"
+                              disabled={busyKey === `co:${c.slug}`}
+                              onClick={() => void handleToggleCompanyBlock(c.slug, !c.is_blocked)}
+                              className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                            >
+                              {c.is_blocked ? 'Restore' : 'Block (410)'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleExportEval()}
-              className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--surface-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Download className="size-3.5" aria-hidden="true" />
-              Export golden eval JSON
-            </button>
-          </div>
+          )}
 
-          <div className="overflow-x-auto border-t border-[var(--border)]">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border)] text-[var(--ink-muted)]">
-                  <th className="py-2 pr-3 font-medium">Listing</th>
-                  <th className="py-2 pr-3 font-medium">Reports</th>
-                  <th className="py-2 pr-3 font-medium">Reason</th>
-                  <th className="py-2 pr-3 font-medium">Status</th>
-                  <th className="py-2 text-right font-medium">Decision</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
-                {reports.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-4 text-[var(--ink-muted)]">
-                      No user reports in queue.
-                    </td>
-                  </tr>
-                ) : (
-                  reports.map((rep) => (
-                    <tr key={rep.job_id}>
-                      <td className="py-2 pr-3">
-                        <div className="font-medium">{rep.title || rep.job_id}</div>
-                        <div className="text-[var(--ink-muted)] font-mono">
-                          {rep.company || rep.job_id}
-                        </div>
-                      </td>
-                      <td className="py-2 pr-3 font-mono tabular-nums">{rep.report_count}</td>
-                      <td className="py-2 pr-3">
-                        <span className="font-mono">{rep.latest_reason}</span>
-                        {rep.latest_details && (
-                          <div className="text-[var(--ink-muted)] truncate max-w-[260px]">
-                            {rep.latest_details}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2 pr-3 font-mono">
-                        {rep.status} / {rep.job_status}
-                      </td>
-                      <td className="py-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busyAction === `rep:${rep.job_id}`}
-                            onClick={() => void handleResolveReport(rep.job_id, 'confirm')}
-                            className="h-7 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--ink)] text-[var(--bg)] text-xs font-medium cursor-pointer"
-                          >
-                            Confirm &amp; hide
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction === `rep:${rep.job_id}`}
-                            onClick={() => void handleResolveReport(rep.job_id, 'dismiss')}
-                            className="h-7 px-2.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)] text-xs font-medium cursor-pointer"
-                          >
-                            Dismiss
-                          </button>
-                        </div>
-                      </td>
+          {section === 'reports' && (
+            <div className="flex flex-col gap-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+                    User QA reports queue
+                  </h1>
+                  <p className="text-sm text-[var(--ink-muted)] mt-1">
+                    Listings auto-hide after 2 independent reports. Confirmed issues export directly to your golden eval set.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportEval()}
+                  className="h-9 px-4 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--ink)] cursor-pointer"
+                >
+                  Export golden eval JSON
+                </button>
+              </div>
+
+              <div className="flex items-center gap-5 border-b border-[var(--border)]" role="tablist">
+                {(['all', 'open', 'confirmed', 'dismissed'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={reportFilter === tab}
+                    onClick={() => setReportFilter(tab)}
+                    className={`pb-2.5 text-xs font-medium capitalize border-b-2 -mb-px cursor-pointer ${
+                      reportFilter === tab
+                        ? 'border-[var(--ink)] text-[var(--ink)]'
+                        : 'border-transparent text-[var(--ink-subtle)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border)] text-[var(--ink-subtle)]">
+                      <th className="py-2.5 pr-4 font-medium">Listing</th>
+                      <th className="py-2.5 pr-4 font-medium">Reports</th>
+                      <th className="py-2.5 pr-4 font-medium">Reason</th>
+                      <th className="py-2.5 pr-4 font-medium">Status</th>
+                      <th className="py-2.5 text-right font-medium">Decision</th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {visibleReports.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-[var(--ink-muted)]">
+                          No user reports in queue.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleReports.map((r) => (
+                        <tr key={r.job_id} className="hover:bg-[var(--surface-hover)]/50">
+                          <td className="py-3 pr-4">
+                            <div className="font-medium text-[var(--ink)]">{r.title || r.job_id}</div>
+                            <div className="text-[11px] text-[var(--ink-muted)]">{r.company}</div>
+                          </td>
+                          <td className="py-3 pr-4 font-mono tabular-nums text-[var(--ink)]">
+                            {r.report_count}
+                          </td>
+                          <td className="py-3 pr-4 text-[var(--ink-muted)]">
+                            <span className="font-mono">{r.latest_reason}</span>
+                            {r.latest_details ? ` · ${r.latest_details}` : ''}
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-[var(--ink-muted)]">{r.status}</td>
+                          <td className="py-3 text-right whitespace-nowrap space-x-3">
+                            <button
+                              type="button"
+                              disabled={busyKey === `rep:${r.job_id}`}
+                              onClick={() => void handleResolveReport(r.job_id, 'confirm')}
+                              className="text-xs text-[var(--ink)] underline underline-offset-2 cursor-pointer"
+                            >
+                              Confirm &amp; hide
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyKey === `rep:${r.job_id}`}
+                              onClick={() => void handleResolveReport(r.job_id, 'dismiss')}
+                              className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer"
+                            >
+                              Dismiss
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {section === 'controls' && (
+            <AdminControlsSection
+              key={
+                config
+                  ? `${config.gemini_model}|${config.gemini_fallback_models}|${config.serper_mode}|${config.relevance_mode}`
+                  : 'loading'
+              }
+              config={config}
+              fxRates={fxRates}
+              busyKey={busyKey}
+              onPatchConfig={handlePatchConfig}
+              onPushIndex={handlePushIndex}
+              onSyncFx={() => runAction('Sync daily FX rates', '/api/admin/actions/sync-fx')}
+            />
+          )}
+
+          {section === 'audit' && <AdminAuditSection entries={auditEntries} />}
+        </div>
       </main>
     </div>
   );
