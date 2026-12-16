@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminDashboard } from '../../components/AdminDashboard';
+import { AdminBoardsSection, AdminJobsSection } from '../../components/admin/AdminBoardsAndJobs';
+import { AdminControlsSection, AdminAuditSection } from '../../components/admin/AdminControlsAndAudit';
 import { Footer } from '../../components/Footer';
 import { ChangelogPage } from '../../pages/ChangelogPage';
 import { TakedownPage } from '../../pages/TakedownPage';
@@ -13,24 +15,149 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders AdminDashboard operations controls, panels, and navigation', () => {
+  it('renders zero-noise AdminDashboard shell with 7-section left rail and manual controls', () => {
     const html = renderToStaticMarkup(
       <AdminDashboard onOpenSearchWorkspace={() => {}} onLogout={() => {}} />
     );
 
     expect(html).toContain('data-testid="admin-operations-dashboard"');
-    expect(html).toContain('ADMIN');
     expect(html).toContain('Operations Control Center');
-    expect(html).toContain('Search &amp; telemetry');
-    expect(html).toContain('Sign out');
-    expect(html).toContain('Manual triggers');
-    expect(html).toContain('Run board monitor (5 boards)');
+    expect(html).toContain('Overview');
+    expect(html).toContain('Boards');
+    expect(html).toContain('Jobs');
+    expect(html).toContain('Companies');
+    expect(html).toContain('QA Reports');
+    expect(html).toContain('Controls');
+    expect(html).toContain('Audit Log');
+    expect(html).toContain('Poll due boards (5)');
     expect(html).toContain('Run eligibility enricher');
-    expect(html).toContain('Sync daily FX rates');
-    expect(html).toContain('Reap 48h batches &amp; prune Neon');
-    expect(html).toContain('User QA reports queue');
-    expect(html).toContain('Export golden eval JSON');
-    expect(html).toContain('Employer directory &amp; takedown kill-switch');
+    expect(html).toContain('Sync global &amp; RSS feeds');
+    expect(html).toContain('Sync companies from jobs');
+    expect(html).toContain('Flush search cache');
+    expect(html).toContain('Inventory by source');
+    expect(html).toContain('Sign out');
+  });
+
+  it('renders Boards, Jobs, Controls, and Audit sub-sections cleanly', () => {
+    const boardsHtml = renderToStaticMarkup(
+      <AdminBoardsSection
+        boards={[
+          {
+            id: 1,
+            company_name: 'Stripe',
+            company_slug: 'stripe',
+            ats_provider: 'greenhouse',
+            board_token: 'stripe',
+            board_url: 'https://boards.greenhouse.io/stripe',
+            verification_status: 'verified',
+            monitoring_capability: 'supported',
+            active_job_count: 142,
+            failure_count: 0,
+            last_successful_check: 1730000000,
+            next_scheduled_check: 1730003600,
+            is_due: false,
+          },
+        ]}
+        boardQuery=""
+        boardFilter="all"
+        busyKey={null}
+        onChangeQuery={() => {}}
+        onChangeFilter={() => {}}
+        onSearch={() => {}}
+        onBoardAction={() => {}}
+        onAddBoard={async () => true}
+      />
+    );
+    expect(boardsHtml).toContain('Tracked Boards');
+    expect(boardsHtml).toContain('Stripe');
+    expect(boardsHtml).toContain('Add board');
+
+    const jobsHtml = renderToStaticMarkup(
+      <AdminJobsSection
+        jobs={[
+          {
+            job_id: 'gh:stripe:1',
+            title: 'Staff Frontend Engineer',
+            company: 'Stripe',
+            location: 'Remote',
+            provider: 'greenhouse',
+            work_model: 'remote',
+            salary: '$180k',
+            status: 'active',
+            enrichment_state: 'published',
+            eligibility: 'worldwide',
+            llm_checked: true,
+            posted_at: '2026-12-01T00:00:00Z',
+            first_discovered_at: 1730000000,
+            last_checked_at: 1730000000,
+          },
+        ]}
+        jobQuery=""
+        jobStatus="all"
+        busyKey={null}
+        onChangeQuery={() => {}}
+        onChangeStatus={() => {}}
+        onSearch={() => {}}
+        onSetJobStatus={() => {}}
+        onRequeueJob={() => {}}
+      />
+    );
+    expect(jobsHtml).toContain('Jobs Inspector');
+    expect(jobsHtml).toContain('Staff Frontend Engineer');
+
+    const controlsHtml = renderToStaticMarkup(
+      <AdminControlsSection
+        config={{
+          enforce_hard_publish_gate: false,
+          gemini_free_tier_mode: true,
+          gemini_model: 'gemini-3.5-flash-lite',
+          gemini_fallback_models: 'gemini-3.1-flash-lite',
+          gemini_free_call_interval_seconds: 7.0,
+          gemini_free_max_calls_per_run: 30,
+          gemini_monthly_budget_usd: 8.0,
+          gemini_daily_budget_usd: 0.26,
+          jobberman_enabled: true,
+          simplify_jobs_enabled: true,
+          stapply_parquet_enabled: true,
+          universal_feeds_enabled: true,
+          serper_mode: 'fallback',
+          relevance_mode: 'filter',
+          block_ai_training_crawlers: false,
+          gemini_configured: true,
+          google_indexing_configured: false,
+          indexnow_configured: false,
+          discord_configured: false,
+          telegram_configured: false,
+        }}
+        fxRates={[{ currency: 'NGN', usd_per_unit: 0.000645, source: 'ecb', updated_at: 1730000000 }]}
+        busyKey={null}
+        onPatchConfig={async () => {}}
+        onPushIndex={async () => {}}
+        onSyncFx={async () => {}}
+      />
+    );
+    expect(controlsHtml).toContain('Runtime Controls');
+    expect(controlsHtml).toContain('Hard publish gate');
+    expect(controlsHtml).toContain('Gemini Free Tier mode');
+    expect(controlsHtml).toContain('Push indexing ping');
+    expect(controlsHtml).toContain('NGN');
+
+    const auditHtml = renderToStaticMarkup(
+      <AdminAuditSection
+        entries={[
+          {
+            id: '1',
+            created_at: 1730000000,
+            action: 'sync_companies',
+            target: 'companies',
+            summary: 'Backfilled 258 companies from active monitored jobs',
+          },
+        ]}
+      />
+    );
+    expect(auditHtml).toContain('Audit Log');
+    expect(auditHtml).toContain('sync_companies');
+    expect(auditHtml).toContain('Backfilled 258 companies');
   });
 
   it('submits user job reports to /api/reports and returns parsed auto-hide status', async () => {
