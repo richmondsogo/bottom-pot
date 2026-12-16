@@ -62,6 +62,9 @@ const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default:
 const Workspace = lazy(() => import('./components/Workspace').then((m) => ({ default: m.Workspace })));
 const AdminLogin = lazy(() => import('./components/AdminLogin').then((m) => ({ default: m.AdminLogin })));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
+const AdminSearchTelemetry = lazy(() =>
+  import('./components/admin/AdminSearchTelemetry').then((m) => ({ default: m.AdminSearchTelemetry }))
+);
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const BottomPotEasterEgg = lazy(() => import('./components/BottomPotEasterEgg').then((m) => ({ default: m.BottomPotEasterEgg })));
@@ -1381,42 +1384,47 @@ export function App() {
       <Suspense fallback={null}>
         <AdminDashboard
           onOpenSearchWorkspace={() => {
-            setTelemetryOpen(true);
             setAdminView('workspace');
           }}
           onLogout={handleAdminLogout}
         />
       </Suspense>
     );
+  } else if (mode === 'admin' && adminView === 'workspace') {
+    pageContent = (
+      <Suspense fallback={null}>
+        <AdminSearchTelemetry
+          onBackToDashboard={() => setAdminView('dashboard')}
+          onLogout={handleAdminLogout}
+          searchParams={searchParams}
+          setSearchParams={setSearchParams}
+          onSubmit={handleSubmit}
+          onCancelSearch={handleCancelSearch}
+          isStreaming={isStreaming}
+          loadingMessage={loadingMessage}
+          errorMessage={errorMessage}
+          applicantCountry={applicantCountry}
+          onChangeApplicantCountry={setApplicantCountry}
+          rawResults={rawResults}
+          filteredResults={sortedResults}
+          metrics={metrics}
+          tableSearch={tableSearch}
+          setTableSearch={setTableSearch}
+          providerFilter={providerFilter}
+          setProviderFilter={setProviderFilter}
+          remoteFilter={remoteFilter}
+          setRemoteFilter={setRemoteFilter}
+          eligibilityFilter={eligibilityFilter}
+          setEligibilityFilter={setEligibilityFilter}
+          availableProviders={availableProviders}
+          onClearFilters={handleClearFilters}
+        />
+      </Suspense>
+    );
   } else {
-    // Deliverable B: Core Product Workspace (/app or ?view=app or ?mock=1 or authenticated /admin)
+    // Deliverable B: Core Product Workspace (/app or ?view=app or ?mock=1)
     pageContent = (
       <>
-        {mode === 'admin' && (
-          <div className="w-full h-12 border-b border-[var(--border)] bg-[var(--bg)] px-4 sm:px-7 flex items-center justify-between gap-4 text-[14px]">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setAdminView('dashboard')}
-                className="font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                &larr; Operations
-              </button>
-              <span className="text-[var(--border-strong)]" aria-hidden="true">/</span>
-              <span className="font-medium text-[var(--ink)] truncate">Search &amp; telemetry</span>
-            </div>
-
-            {metrics && (
-              <button
-                type="button"
-                onClick={() => setTelemetryOpen((prev) => !prev)}
-                className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer whitespace-nowrap"
-              >
-                {telemetryOpen ? 'Hide telemetry' : 'Show telemetry'}
-              </button>
-            )}
-          </div>
-        )}
         <Suspense fallback={null}>
           <Workspace
             mode={mode}

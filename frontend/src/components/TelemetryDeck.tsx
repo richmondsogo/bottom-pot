@@ -232,17 +232,17 @@ export const TelemetryDeck: React.FC<TelemetryDeckProps> = ({
         </div>
       )}
 
-      {/* 4. Zero-Noise Open Hairline Telemetry Panel */}
+      {/* 4. Zero-Noise Open Telemetry Panel (Zero row divider cage) */}
       {detailsOpen && metrics && (
         <section
           aria-label="Search telemetry"
-          className="py-7 border-b border-[var(--border)] flex flex-col gap-8"
+          className="py-2 flex flex-col gap-10"
         >
-          {/* Symmetric 4-Column Hairline KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-8 lg:gap-x-0 gap-y-6 lg:divide-x lg:divide-[var(--border)]">
-            <div className="lg:pr-7 flex flex-col gap-1">
+          {/* Open 4-Column Typographic KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-6">
+            <div className="flex flex-col gap-1">
               <span className="text-[13px] font-medium text-[var(--ink-subtle)]">Latency</span>
-              <span className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.03em] leading-[1.1] tabular-nums text-[var(--ink)]">
+              <span className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.032em] leading-[1.06] tabular-nums text-[var(--ink)]">
                 {durationSec ?? '—'}
               </span>
               <span className="text-[13px] text-[var(--ink-muted)]">
@@ -250,9 +250,9 @@ export const TelemetryDeck: React.FC<TelemetryDeckProps> = ({
               </span>
             </div>
 
-            <div className="lg:px-7 flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className="text-[13px] font-medium text-[var(--ink-subtle)]">Returned</span>
-              <span className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.03em] leading-[1.1] tabular-nums text-[var(--ink)]">
+              <span className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.032em] leading-[1.06] tabular-nums text-[var(--ink)]">
                 {totalResults.toLocaleString()}
               </span>
               <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
@@ -260,9 +260,9 @@ export const TelemetryDeck: React.FC<TelemetryDeckProps> = ({
               </span>
             </div>
 
-            <div className="lg:px-7 flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className="text-[13px] font-medium text-[var(--ink-subtle)]">Discovery &amp; pages</span>
-              <span className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.03em] leading-[1.1] tabular-nums text-[var(--ink)]">
+              <span className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.032em] leading-[1.06] tabular-nums text-[var(--ink)]">
                 {(metrics.pages_fetched ?? 0).toLocaleString()}
               </span>
               <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
@@ -270,9 +270,9 @@ export const TelemetryDeck: React.FC<TelemetryDeckProps> = ({
               </span>
             </div>
 
-            <div className="lg:pl-7 flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span className="text-[13px] font-medium text-[var(--ink-subtle)]">Filtered out</span>
-              <span className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.03em] leading-[1.1] tabular-nums text-[var(--ink)]">
+              <span className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.032em] leading-[1.06] tabular-nums text-[var(--ink)]">
                 {totalDropped.toLocaleString()}
               </span>
               <span className="text-[13px] text-[var(--ink-muted)] truncate">
@@ -313,17 +313,17 @@ export const TelemetryDeck: React.FC<TelemetryDeckProps> = ({
                 </div>
               </div>
 
-              <div className="border-t border-[var(--border)] overflow-x-auto">
+              <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[var(--border)] text-[12.5px] text-[var(--ink-subtle)]">
-                      <th className="py-2.5 pr-5 font-medium">Source</th>
-                      <th className="py-2.5 pr-5 font-medium">Returned</th>
-                      <th className="py-2.5 pr-5 font-medium">Share</th>
-                      <th className="py-2.5 text-right font-medium">Status</th>
+                      <th className="py-3 pr-5 font-medium">Source</th>
+                      <th className="py-3 pr-5 font-medium">Returned</th>
+                      <th className="py-3 pr-5 font-medium">Share</th>
+                      <th className="py-3 text-right font-medium">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
+                  <tbody>
                     {sourceRows.map((row) => {
                       const isSelected =
                         activeProvider.trim().toLowerCase() === row.provider.toLowerCase();

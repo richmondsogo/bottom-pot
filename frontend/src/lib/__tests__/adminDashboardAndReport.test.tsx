@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminDashboard } from '../../components/AdminDashboard';
 import { AdminBoardsSection, AdminJobsSection } from '../../components/admin/AdminBoardsAndJobs';
 import { AdminControlsSection, AdminAuditSection } from '../../components/admin/AdminControlsAndAudit';
+import { AdminSearchTelemetry } from '../../components/admin/AdminSearchTelemetry';
 import { TelemetryDeck } from '../../components/TelemetryDeck';
 import { Footer } from '../../components/Footer';
 import { ChangelogPage } from '../../pages/ChangelogPage';
@@ -93,6 +94,46 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('View raw payload');
     expect(html).not.toContain('SQLite Persistent Cache');
     expect(html).not.toContain('ATS nodes');
+  });
+
+  it('renders minimal AdminSearchTelemetry with single header, Results/Telemetry tabs, and zero public nav clutter', () => {
+    const html = renderToStaticMarkup(
+      <AdminSearchTelemetry
+        onBackToDashboard={() => {}}
+        onLogout={() => {}}
+        searchParams={{ keywords: 'Frontend', location: '', workModel: 'any', postAge: '7' }}
+        setSearchParams={() => {}}
+        onSubmit={() => {}}
+        onCancelSearch={() => {}}
+        isStreaming={false}
+        loadingMessage=""
+        errorMessage=""
+        applicantCountry="NG"
+        onChangeApplicantCountry={() => {}}
+        rawResults={[]}
+        filteredResults={[]}
+        metrics={{ total: 0, search_time_ms: 380, providers_searched: ['greenhouse'] }}
+        tableSearch=""
+        setTableSearch={() => {}}
+        providerFilter=""
+        setProviderFilter={() => {}}
+        remoteFilter=""
+        setRemoteFilter={() => {}}
+        eligibilityFilter=""
+        setEligibilityFilter={() => {}}
+        availableProviders={['greenhouse']}
+        onClearFilters={() => {}}
+      />
+    );
+
+    expect(html).toContain('data-testid="admin-search-telemetry"');
+    expect(html).toContain('Operations');
+    expect(html).toContain('Search &amp; telemetry');
+    expect(html).toContain('Results');
+    expect(html).toContain('Telemetry');
+    expect(html).toContain('0.38s');
+    expect(html).not.toContain('How it works');
+    expect(html).not.toContain('divide-y');
   });
 
   it('renders Boards, Jobs, Controls, and Audit sub-sections cleanly', () => {
