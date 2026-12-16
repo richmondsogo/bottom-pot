@@ -36,6 +36,7 @@ jobs:
       - name: Run Universal Eligibility Enricher (Direct Neon DATABASE_URL or Vercel Cron fallback)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BOTTOM_POT_ALLOW_TEST_POSTGRES: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS || 'gemini-3.1-flash-lite' }}
