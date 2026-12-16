@@ -378,6 +378,30 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
 
             {rawResults.length === 0 && !onlySavedJobs ? (
               <div className="page-shell py-4" ref={resultsContainerRef}>
+                {mode === 'admin' && (metrics || isStreaming) && (
+                  <Suspense fallback={null}>
+                    <TelemetryDeck
+                      metrics={metrics}
+                      totalResults={rawResults.length}
+                      jobs={rawResults}
+                      activeProvider={providerFilter}
+                      onSelectProvider={(prov) =>
+                        setProviderFilter(
+                          providerFilter.toLowerCase() === prov.toLowerCase() ? '' : prov
+                        )
+                      }
+                      isStreaming={isStreaming}
+                      streamingMessage={isStreaming ? loadingMessage : undefined}
+                      onCancelStream={isStreaming ? handleCancelSearch : undefined}
+                      savedTimestamp={savedTimestamp}
+                      isOpen={telemetryOpen}
+                      onToggleOpen={() => setTelemetryOpen((prev) => !prev)}
+                      showSummaryStrip={false}
+                      onRunAgain={() => executeSearch()}
+                      onClearSaved={handleClearSavedResults}
+                    />
+                  </Suspense>
+                )}
                 <WorkspaceStatusBanners
                   budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
                 />
@@ -433,6 +457,13 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                           <TelemetryDeck
                             metrics={metrics}
                             totalResults={rawResults.length}
+                            jobs={rawResults}
+                            activeProvider={providerFilter}
+                            onSelectProvider={(prov) =>
+                              setProviderFilter(
+                                providerFilter.toLowerCase() === prov.toLowerCase() ? '' : prov
+                              )
+                            }
                             isStreaming={isStreaming}
                             streamingMessage={isStreaming ? loadingMessage : undefined}
                             onCancelStream={isStreaming ? handleCancelSearch : undefined}

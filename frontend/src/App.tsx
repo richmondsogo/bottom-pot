@@ -1380,7 +1380,10 @@ export function App() {
     pageContent = (
       <Suspense fallback={null}>
         <AdminDashboard
-          onOpenSearchWorkspace={() => setAdminView('workspace')}
+          onOpenSearchWorkspace={() => {
+            setTelemetryOpen(true);
+            setAdminView('workspace');
+          }}
           onLogout={handleAdminLogout}
         />
       </Suspense>
@@ -1390,15 +1393,28 @@ export function App() {
     pageContent = (
       <>
         {mode === 'admin' && (
-          <div className="w-full border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2 flex items-center justify-between text-xs text-[var(--ink-muted)]">
-            <button
-              type="button"
-              onClick={() => setAdminView('dashboard')}
-              className="font-medium text-[var(--ink)] hover:underline cursor-pointer"
-            >
-              &larr; Back to Operations Dashboard
-            </button>
-            <span className="font-mono text-[11px] uppercase">Admin Search &amp; Telemetry</span>
+          <div className="w-full h-12 border-b border-[var(--border)] bg-[var(--bg)] px-4 sm:px-7 flex items-center justify-between gap-4 text-[14px]">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setAdminView('dashboard')}
+                className="font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                &larr; Operations
+              </button>
+              <span className="text-[var(--border-strong)]" aria-hidden="true">/</span>
+              <span className="font-medium text-[var(--ink)] truncate">Search &amp; telemetry</span>
+            </div>
+
+            {metrics && (
+              <button
+                type="button"
+                onClick={() => setTelemetryOpen((prev) => !prev)}
+                className="text-[13.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] underline underline-offset-4 cursor-pointer whitespace-nowrap"
+              >
+                {telemetryOpen ? 'Hide telemetry' : 'Show telemetry'}
+              </button>
+            )}
           </div>
         )}
         <Suspense fallback={null}>

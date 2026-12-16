@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminDashboard } from '../../components/AdminDashboard';
 import { AdminBoardsSection, AdminJobsSection } from '../../components/admin/AdminBoardsAndJobs';
 import { AdminControlsSection, AdminAuditSection } from '../../components/admin/AdminControlsAndAudit';
+import { TelemetryDeck } from '../../components/TelemetryDeck';
 import { Footer } from '../../components/Footer';
 import { ChangelogPage } from '../../pages/ChangelogPage';
 import { TakedownPage } from '../../pages/TakedownPage';
@@ -38,6 +39,60 @@ describe('AdminDashboard, Job Reports, and Compact Mobile Footer', () => {
     expect(html).toContain('Sign out');
     expect(html).not.toContain('/ admin');
     expect(html).not.toContain('bg-[var(--neon)] shrink-0');
+  });
+
+  it('renders zero-noise TelemetryDeck with real per-source counts, dropped reasons, and interactive source filter', () => {
+    const html = renderToStaticMarkup(
+      <TelemetryDeck
+        metrics={{
+          total: 2,
+          search_time_ms: 420,
+          pages_fetched: 6,
+          serper_queries_used: 1,
+          serper_cache_hits: 3,
+          cached: false,
+          providers_searched: ['greenhouse', 'lever', 'ashby'],
+          providers_skipped: ['workday'],
+          dropped_count: { stale: 9, duplicate: 4 },
+        }}
+        totalResults={2}
+        jobs={[
+          {
+            id: 'gh:stripe:1',
+            title: 'Frontend Engineer',
+            company: 'Stripe',
+            apply_url: 'https://boards.greenhouse.io/stripe/jobs/1',
+            source_url: 'https://boards.greenhouse.io/stripe/jobs/1',
+            provider: 'greenhouse',
+            data_source: 'api',
+          },
+          {
+            id: 'gh:paystack:2',
+            title: 'Backend Engineer',
+            company: 'Paystack',
+            apply_url: 'https://boards.greenhouse.io/paystack/jobs/2',
+            source_url: 'https://boards.greenhouse.io/paystack/jobs/2',
+            provider: 'greenhouse',
+            data_source: 'api',
+          },
+        ]}
+        activeProvider="greenhouse"
+        onSelectProvider={() => {}}
+        isOpen={true}
+        showSummaryStrip={false}
+      />
+    );
+
+    expect(html).toContain('data-testid="telemetry-deck"');
+    expect(html).toContain('0.42s');
+    expect(html).toContain('greenhouse');
+    expect(html).toContain('100%');
+    expect(html).toContain('Skipped');
+    expect(html).toContain('stale');
+    expect(html).toContain('Clear source filter');
+    expect(html).toContain('View raw payload');
+    expect(html).not.toContain('SQLite Persistent Cache');
+    expect(html).not.toContain('ATS nodes');
   });
 
   it('renders Boards, Jobs, Controls, and Audit sub-sections cleanly', () => {
