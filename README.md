@@ -24,13 +24,14 @@ Bottom Pot cuts that out:
 
 ---
 
-## Sources (`13` Hiring Platforms & Boards)
+## Sources (`13` Hiring Platforms & Boards + Background Discovery Feeds)
 
 | Category | Sources | How It Works |
 |---|---|---|
 | **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Continuously polled into a full-text index for instant search |
 | **Enterprise ATS (1)** | Workday | On-demand live discovery and page enrichment |
-| **Nigerian Job Boards (3)** | Jobberman, MyJobMag, HotNigerianJobs | Direct extraction preserving company domains, logos, and descriptions |
+| **Nigerian Job Boards (3)** | Jobberman, MyJobMag, HotNigerianJobs | Direct extraction preserving company domains, logos, and descriptions (plus background RSS hydration for MyJobMag and HotNigerianJobs) |
+| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, config-driven RSS / Sitemap + JSON-LD templates | Scheduled background ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
 
 See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full source catalog and lifecycle policy.
 
@@ -47,7 +48,9 @@ For module layout and architecture decisions, see [`docs/architecture.md`](docs/
 
 ---
 
-## Local Development
+## Local Development (Owner & Authorized CI Only)
+
+> **Proprietary notice:** The commands below are documented for the repository owner, automated CI, and authorized reviewers with written permission under [`LICENSE`](LICENSE). No license is granted to run, modify, host, or redistribute this software without prior written consent.
 
 **Prerequisites:** Python 3.10+ (3.12 recommended), Node.js 20+, Git.
 
@@ -120,4 +123,4 @@ Full environment variable reference, deployment guide, and operations runbook: [
 
 **Copyright (c) 2026 Richmond Olorunsogo. All Rights Reserved.**
 
-This repository is source-available for viewing, evaluation, and portfolio review only. No license is granted to use, copy, modify, redistribute, or deploy this software without prior written permission. See [`LICENSE`](LICENSE) for full terms.
+This repository is proprietary and source-available solely for viewing, automated CI, and portfolio review. No license is granted to use, run, copy, modify, redistribute, or deploy this software without prior written permission. Unsolicited external pull requests are not accepted without a separate written contributor agreement. See [`LICENSE`](LICENSE) for full terms or contact `richmondsogo@gmail.com`.

@@ -8,7 +8,7 @@ export interface PrivacyPageProps {
   contactEmailOverride?: string | null;
 }
 
-const LAST_UPDATED = 'November 27, 2026';
+const LAST_UPDATED = 'December 19, 2026';
 
 export const PrivacyPage: React.FC<PrivacyPageProps> = ({
   onNavigate,
@@ -30,8 +30,9 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
           <h1 className="text-display">Privacy Policy</h1>
           <p className="text-sm text-[var(--ink-subtle)] mt-4">Last updated: {LAST_UPDATED}</p>
           <p className="text-lead mt-5 max-w-[54ch]">
-            This page explains in plain words what Bottom Pot receives when you search, what stays
-            on your device, and which outside services help run the site.
+            Bottom Pot is operated by Richmond Olorunsogo. This page explains in plain words what
+            Bottom Pot receives when you search, what stays on your device, and which outside
+            services help run the site.
           </p>
         </div>
       </section>
@@ -73,7 +74,7 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
                   Internet address for rate limits:
                 </strong>{' '}
                 Our server reads your internet address in memory to block too many requests in a
-                short time. We do not save your internet address into our database tables.
+                short time. We do not store raw internet addresses in our database tables.
               </li>
               <li>
                 <strong className="font-semibold text-[var(--ink)]">
@@ -84,10 +85,21 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
               </li>
               <li>
                 <strong className="font-semibold text-[var(--ink)]">
-                  Email and problem reports:
+                  Listing issue reports and email:
                 </strong>{' '}
-                No form on the website collects your email or name. Clicking our email link or using
-                &ldquo;Report a problem with this listing&rdquo; opens your own email app.
+                No search page requires your email or name. Clicking &ldquo;Report a problem with
+                this listing&rdquo; logs the reported listing ID and a one-way hashed network
+                identifier in our review queue to prevent duplicate abuse and flag broken roles, and
+                also opens your email app if you want to send extra context.
+              </li>
+              <li>
+                <strong className="font-semibold text-[var(--ink)]">
+                  Optional job alerts and your data rights (NDPA, GDPR, PIPEDA):
+                </strong>{' '}
+                If you explicitly opt in to optional job alerts via our alert endpoint, we store
+                only your email address and alert preferences to deliver those alerts. You can
+                unsubscribe with one click or delete your email record immediately anytime, or email
+                us to request access or deletion.
               </li>
             </ul>
           </div>
@@ -126,6 +138,12 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
               <li>
                 <strong className="font-semibold text-[var(--ink)]">Logo.dev:</strong> Provides
                 company logo images when a listing does not supply one directly.
+              </li>
+              <li>
+                <strong className="font-semibold text-[var(--ink)]">Google Gemini:</strong> Runs
+                only in background jobs on public job posting text to verify work setup and country
+                eligibility. It never receives visitor search queries, emails, or internet
+                addresses.
               </li>
               <li>
                 <strong className="font-semibold text-[var(--ink)]">

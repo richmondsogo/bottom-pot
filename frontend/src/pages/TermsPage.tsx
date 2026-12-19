@@ -8,7 +8,7 @@ export interface TermsPageProps {
   contactEmailOverride?: string | null;
 }
 
-const LAST_UPDATED = 'November 27, 2026';
+const LAST_UPDATED = 'December 19, 2026';
 
 export const TermsPage: React.FC<TermsPageProps> = ({
   onNavigate,
@@ -55,10 +55,10 @@ export const TermsPage: React.FC<TermsPageProps> = ({
               What Bottom Pot is
             </h2>
             <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
-              Bottom Pot collects public job listings from hiring platforms, Nigerian job boards,
-              and company career pages so you can search them in one place. We are a search tool
-              only. We are not an employer, staffing firm, or recruiter, and we do not endorse or
-              guarantee any job, company, or employer.
+              Bottom Pot is operated by Richmond Olorunsogo. It collects public job listings from
+              hiring platforms, Nigerian job boards, and company career pages so you can search
+              them in one place. We are a search tool only. We are not an employer, staffing firm,
+              or recruiter, and we do not endorse or guarantee any job, company, or employer.
             </p>
           </div>
 
@@ -91,8 +91,28 @@ export const TermsPage: React.FC<TermsPageProps> = ({
             <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
               Please use Bottom Pot for personal job hunting. The site has rate limits on searches
               and eligibility checks so everyone gets fair access. Do not run bots, scrape our
-              search endpoints, or send automated traffic. Job descriptions, trademarks, logos, and
-              external links belong to their respective owners.
+              search endpoints, or send automated traffic. All rights in the Bottom Pot software,
+              interface, and site code are reserved by Richmond Olorunsogo. Job descriptions,
+              trademarks, logos, and external links belong to their respective owners.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+              Employer takedowns and optional alerts
+            </h2>
+            <p className="text-[16px] text-[var(--ink-muted)] leading-relaxed">
+              Employers who want their public listings removed or blocked from future indexing can
+              request removal anytime on our{' '}
+              <a
+                href={routeToPath('takedown')}
+                onClick={handleLinkClick('takedown')}
+                className="underline underline-offset-4 text-[var(--ink)] hover:text-[var(--accent)] inline-flex items-center max-md:min-h-11 max-md:min-w-11"
+              >
+                Employer takedown page
+              </a>
+              . If you opt in to optional job alerts, you may unsubscribe or delete your email
+              record anytime.
             </p>
           </div>
 

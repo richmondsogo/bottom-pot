@@ -12,12 +12,16 @@ bottom-pot/
 ├── .codex/                  # Codex CLI MCP endpoint config
 ├── .github/
 │   ├── workflows/
-│   │   ├── ci.yml           # CI pipeline (backend/safety, Windows PowerShell, frontend, ruff, secret scan, smoke)
-│   │   └── board-monitor.yml # Scheduled 30-minute board refresh workflow calling /api/cron/monitor
+│   │   ├── ci.yml                # CI pipeline (backend/safety, Windows PowerShell, frontend, ruff, secret scan, smoke)
+│   │   ├── board-monitor.yml     # Every 3h (:17) board refresh (direct Neon DATABASE_URL or /api/cron/monitor fallback)
+│   │   ├── eligibility-enrich.yml # Every 4h (:23) Gemini eligibility enricher
+│   │   ├── global-feeds-sync.yml # Every 4h (:43) Stage 2/4 RSS, SimplifyJobs & Stapply feed sync
+│   │   ├── daily-fx-sync.yml     # Daily (:13) FX normalization sync
+│   │   └── daily-health-digest.yml # Daily (:37) observability digest & webhook alert
 │   └── dependabot.yml       # Weekly pip, npm, and GitHub Actions dependency updates
 ├── api/                     # Vercel serverless FastAPI ASGI entrypoint (`api/index.py`)
 ├── docs/                    # Active current-state documentation & ADRs
-│   ├── adr/                 # Architecture Decision Records (`README.md`, `0000`–`0036`)
+│   ├── adr/                 # Architecture Decision Records (`README.md`, `0000`–`0037`)
 │   ├── agents/              # Focused agent workspace guides
 │   ├── design/              # UI screenshots (`after/`) & reference notes (`reference/`)
 │   ├── history/             # Archived step execution logs (formerly `docs/steps/`)
@@ -43,7 +47,7 @@ bottom-pot/
 ├── AGENTS.md                # Authoritative agent rules & checklist
 ├── BUILD_PROTOCOL.md        # 10-stage PR workflow
 ├── CONTEXT.md               # Domain definitions, constraints & non-goals
-├── CONTRIBUTING.md          # Contributor setup & verification guide
+├── CONTRIBUTING.md          # Maintainer & authorized contributor workflow guide
 ├── DESIGN.md                # Soft-square visual system (`frontend/src/index.css` tokens & square table/panel rules)
 ├── Dockerfile               # Container image definition for backend/self-hosting
 ├── LICENSE                  # Proprietary source-available license (All Rights Reserved)
@@ -51,7 +55,7 @@ bottom-pot/
 ├── package.json             # Root npm workspace/Playwright scripts
 ├── package-lock.json        # Root npm lockfile
 ├── playwright.config.js     # Playwright E2E configuration
-├── pyproject.toml           # Ruff (incl. BLE001 on safety/storage/monitoring/providers), pytest markers, mypy
+├── pyproject.toml           # Project metadata (proprietary license), Ruff, pytest markers, mypy
 ├── README.md                # Project overview, quickstarts & status tables
 ├── requirements.txt         # Production Python dependencies
 ├── requirements-dev.txt     # Development & test Python dependencies

@@ -124,7 +124,7 @@ The 28 direct employer boards catalogued across Steps 54–56 (`VERIFIED_EMPLOYE
 
 - **Auto-seeding is intended on `/api/cron/monitor` (`src/api/main.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `20`, bounded **`1..50`**), acquires a `"board_monitor"` lease (`330s` TTL — strictly longer than the `300s` Vercel function `maxDuration` so a lease cannot expire mid-run), enforces a `180s` per-invocation run budget (`run_budget_seconds`), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
 - **2-hour refresh & large-board policy:** Default board refresh interval is `7200s` (2 hours) with a `55s` per-board poll timeout, ATS monitored board payloads allow up to `16 MiB` (`monitored_board_max_response_bytes`), and Greenhouse boards exceeding `8 MiB` (`greenhouse_full_content_max_bytes`) or `10s` fall back automatically to bare `/jobs` metadata (`greenhouse_metadata_fallback_max_bytes = 28 MiB`) with progressive detail hydration (`greenhouse_max_detail_fetches_per_poll=25`). Permanent board failures (`not_found`, `gone`, `unsafe_url`) reject after `2` consecutive failures; transient errors keep `5`.
-- [`vercel.json`](../../vercel.json) runs a daily safety cron at `0 6 * * *` (`max_boards=20`), while [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) runs on `17 */2 * * *` and loops sequentially up to `10` batches (`seed=true` on batch 1, `seed=false` thereafter) until `due_boards_remaining <= 0`. Any external scheduler (Cloudflare Worker, cron-job.org) can also trigger `POST /api/cron/monitor?max_boards=20&seed=false` with `Authorization: Bearer <CRON_SECRET>`.
+- [`vercel.json`](../../vercel.json) runs a daily safety cron at `0 6 * * *` (`max_boards=20`), while [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) runs every 3 hours off-the-hour (`17 */3 * * *`) directly against Neon `DATABASE_URL` when configured (or falls back to looping `POST /api/cron/monitor?max_boards=20` until `due_boards_remaining <= 0`). Any external scheduler can also trigger `POST /api/cron/monitor?max_boards=20&seed=false` with `Authorization: Bearer <CRON_SECRET>`.
 
 ### Local Non-Cron SQLite Behavior & Manual Seed Sequence
 
@@ -188,12 +188,12 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `URL_CACHE_TTL_HOURS` | `24` | `24` | Persistent cache TTL (hours) for enriched job URLs |
 | `MONITORING_ENABLED` | `False` | **`true` `[DIFFERS]`** | Enables background `BoardMonitor` polling (suppressed in test/Vercel contexts) |
 | `MONITORING_INTERVAL_SECONDS` | `300` | *Omitted* | Polling loop sleep interval in seconds |
-| `MONITORING_BOARD_INTERVAL_SECONDS` | `1800` | *Omitted* | Minimum re-poll interval per employer board in seconds |
+| `MONITORING_BOARD_INTERVAL_SECONDS` | `7200` | *Omitted* | Minimum re-poll interval per employer board in seconds (2h default) |
 | `MONITORING_CONCURRENCY_LIMIT` | `5` | *Omitted* | Concurrent board fetches per monitoring sweep |
 | `MONITORING_BATCH_SIZE` | `25` | *Omitted* | Due boards fetched per local monitoring tick |
 | `ATS_REQUEST_TIMEOUT_SECONDS` | `5` | `5` | Timeout (seconds) for direct ATS HTTP calls |
 | `SCRAPER_REQUEST_TIMEOUT_SECONDS` | `10` | `10` | Timeout (seconds) for Nigerian board HTTP scrapes |
-| `SEARCH_HARD_TIMEOUT_SECONDS` | `90` | `90` | Overall SSE search wall-clock budget in seconds |
+| `SEARCH_HARD_TIMEOUT_SECONDS` | `16` | **`90` `[DIFFERS]`** | Overall SSE search wall-clock budget in seconds |
 | `PINPOINT_BOARD_REQUEST_TIMEOUT_SECONDS` | `25.0` | *Omitted* | Timeout (seconds) for Pinpoint `/postings.json` board feeds |
 | `SCRAPER_DELAY_SECONDS` | `5.0` | **`1.5` `[DIFFERS]`** | Politeness delay (seconds) between Nigerian scraper requests |
 | `CACHE_TTL_SECONDS` | `300` | `300` | In-memory search LRU cache TTL in seconds |
@@ -402,29 +402,29 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 ---
 
-## 11. Migration 003: Multilingual & Typo-Tolerant Search (`pg_trgm` + `unaccent`)
+## 12. Migration 003: Multilingual & Typo-Tolerant Search (`pg_trgm` + `unaccent`)
 
 - SQL migration: [`src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql`](../../src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql)
-- Enables Neon's built-in `pg_trgm` and `unaccent` extensions with an immutable `bp_unaccent(text)` wrapper, a weighted `tsvector` (`title` weight A > `company` weight B > `requirements` weight C), and `gin_trgm_ops` GIN indexes so French/German accents (`infirmière` vs `infirmier`) and typos (`frontned`) resolve inside Postgres at `$0`.
-- SQLite dev/test environments use the identical accent-folding and character-trigram fallback in `src/extraction/multilingual_search.py`.
+- Enables Neon's built-in `pg_trgm` and `unaccent` extensions with an immutable `bp_unaccent(text)` wrapper, a weighted `tsvector` (`title` weight A > `company` weight B > `requirements` weight C), and `gin_trgm_ops` GIN indexes.
+- Note: `monitored_search.py` currently uses `title_search_vector` plus the Python fallback in `src/extraction/multilingual_search.py`; wiring Postgres queries directly to `weighted_search_vector` / `pg_trgm` is tracked in follow-up work.
 
 ---
 
-## 12. Observability, Dead-Man's Switch & User QA Loop
+## 13. Observability, Dead-Man's Switch & User QA Loop
 
-- **Uptime probe (`/api/health`):** Public `GET /api/health` returns JSON health status (`200 OK` when DB is reachable, `503` on outage). Point Better Stack or UptimeRobot free-tier monitors at `https://<your-domain>/api/health` (5-minute interval).
-- **Daily digest & failure alerts:** [`.github/workflows/daily-health-digest.yml`](../../.github/workflows/daily-health-digest.yml) calls `POST /api/cron/health-digest` once daily (off-the-hour at `07:23 UTC`) and alerts immediately on failure to `DISCORD_WEBHOOK_URL` or `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. Reports active jobs per source, 0-job scraper alarms, hydration %, MTD Gemini spend, `thoughtsTokenCount`, publish-gate rejections, ghost-job count, and open user reports.
-- **User QA Loop (`job_reports`):** Clicking "Report a problem with this listing" fires `POST /api/reports`. Once **2 independent reporters** flag the same listing, it is automatically hidden (`flagged_review`) until an administrator resolves it via `/admin` (`Confirm & Hide` feeds `GET /api/admin/reports/export-eval` for the golden eval set; `Dismiss & Restore` returns it to live search).
+- **Uptime probe (`/api/health`):** Public `GET /api/health` currently returns lightweight application liveness (`200 OK`, mirroring `GET /health`); adding a Neon DB connectivity probe (`503` on outage) is tracked in follow-up hardening.
+- **Daily digest & failure alerts:** [`.github/workflows/daily-health-digest.yml`](../../.github/workflows/daily-health-digest.yml) calls `POST /api/cron/health-digest` once daily at `07:37 UTC` (`37 7 * * *`) and posts summaries to `DISCORD_WEBHOOK_URL` or `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. Reports active jobs per source, 0-job scraper alarms, hydration %, MTD Gemini spend, publish-gate rejections, ghost-job count, and open user reports.
+- **User QA Loop (`job_reports`):** `POST /api/reports` records listing issue reports. Once **2 independent reporters** flag the same listing, it transitions to `flagged_review` until an administrator resolves it via `/admin` (`Confirm & Hide` feeds `GET /api/admin/reports/export-eval`; `Dismiss & Restore` returns it to live search).
 
 ---
 
-## 13. Legal Compliance, Employer Takedowns & Email Deliverability
+## 14. Legal Compliance, Employer Takedowns & Email Deliverability
 
-- **10-Second Employer Takedown:** Public [`/takedown`](../../src/api/admin_routes.py) explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = true`, immediately hiding all listings from search and returning HTTP `410 Gone` on `/companies/{slug}` and leaf job pages.
+- **10-Second Employer Takedown:** Public `/takedown` explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = true`, hiding the company's listings on `/api/search/cards`, `/api/jobs/{id}`, and returning HTTP `410 Gone` on `/companies/{slug}` and leaf `/jobs/*` pages.
 - **NDPA (Nigeria), GDPR (EU/France), PIPEDA (Canada):**
-  - Alert sign-ups (`POST /subscribe`) require explicit opt-in (`consent: true`), store an unguessable `unsubscribe_token`, and never store CVs or unconsented personal data.
-  - **One-click unsubscribe:** `GET/POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login.
-  - **Instant erasure:** `GET/POST /api/subscriptions/delete?token=<token>` (or `email=<email>`) permanently removes the subscriber record immediately.
+  - Alert sign-ups (`POST /subscribe`) store an unguessable `unsubscribe_token` and never store CVs or unconsented personal data.
+  - **One-click unsubscribe:** `GET`/`POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login.
+  - **Instant erasure:** `POST /api/subscriptions/delete` accepts a JSON body (`{"token": "..."}` or `{"email": "..."}`) and removes the matching subscriber record immediately (token-only hardening & rate limits are tracked in security follow-up).
 - **Email Deliverability (Dedicated Sending Subdomain — Day 1 Custom Domain Checklist):**
   When connecting a custom domain (`yourdomain.com`) for job alerts, send exclusively from a dedicated subdomain such as `alerts.yourdomain.com` so transactional/alert reputation is isolated from root domain mail:
   1. **SPF (`TXT` on `alerts.yourdomain.com`):** Authorize only your chosen ESP (e.g., Resend / Postmark / SES) and end with `-all` (hard fail):
