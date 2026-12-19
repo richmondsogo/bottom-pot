@@ -7,13 +7,14 @@ Authoritative working agreement for autonomous and human contributors. Read this
 **Before you start:**
 - Read [`docs/LESSONS.md`](docs/LESSONS.md) first so past mistakes do not recur.
 - Restate the owner's phase/step scope at the top of every PR body (no silent scope substitution).
-- Obey the **Provider Freeze** (§6): add zero new ATS providers or curated employer boards until the owner lifts it.
+- Obey the **Scoped Provider Freeze** (§6): add zero new ATS providers or curated employer boards without explicit owner approval, and keep new universal RSS/Sitemap feeds disabled until permission review passes.
 - Never open, move, migrate, or modify operational `data/` files or `subscriptions.csv` (`ADR 0030` / `ADR 0032`).
 
 **Before you finish:**
 - Never write commit SHAs into any active committed doc (record PR number + merge SHA in the PR description after merge).
 - Never allow real network/DNS calls in offline tests (mark true live tests `@pytest.mark.live`).
 - If you fix a bug class, add a `docs/LESSONS.md` entry and an automated check in the same PR.
+- Update any active docs (`README.md`, `AGENTS.md`, `SECURITY.md`, `docs/`) invalidated by your changes before finishing (keep edits minimal and factual).
 - Run `ruff`, `check_secrets.py`, `check_db_safety.py`, `check_repo_hygiene.py`, `smoke.py`, `node scripts/lint_css_cascade.js`, and `.\scripts\verify.ps1`.
 
 ---
@@ -30,7 +31,7 @@ Authoritative working agreement for autonomous and human contributors. Read this
 ## 2. Precedence, Hosting Scope & Git Workflow
 
 1. **Precedence:** Active user prompt -> `AGENTS.md` & [`BUILD_PROTOCOL.md`](BUILD_PROTOCOL.md) -> [`CONTEXT.md`](CONTEXT.md) & [`DESIGN.md`](DESIGN.md) -> `.agents/skills/` -> defaults.
-2. **Hosting scope (Unified Vercel + Neon Postgres, optional container self-host):** Production beta deploys cleanly inside **one Vercel project** ([`vercel.json`](vercel.json), `frontend/dist` static SPA + [`api/index.py`](api/index.py) FastAPI entrypoint) backed by serverless **Neon PostgreSQL** (`DATABASE_URL`), a daily Hobby cron (`/api/cron/monitor`), and 30-minute GitHub Actions refreshes ([`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml)). When `DATABASE_URL` is unset (local dev or root `Dockerfile`), FastAPI runs with an in-process `BoardMonitor` backed by persistent WAL SQLite and `subscriptions.csv` on `BOTTOM_POT_DATA_DIR`.
+2. **Hosting scope (Unified Vercel + Neon Postgres, optional container self-host):** Production deploys inside **one Vercel project** ([`vercel.json`](vercel.json), `frontend/dist` static SPA + [`api/index.py`](api/index.py) FastAPI entrypoint) backed by serverless **Neon PostgreSQL** (`DATABASE_URL`), a daily Hobby safety cron (`/api/cron/monitor`), and off-the-hour GitHub Actions workers running directly against Neon `DATABASE_URL` when configured ([`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml) every 3h `:17`, [`.github/workflows/eligibility-enrich.yml`](.github/workflows/eligibility-enrich.yml) every 4h `:23`, [`.github/workflows/global-feeds-sync.yml`](.github/workflows/global-feeds-sync.yml) every 4h `:43`, plus daily FX sync `:13` and health digest `:37`). When `DATABASE_URL` is unset (local dev or root `Dockerfile`), FastAPI runs with an in-process `BoardMonitor` backed by persistent WAL SQLite and `subscriptions.csv` on `BOTTOM_POT_DATA_DIR`.
 3. **Primary branch protection:** Never commit directly to `main`. Work on isolated step/feature branches and merge via standard merge commits (`--no-ff`) only after CI is green. Delete merged branches locally and on `origin` immediately after merging.
 4. **Provenance tracking:** Git history and merged PRs own provenance. Never write commit SHAs inside committed active markdown files (`scripts/check_repo_hygiene.py` fails on SHAs outside `docs/history/`).
 
@@ -49,7 +50,7 @@ Authoritative working agreement for autonomous and human contributors. Read this
 ## 4. Soft-Square Design System (`DESIGN.md`, `docs/FRONTEND.md`, `ADR 0036`)
 
 - Enforce the three-token soft-square radius scale (`--radius-sm: 4px` badges/tags/`CompanyMark`/`kbd`; `--radius-md: 6px` buttons/inputs/selects/combobox/chips/toolbar pills; `--radius-lg: 8px` search card/popovers/dropdowns/command palette/dialogs/`DetailSheet` inner cards and actions) while keeping the results table (`table`/`tr`/`td`, row hover bar), header/section hairlines, and edge-attached `DetailSheet` panel at `0px`.
-- Dedicated multi-page routes (`/`, `/app`, `/product`, `/sources`, `/about`, `/admin`) with unified `<Header>`, editorial 3-column `<Footer>`, neutral menu hover surfaces (`var(--surface-hover)`), and progressive SSE delivery on first non-empty batch; no `#` separator anchors or scroll-jacking.
+- Dedicated multi-page routes (`/`, `/app`, `/product`, `/sources`, `/about`, `/contact`, `/changelog`, `/takedown`, `/privacy`, `/terms`, `/admin`) with unified `<Header>`, editorial 3-column `<Footer>`, neutral menu hover surfaces (`var(--surface-hover)`), and progressive SSE delivery on first non-empty batch; no `#` separator anchors or scroll-jacking.
 - Palette: warm cream (`#FAF8F5`) / deep forest green accent (`#1A382B`), tabular figures, sentence case UI labels, restrained 120 to 220ms ease-out motion (120–180ms micro-interactions, 220ms drawers/entrances per `frontend/src/index.css`) by default, no developer jargon on user routes (`/app`).
 - **Candidate-first copy with editorial judgment:** Write plainly for serious job seekers (direct employer apply links, clear country eligibility, real dates, no account walls). Keep competitor names, backend jargon (`ATS adapters`, `career tenants`, `JSON/XML`, `GraphQL`, `mailto domains`), and prose em dashes out of public copy. Treat style guidelines with judgment rather than rigid dogma: adapt tone naturally to context, and let isolated playful moments (such as easter eggs) stay in character without forcing product pitches.
 - **Calm workspace chrome & fresh CTA intent:** Default to clean, uncluttered search controls with optional city refinement inside the expandable `Filters` drawer below `"Where can you work from?"`, make `New search` immediately visible above results, and ensure every route CTA (`"Open search"` on `/` and `<Header>` editorial subpages, `"Start searching"` on `/product`, `/sources`, and `/about`, and `"Search jobs"` in `SearchForm` / `<Footer>`) opens a clean search form rather than restoring stale `bp.savedResults`.
@@ -64,8 +65,9 @@ Run all automated checks (`python -m ruff check src/ tests/ scripts/`, `python s
 
 ---
 
-## 6. Source Lifecycle Policy & Provider Freeze
+## 6. Source Lifecycle Policy & Scoped Provider Freeze
 
-1. **Provider Freeze (in effect until the owner lifts it):** Add **no** new ATS providers and **no** new curated employer boards.
-2. **Permission gate when unfrozen:** Public HTTP access is not permission to republish. Investigate and verify redistribution terms, robots rules, snapshot completeness, canonical IDs, and bounded offline conformance specs (`tests/conformance/`) one source at a time.
-3. **Rejected-provider cleanup:** When a source is `Rejected` or `Retired`, remove active code and UI registrations while retaining justified shared helpers, `HISTORICAL_FULL_INVENTORIES`, [`docs/history/`](docs/history/), operational SQLite data, and [`docs/job-source-catalog.md`](docs/job-source-catalog.md).
+1. **ATS & Curated Board Freeze (in effect until the owner lifts it):** Add **no** new ATS provider adapters (`src/providers/`, `ATS_PLATFORMS`) and **no** new curated employer boards (`src/monitoring/employer_board_catalog.py`) without explicit owner approval.
+2. **Approved Stage 2 & Stage 4 Background Feeds (scoped exception):** Background RSS ingestion for existing Nigerian boards (`MyJobMag`, `HotNigerianJobs`), `SimplifyJobs` JSON feeds, the `Stapply` Parquet cohort, and config-driven universal RSS / Sitemap + JSON-LD connectors ([`src/discovery/universal_feed_configs.py`](src/discovery/universal_feed_configs.py), [`src/monitoring/global_feeds_runner.py`](src/monitoring/global_feeds_runner.py)) are approved in scope. Template entries in `GLOBAL_RSS_FEEDS` / `GLOBAL_SITEMAP_FEEDS` must remain `enabled=False` until each external URL passes §6.3 below.
+3. **Permission gate before enabling any new source or feed URL:** Public HTTP access is not permission to republish. Investigate and verify redistribution terms, `robots.txt` rules, direct employer apply links, snapshot completeness, canonical IDs, and bounded offline conformance/unit specs one source at a time.
+4. **Rejected-provider cleanup:** When a source is `Rejected` or `Retired`, remove active code and UI registrations while retaining justified shared helpers, `HISTORICAL_FULL_INVENTORIES`, [`docs/history/`](docs/history/), operational SQLite data, and [`docs/job-source-catalog.md`](docs/job-source-catalog.md).

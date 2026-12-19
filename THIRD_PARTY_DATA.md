@@ -74,3 +74,14 @@ Per `scripts/check_repo_hygiene.py` (`check_asset_size_budgets`), no tracked fix
 | `tests/fixtures/real/jobberman/a3b49d05.html` | 609.1 KB | Real Jobberman DOM capture testing salary/location extraction |
 | `tests/fixtures/real/teamtailor/7fc22ed2.html` | 551.0 KB | Real Teamtailor job page HTML testing DOM & JSON-LD fallback extraction |
 | `tests/fixtures/real/jobberman/03dbf68a.html` | 534.1 KB | Real Jobberman DOM capture testing pagination & relative date parsing |
+
+---
+
+## 4. Runtime Third-Party Feeds & Tracked UI Assets
+
+| Asset / Feed | Source | Usage & Attribution Policy |
+|---|---|---|
+| `SimplifyJobs` JSON feeds (`src/discovery/simplify_jobs_connector.py`) | Public SimplifyJobs GitHub JSON feeds | Background ingestion metadata; preserves direct employer application URLs (`global-feeds-sync.yml`) |
+| `Stapply` Parquet dataset (`src/discovery/stapply_parquet_connector.py`) | Public Stapply HuggingFace `all.parquet` cohort | Background batch cohort ingestion; preserves canonical employer application links |
+| Daily FX rate feeds (`src/extraction/fx_rates.py`) | `open.er-api.com` & European Central Bank (`eurofxref-daily.xml`) | Daily currency normalization into `fx_rates` for USD salary comparison while displaying original employer salary text |
+| `frontend/public/easter/diamondmeme.jpg` (`183 KB`, within `500 KB` budget) | Third-party meme image | Rendered exclusively inside the user-mode zero-results empty state (`frontend/src/components/States.tsx`) |

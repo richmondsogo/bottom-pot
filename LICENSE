@@ -3,20 +3,26 @@ Copyright (c) 2026 Richmond Olorunsogo. All Rights Reserved.
 PROPRIETARY AND SOURCE-AVAILABLE LICENSE
 
 This repository is made publicly visible on GitHub solely for viewing,
-evaluation, automated CI, and portfolio review. No open-source or other
-license is granted under this repository to use, copy, modify, merge,
-publish, distribute, sublicense, host, or sell copies of this software or
+automated CI, and portfolio review. No open-source or other license is
+granted under this repository to use, copy, modify, merge, publish,
+distribute, sublicense, host, deploy, or sell copies of this software or
 any portion of it, for commercial or non-commercial purposes, without prior
 written permission from the copyright holder.
 
 Permissions
-- You may view the source code in this repository.
-- You may fork this repository on GitHub solely for personal reference or
-  to submit pull requests back to this upstream repository.
+- You may view the source code in this repository on GitHub.
+- GitHub-native features (such as reading or bookmarking) do not grant any
+  right to execute, modify, host, or redistribute this software.
+
+Contributions
+- Unsolicited external pull requests or code submissions are not accepted
+  without prior written permission and a signed contributor agreement.
+  Submitting a pull request or issue does not create any license,
+  ownership claim, or obligation on the copyright holder.
 
 Restrictions
-- You may not redistribute, repackage, rebrand, or deploy this software
-  as your own product or service.
+- You may not run, redistribute, repackage, rebrand, or deploy this
+  software as your own product or service without written permission.
 - You may not use this source code, design system, or data pipelines in
   commercial or public-facing applications without explicit written consent.
 
@@ -24,8 +30,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF,
+WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF
 OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-For licensing inquiries, contact Richmond Olorunsogo.
+For licensing inquiries, contact Richmond Olorunsogo at richmondsogo@gmail.com.

@@ -86,7 +86,7 @@ TRUST_PROXY_HEADERS=true
 VITE_LOGO_DEV_TOKEN=pk_...
 ```
 
-For faster board refreshes than Vercel Hobby's once-daily cron cap, set GitHub repository variable `BOTTOM_POT_URL` (`https://your-app.vercel.app`) and repository secret `CRON_SECRET` so `.github/workflows/board-monitor.yml` polls `/api/cron/monitor?max_boards=10` every 30 minutes.
+For scheduled refreshes beyond Vercel Hobby's once-daily safety cron, set repository secret `DATABASE_URL` (preferred, direct Neon runner) or `BOTTOM_POT_URL` + `CRON_SECRET` so `.github/workflows/board-monitor.yml` runs every 3 hours (`17 */3 * * *`), alongside `eligibility-enrich.yml` (`23 */4 * * *`) and `global-feeds-sync.yml` (`43 */4 * * *`).
 
 ### Option 2: Split Host (Vercel Frontend + Persistent Container Backend)
 

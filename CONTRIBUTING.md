@@ -1,16 +1,19 @@
-# Contributing to Bottom Pot
+# Maintainer & Authorized Contributor Guide
 
-Thank you for helping keep Bottom Pot reliable, fast, and honest for applicants.
+Bottom Pot is proprietary, source-available software (see [`LICENSE`](LICENSE)). This repository is publicly visible on GitHub solely for viewing, automated CI, and portfolio review. Unsolicited external pull requests are not accepted without prior written permission and a signed contributor agreement.
+
+This guide defines the workflow and verification standards for the repository owner, authorized collaborators, and autonomous coding agents.
 
 ## Before You Start
 
-1. Read [`AGENTS.md`](AGENTS.md) and [`docs/LESSONS.md`](docs/LESSONS.md) to understand the repository invariants, active **Provider Freeze** (`AGENTS.md` §6), and operational DB protections (`ADR 0030` / `ADR 0032`).
+1. Read [`AGENTS.md`](AGENTS.md) and [`docs/LESSONS.md`](docs/LESSONS.md) to understand the repository invariants, scoped **Provider Freeze** (`AGENTS.md` §6), and operational DB protections (`ADR 0030` / `ADR 0032`).
 2. Follow the setup instructions in [`README.md`](README.md) using a disposable test environment—never point tests or manual scripts at `data/cache.sqlite` or `subscriptions.csv`.
 
 ## Workflow Rules
 
 - **Branching:** Never commit directly to `main`. Work on a dedicated feature/step branch and merge cleanly with a standard merge commit (`--no-ff`) only after all checks pass.
-- **Provider freeze:** Do not add new ATS providers or new curated employer boards unless the owner explicitly lifts the freeze in writing.
+- **Scoped provider freeze:** Do not add new ATS provider adapters or new curated employer boards (`AGENTS.md` §6) without explicit owner approval; any new universal RSS or Sitemap URL still requires a per-board permission review before enabling.
+- **Keep docs synchronized:** Update active docs (`README.md`, `AGENTS.md`, `SECURITY.md`, `docs/`) in the same PR whenever behavior, routes, config, schemas, or workflows change.
 - **No commit SHAs in active docs:** Never write commit SHAs inside committed active markdown files; PR descriptions record merge SHAs (`docs/LESSONS.md` `L-04`).
 - **Offline tests only:** All unit/integration tests must run offline (`@pytest.mark.live` is required for any opt-in live test; `tests/conftest.py` blocks real `socket.getaddrinfo` by default).
 - **Large fixtures & third-party data:** Keep fixtures minimal and real. Any tracked image or fixture above `500 KB` must be justified and recorded in [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
@@ -18,7 +21,7 @@ Thank you for helping keep Bottom Pot reliable, fast, and honest for applicants.
 
 ## Verification Checklist
 
-Run these checks locally before opening a pull request:
+Run these checks locally before merging:
 
 ```powershell
 python -m ruff check src/ tests/ scripts/
