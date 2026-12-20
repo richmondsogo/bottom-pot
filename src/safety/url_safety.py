@@ -14,12 +14,12 @@ import socket
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator, Mapping, Protocol, Sequence, runtime_checkable
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpcore
 import httpx
 
-from src.core.exceptions import SafetyError
+from src.core.exceptions import ResponseTooLargeError, SafetyError
 
 
 class UnsafeRedirectError(SafetyError, ValueError):
@@ -337,3 +337,106 @@ def is_safe_public_https_url(
         return False
 
     return True
+
+
+def safe_http_url(url: str | None) -> str | None:
+    """Return *url* stripped if it is a well-formed ``https://`` or ``http://`` URL, else ``None``.
+
+    Blocks ``javascript:``, ``data:``, ``vbscript:``, ``file:``, embedded credentials,
+    and control characters before rendering links in SSR HTML or storing ingested apply URLs.
+    """
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in {"https", "http"}:
+        return None
+    if not (parts.hostname or "").strip():
+        return None
+    if parts.username or parts.password or "@" in parts.netloc:
+        return None
+    return cleaned
+
+
+_REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+async def fetch_public_https_bytes(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float | httpx.Timeout = 20.0,
+    max_bytes: int = 3 * 1024 * 1024,
+    max_redirects: int = 5,
+    resolver: DnsResolver | None = None,
+    validate_dns: bool | None = None,
+) -> tuple[int, bytes, httpx.Headers, str]:
+    """Perform a streaming GET with per-hop SSRF/HTTPS redirect validation and hard byte cap.
+
+    - Validates the initial URL and every redirect target against ``is_safe_public_https_url``
+      (blocking ``http://`` downgrades, private/loopback/metadata IPs, and non-FQDN hosts).
+    - Uses ``follow_redirects=False`` and streams chunks fail-closed against *max_bytes*.
+    - Automatically skips live DNS resolution only when *client* uses ``httpx.MockTransport``
+      and *validate_dns* / *resolver* were not explicitly supplied.
+    """
+    transport = getattr(client, "_transport", None)
+    should_resolve = (
+        bool(validate_dns)
+        if validate_dns is not None
+        else (resolver is not None or not isinstance(transport, httpx.MockTransport))
+    )
+
+    current_url = (url or "").strip()
+    for hop in range(max(0, int(max_redirects)) + 1):
+        if not is_safe_public_https_url(current_url, resolve_dns=False):
+            raise UnsafeRedirectError(f"Unsafe or non-HTTPS URL rejected: {current_url}")
+        if should_resolve and not await is_safe_public_https_url_async(
+            current_url, resolve_dns=True, resolver=resolver
+        ):
+            raise UnsafeRedirectError(f"Unsafe destination or DNS resolution rejected: {current_url}")
+
+        async with client.stream(
+            "GET",
+            current_url,
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=False,
+        ) as resp:
+            status = resp.status_code
+            resp_headers = resp.headers
+            if status in _REDIRECT_STATUS_CODES:
+                location = (resp_headers.get("location") or "").strip()
+                if not location:
+                    return status, b"", resp_headers, current_url
+                if hop >= max(0, int(max_redirects)):
+                    raise UnsafeRedirectError(
+                        f"Redirect hop limit ({max_redirects}) exceeded for {current_url}"
+                    )
+                current_url = urljoin(current_url, location)
+                continue
+
+            if status >= 400:
+                return status, b"", resp_headers, current_url
+
+            raw_cl = resp_headers.get("content-length")
+            if raw_cl is not None:
+                try:
+                    if int(raw_cl) > max_bytes:
+                        raise ResponseTooLargeError(current_url, max_bytes)
+                except ValueError:
+                    pass
+
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                if len(buf) + len(chunk) > max_bytes:
+                    raise ResponseTooLargeError(current_url, max_bytes)
+                buf.extend(chunk)
+            return status, bytes(buf), resp_headers, current_url
+
+    raise UnsafeRedirectError(f"Redirect hop limit ({max_redirects}) exceeded for {url}")

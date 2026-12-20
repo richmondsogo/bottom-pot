@@ -463,7 +463,14 @@ def inject_into_vite_shell(
         f"    <title>{html.escape(title)}</title>",
     ]
     for obj in jsonld_objects or []:
-        encoded = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+        encoded = (
+            json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
         head_lines.append(f'    <script type="application/ld+json">{encoded}</script>')
     head_lines.append(f"    {ROUTE_META_END}")
     head_block = "\n".join(head_lines)
@@ -521,10 +528,13 @@ def render_leaf_job_html(
             "</section>"
         )
 
+    from src.safety.url_safety import safe_http_url
+
+    safe_apply_url = safe_http_url(job.apply_url)
     apply_block = (
         ""
-        if is_expired
-        else f'<p><a href="{html.escape(job.apply_url)}" rel="noopener noreferrer">Apply directly at {html.escape(job.company)}</a></p>'
+        if (is_expired or not safe_apply_url)
+        else f'<p><a href="{html.escape(safe_apply_url, quote=True)}" rel="noopener noreferrer">Apply directly at {html.escape(job.company)}</a></p>'
     )
     clean_desc = sanitize_untrusted_html(job.description or "")
     desc_paras = "".join(
@@ -566,14 +576,18 @@ def render_leaf_job_html(
 
 
 def render_leaf_job_markdown(job: JobListing, *, site_origin: str, is_expired: bool = False) -> str:
+    from src.safety.url_safety import safe_http_url
+
     origin = site_origin.rstrip("/")
     canonical_url = f"{origin}{build_leaf_job_path(job)}"
     status_line = "**Status:** Position Closed\n\n" if is_expired else ""
+    safe_apply = None if is_expired else safe_http_url(job.apply_url)
+    apply_line = f"**Apply URL:** {safe_apply}\n\n" if safe_apply else "\n"
     return (
         f"# {job.title}\n\n"
         f"**Company:** {job.company}\n"
         f"**Canonical URL:** {canonical_url}\n"
-        f"**Apply URL:** {job.apply_url}\n\n"
+        f"{apply_line}"
         f"{status_line}"
         f"> {build_fact_snapshot_line(job)}\n\n"
         "## Job Description\n\n"

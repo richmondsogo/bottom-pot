@@ -84,7 +84,11 @@ def test_subscribe_storage_failure_returns_safe_503_without_leaking_email_or_pat
     with TestClient(app, raise_server_exceptions=False) as client:
         res = client.post(
             "/subscribe",
-            json={"email": "applicant@example.com", "search_query": "Product Designer"},
+            json={
+                "email": "applicant@example.com",
+                "search_query": "Product Designer",
+                "consent": True,
+            },
         )
         assert res.status_code in (500, 503)
         body = res.json()

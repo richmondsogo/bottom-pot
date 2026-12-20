@@ -25,7 +25,7 @@ def sanitize_csv_cell(value: str) -> str:
 
 
 def ensure_subscriptions_table(conn) -> None:
-    """Create the PostgreSQL ``subscriptions`` table with NDPA/GDPR/PIPEDA compliance columns."""
+    """Create and idempotently migrate PostgreSQL ``subscriptions`` compliance columns."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS subscriptions (
@@ -38,8 +38,13 @@ def ensure_subscriptions_table(conn) -> None:
         )
         """
     )
+    conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS consent BOOLEAN NOT NULL DEFAULT TRUE")
+    conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS unsubscribe_token TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_subscriptions_subscribed_at ON subscriptions(subscribed_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_subscriptions_unsubscribe_token ON subscriptions(unsubscribe_token)"
     )
 
 

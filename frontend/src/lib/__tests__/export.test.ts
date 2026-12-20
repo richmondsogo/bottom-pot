@@ -178,4 +178,25 @@ describe('export builders', () => {
     expect(job.displayEligibility).toBeUndefined();
     expect(job.raw_location).toBeUndefined();
   });
+
+  it('neutralizes spreadsheet formula prefixes in CSV cells for both user and admin modes', () => {
+    const formulaJob: NormalizedJob = {
+      ...mockJob,
+      displayTitle: '=HYPERLINK("https://evil.test","Click")',
+      company: '+CMD|"/C calc"!A0',
+      displayLocation: '-1+1',
+      displaySalary: '@SUM(A1:A2)',
+      displayEmployment: '\t=1+1',
+    };
+
+    for (const mode of ['user', 'admin'] as const) {
+      const csv = buildCsv([formulaJob], mode);
+      const dataLine = csv.split('\n')[1];
+      expect(dataLine).toContain('"\'=HYPERLINK(""https://evil.test"",""Click"")"');
+      expect(dataLine).toContain('"\'+CMD|""/C calc""!A0"');
+      expect(dataLine).toContain('"\'-1+1"');
+      expect(dataLine).toContain('"\'@SUM(A1:A2)"');
+      expect(dataLine).toContain('"\'\t=1+1"');
+    }
+  });
 });

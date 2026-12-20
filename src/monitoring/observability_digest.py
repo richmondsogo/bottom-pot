@@ -194,6 +194,28 @@ def format_digest_message(summary: dict[str, Any]) -> str:
     )
 
 
+_ALLOWED_DISCORD_HOSTS: frozenset[str] = frozenset({
+    "discord.com",
+    "discordapp.com",
+    "canary.discord.com",
+    "ptb.discord.com",
+})
+
+
+def _is_valid_discord_webhook_url(url: str, *, allow_mock_host: bool = False) -> bool:
+    from urllib.parse import urlsplit
+
+    from src.safety.url_safety import is_safe_public_https_url
+
+    if not is_safe_public_https_url(url, resolve_dns=False):
+        return False
+    if allow_mock_host:
+        return True
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    return host in _ALLOWED_DISCORD_HOSTS and parts.path.startswith("/api/webhooks/")
+
+
 async def send_discord_or_telegram_alert(
     summary: dict[str, Any],
     *,
@@ -203,24 +225,35 @@ async def send_discord_or_telegram_alert(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, str]:
     """Send daily health digest or failure alert to Discord and/or Telegram (skips when unset)."""
+    from src.safety.url_safety import create_ssrf_safe_async_client, is_safe_public_https_url_async
+
     text = format_digest_message(summary)
     d_url = (discord_webhook_url if discord_webhook_url is not None else settings.discord_webhook_url).strip()
     t_tok = (telegram_bot_token if telegram_bot_token is not None else settings.telegram_bot_token).strip()
     t_chat = (telegram_chat_id if telegram_chat_id is not None else settings.telegram_chat_id).strip()
 
     result = {"discord": "skipped", "telegram": "skipped"}
-    client_kwargs: dict[str, Any] = {}
+    client_kwargs: dict[str, Any] = {"follow_redirects": False}
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    async with httpx.AsyncClient(**client_kwargs) as client:
+    async with create_ssrf_safe_async_client(**client_kwargs) as client:
         if d_url:
-            try:
-                resp = await client.post(d_url, json={"content": text[:1900]}, timeout=15.0)
-                result["discord"] = "sent" if resp.status_code < 300 else f"http_{resp.status_code}"
-            except httpx.HTTPError as exc:
-                logger.warning(f"[observability] Discord webhook failed: {type(exc).__name__}")
-                result["discord"] = "error"
+            valid_url = _is_valid_discord_webhook_url(d_url, allow_mock_host=transport is not None)
+            if valid_url and transport is None:
+                valid_url = await is_safe_public_https_url_async(d_url)
+            if not valid_url:
+                logger.warning("[observability] Rejected unsafe or non-Discord webhook URL")
+                result["discord"] = "rejected_unsafe_url"
+            else:
+                try:
+                    resp = await client.post(
+                        d_url, json={"content": text[:1900]}, timeout=15.0, follow_redirects=False
+                    )
+                    result["discord"] = "sent" if resp.status_code < 300 else f"http_{resp.status_code}"
+                except httpx.HTTPError as exc:
+                    logger.warning(f"[observability] Discord webhook failed: {type(exc).__name__}")
+                    result["discord"] = "error"
         if t_tok and t_chat:
             try:
                 tg_url = f"https://api.telegram.org/bot{t_tok}/sendMessage"
@@ -228,6 +261,7 @@ async def send_discord_or_telegram_alert(
                     tg_url,
                     json={"chat_id": t_chat, "text": text[:3900]},
                     timeout=15.0,
+                    follow_redirects=False,
                 )
                 result["telegram"] = "sent" if resp.status_code < 300 else f"http_{resp.status_code}"
             except httpx.HTTPError as exc:

@@ -304,28 +304,54 @@ export function extractDomain(url?: string | null): string {
   }
 }
 
+export function toSafeExternalUrl(
+  raw?: string | null,
+  options?: { allowMailto?: boolean }
+): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 32 || code === 127) return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === 'https:' || proto === 'http:') return trimmed;
+    if (options?.allowMailto && proto === 'mailto:') return trimmed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Dispatches opening a job posting.
  * Uses window.location.href for mailto: URIs to avoid blank browser tabs.
- * Uses window.open with security attributes for web URLs.
+ * Uses window.open with security attributes for validated http(s) URLs.
  */
 export function openPosting(
   targetUrl: string,
   onMarkVisited?: (urlOrId: string) => void
 ): { method: 'location' | 'open'; url: string } {
-  if (onMarkVisited) {
-    onMarkVisited(targetUrl);
+  const safeUrl = toSafeExternalUrl(targetUrl, { allowMailto: true });
+  if (!safeUrl) {
+    return { method: 'open', url: '' };
   }
-  if (targetUrl.startsWith('mailto:')) {
+  if (onMarkVisited) {
+    onMarkVisited(safeUrl);
+  }
+  if (safeUrl.toLowerCase().startsWith('mailto:')) {
     if (typeof window !== 'undefined' && window.location) {
-      window.location.href = targetUrl;
+      window.location.href = safeUrl;
     }
-    return { method: 'location', url: targetUrl };
+    return { method: 'location', url: safeUrl };
   }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
   }
-  return { method: 'open', url: targetUrl };
+  return { method: 'open', url: safeUrl };
 }
 
 export function formatEligibility(

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,9 +31,8 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
 from src.api.admin_routes import router as admin_ops_router
 from src.api.allowlist import USER_JOB_FIELDS, serialize_event_for_user
@@ -46,6 +46,8 @@ from src.api.crawler_seo import (
     render_llms_txt,
     resolve_site_origin,
 )
+from src.api.rate_limit import _get_client_ip as _get_client_ip
+from src.api.rate_limit import limiter
 from src.api.seo_pages import (
     build_hubs_sitemap_xml,
     build_jobs_sitemap_xml,
@@ -156,20 +158,6 @@ class SafeGZipMiddleware:
         await self._gzip(scope, receive, send)
 
 
-def _get_client_ip(request: Request) -> str:
-    """Resolve requester IP from forwarded headers only when trust_proxy_headers is enabled or running on Vercel."""
-    if settings.trust_proxy_headers or os.environ.get("VERCEL") == "1":
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            first_ip = xff.split(",", 1)[0].strip()
-            if first_ip:
-                return first_ip
-        real_ip = request.headers.get("x-real-ip", "").strip()
-        if real_ip:
-            return real_ip
-    return get_remote_address(request)
-
-
 def _parse_cors_origins() -> list[str]:
     origins = [o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()]
     return origins or [
@@ -198,7 +186,6 @@ def _safe_rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONRe
     )
 
 
-limiter = Limiter(key_func=_get_client_ip)
 app = FastAPI(title="Bottom Pot API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _safe_rate_limit_handler)
@@ -244,7 +231,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials="*" not in _cors_origins,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=["Content-Type", "Accept"],
 )
 
@@ -269,13 +256,19 @@ def _spa_index_response(route_slug: str | None = None) -> FileResponse:
     return FileResponse(dist_dir / "index.html")
 
 
+_SAFE_TXT_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
 def _public_static_file_response(filename: str) -> FileResponse:
-    for candidate in (
-        frontend_dir / filename,
-        frontend_dir / "public" / filename,
-        dist_dir / filename,
-    ):
-        if candidate.is_file():
+    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=404, detail="Not found")
+    for base in (frontend_dir, frontend_dir / "public", dist_dir):
+        try:
+            base_resolved = base.resolve()
+            candidate = (base_resolved / filename).resolve()
+        except OSError:
+            continue
+        if candidate.is_relative_to(base_resolved) and candidate.is_file():
             return FileResponse(candidate)
     raise HTTPException(status_code=404, detail="Not found")
 
@@ -577,6 +570,8 @@ async def serve_company_hub_page(request: Request, company_slug: str):
 
 @app.get("/{key_candidate}.txt")
 async def serve_indexnow_key_or_static_txt(key_candidate: str):
+    if not _SAFE_TXT_KEY_RE.match(key_candidate):
+        raise HTTPException(status_code=404, detail="Not found")
     configured = settings.indexnow_key.strip()
     if configured and secrets.compare_digest(key_candidate, configured):
         return PlainTextResponse(
@@ -676,6 +671,11 @@ async def add_no_cache_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() == "https"
+    ):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
 
@@ -1036,12 +1036,12 @@ async def search(
         except (asyncio.CancelledError, SafetyError):
             raise
         except Exception as exc:
-            logger.error(f"[/search] Stream aborted cleanly: {sanitize_error_text(str(exc))}")
-            # Admin callers receive diagnostic text (with DB credentials redacted);
+            safe_err = sanitize_error_text(str(exc)) or type(exc).__name__
+            logger.error(f"[/search] Stream aborted cleanly: {safe_err}")
+            # Admin callers receive sanitized diagnostic text (with DB/HTTP credentials redacted);
             # anonymous callers always receive allowlist.py's generic message.
-            safe_admin_msg = sanitize_error_text(str(exc)) if "://" in str(exc) and "@" in str(exc) else str(exc)
             err = ErrorEvent(
-                message=f"Search provider error: {safe_admin_msg}",
+                message=f"Search provider error: {safe_err}",
                 code="PROVIDER_ERROR",
             )
             if is_admin:
@@ -1188,7 +1188,7 @@ async def cron_enrich_eligibility(request: Request):
     try:
         stats = await run_enrichment(registry)
     except Exception as exc:  # never fail the workflow on enrichment problems
-        logger.warning(f"[enrich-eligibility] run failed: {type(exc).__name__}: {exc}")
+        logger.warning(f"[enrich-eligibility] run failed: {type(exc).__name__}: {sanitize_error_text(str(exc))}")
         return {"ok": False, "error": type(exc).__name__}
     finally:
         registry.release_lease("eligibility_enricher", holder_id)
@@ -1272,6 +1272,7 @@ async def admin_logout(request: Request, response: Response):
     response.delete_cookie(
         key=settings.admin_cookie_name,
         path="/",
+        httponly=True,
         samesite=samesite,  # type: ignore[arg-type]
         secure=is_secure,
     )
@@ -1286,5 +1287,5 @@ async def admin_verify(request: Request):
     return {"authenticated": True}
 
 
-if frontend_dir.is_dir():
-    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
+if dist_dir.is_dir():
+    app.mount("/", StaticFiles(directory=dist_dir, html=True), name="frontend")

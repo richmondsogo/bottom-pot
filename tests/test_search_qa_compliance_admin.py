@@ -270,9 +270,33 @@ def test_observability_health_summary_webhooks_admin_endpoints_and_compliance_ta
     assert unsub_res.json()["unsubscribed"] is True
     assert "applicant@example.com" not in subs_file.read_text(encoding="utf-8")
 
-    # Instant delete by email
-    client.post("/subscribe", json={"email": "delete-me@example.com", "search_query": "design", "consent": True})
-    del_res = client.post("/api/subscriptions/delete", json={"email": "delete-me@example.com"})
-    assert del_res.status_code == 200
-    assert del_res.json()["deleted"] >= 1
+    # Instant delete requires token for self-service; email-only is admin-only
+    sub2 = client.post(
+        "/subscribe",
+        json={"email": "delete-me@example.com", "search_query": "design", "consent": True},
+    )
+    assert sub2.status_code == 201
+    sub2_token = sub2.json()["unsubscribe_token"]
+
+    anon_del = client.post("/api/subscriptions/delete", json={"email": "delete-me@example.com"})
+    assert anon_del.status_code == 403
+    assert "delete-me@example.com" in subs_file.read_text(encoding="utf-8")
+
+    token_del = client.post("/api/subscriptions/delete", json={"token": sub2_token})
+    assert token_del.status_code == 200
+    assert token_del.json()["deleted"] >= 1
     assert "delete-me@example.com" not in subs_file.read_text(encoding="utf-8")
+
+    # Authenticated admin may delete by email
+    client.post(
+        "/subscribe",
+        json={"email": "admin-erase@example.com", "search_query": "design", "consent": True},
+    )
+    admin_del = client.post(
+        "/api/subscriptions/delete",
+        json={"email": "admin-erase@example.com"},
+        cookies=cookies,
+    )
+    assert admin_del.status_code == 200
+    assert admin_del.json()["deleted"] >= 1
+    assert "admin-erase@example.com" not in subs_file.read_text(encoding="utf-8")

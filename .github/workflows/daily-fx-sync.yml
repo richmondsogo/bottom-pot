@@ -10,6 +10,8 @@ concurrency:
   group: daily-fx-sync
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
   sync-fx-rates:
     runs-on: ubuntu-latest

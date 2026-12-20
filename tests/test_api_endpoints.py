@@ -864,15 +864,15 @@ def test_anonymous_error_event_strips_internal_details_for_provider_error(monkey
     assert "Something went wrong while searching. Please try again." in anon_resp.text
     assert '"code":"PROVIDER_ERROR"' in anon_resp.text
 
-    # 2. Admin caller
+    # 2. Admin caller receives diagnostic detail with secret query strings redacted
     token = create_session_token()
     client.cookies.set(settings.admin_cookie_name, token)
     admin_resp = client.get("/search?q=ErrorDetailTest")
     client.cookies.clear()
     assert admin_resp.status_code == 200
     assert "event: error" in admin_resp.text
-    assert secret_text in admin_resp.text
-    assert "https://internal.example/?key=abc" in admin_resp.text
+    assert "secret-internal-detail https://internal.example/" in admin_resp.text
+    assert "?key=abc" not in admin_resp.text
     assert '"code":"PROVIDER_ERROR"' in admin_resp.text
 
 
@@ -1262,7 +1262,11 @@ def test_subscribe_csv_formula_neutralization_and_bounds(monkeypatch, tmp_path):
 
     ok_res = client.post(
         "/subscribe",
-        json={"email": "seeker@example.com", "search_query": "=HYPERLINK(\"https://bad.test\")"},
+        json={
+            "email": "seeker@example.com",
+            "search_query": "=HYPERLINK(\"https://bad.test\")",
+            "consent": True,
+        },
     )
     assert ok_res.status_code == 201
     with open(sub_file, "r", encoding="utf-8") as f:
@@ -1271,7 +1275,7 @@ def test_subscribe_csv_formula_neutralization_and_bounds(monkeypatch, tmp_path):
 
     too_long = client.post(
         "/subscribe",
-        json={"email": "seeker@example.com", "search_query": "x" * 201},
+        json={"email": "seeker@example.com", "search_query": "x" * 201, "consent": True},
     )
     assert too_long.status_code == 422
 

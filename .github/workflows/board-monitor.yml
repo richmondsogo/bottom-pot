@@ -20,6 +20,9 @@ concurrency:
   group: board-monitor
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   trigger-board-monitor:
     runs-on: ubuntu-latest

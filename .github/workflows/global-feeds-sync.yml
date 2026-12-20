@@ -12,6 +12,9 @@ concurrency:
   group: global-feeds-sync
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   sync-global-feeds:
     runs-on: ubuntu-latest

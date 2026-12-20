@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import secrets
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -11,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from src.api.auth import verify_admin_cookie
 from src.api.crawler_seo import DEFAULT_CONTACT_EMAIL, resolve_site_origin
+from src.api.rate_limit import _get_client_ip, limiter
 from src.core.settings import settings
 from src.discovery.search_resilience import call_storage_offload
 from src.extraction.fx_rates import fetch_daily_free_fx_rates, save_fx_rates
@@ -18,6 +21,7 @@ from src.monitoring.observability_digest import (
     collect_health_summary,
     send_discord_or_telegram_alert,
 )
+from src.safety.url_safety import safe_http_url
 from src.storage.admin_ops_store import (
     backfill_companies_from_monitored_jobs,
     batch_update_admin_jobs,
@@ -87,8 +91,8 @@ class JobBatchActionRequest(BaseModel):
 class AdminRuntimeConfigPatch(BaseModel):
     enforce_hard_publish_gate: Optional[bool] = None
     gemini_free_tier_mode: Optional[bool] = None
-    gemini_model: Optional[str] = Field(default=None, max_length=80)
-    gemini_fallback_models: Optional[str] = Field(default=None, max_length=200)
+    gemini_model: Optional[str] = Field(default=None, max_length=80, pattern="^[A-Za-z0-9._-]+$")
+    gemini_fallback_models: Optional[str] = Field(default=None, max_length=200, pattern="^[A-Za-z0-9._,\\s-]*$")
     jobberman_enabled: Optional[bool] = None
     simplify_jobs_enabled: Optional[bool] = None
     stapply_parquet_enabled: Optional[bool] = None
@@ -109,15 +113,23 @@ def _get_registry():
     return api_main.board_registry
 
 
-def _get_client_ip(request: Request) -> str:
-    from src.api import main as api_main
-
-    return api_main._get_client_ip(request)
+def _allowed_admin_origins(request: Request) -> set[str]:
+    allowed = {o.strip().rstrip("/").lower() for o in settings.cors_allow_origins.split(",") if o.strip()}
+    allowed.add(resolve_site_origin(request).rstrip("/").lower())
+    req_host = (request.headers.get("host") or "").strip().lower()
+    if req_host:
+        allowed.add(f"http://{req_host}")
+        allowed.add(f"https://{req_host}")
+    return allowed
 
 
 def _require_admin(request: Request) -> None:
     if not verify_admin_cookie(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
+    if request.method.upper() in {"POST", "PATCH", "PUT", "DELETE"}:
+        origin = (request.headers.get("origin") or "").strip().rstrip("/").lower()
+        if origin and origin not in _allowed_admin_origins(request):
+            raise HTTPException(status_code=403, detail="Cross-origin admin mutation rejected")
 
 
 @router.get("/api/health")
@@ -131,7 +143,8 @@ async def api_health():
 @router.get("/takedown")
 async def serve_takedown_page(request: Request):
     """Public employer takedown & removal page (10-second opt-out via companies.is_blocked)."""
-    origin = resolve_site_origin(request)
+    origin = html.escape(resolve_site_origin(request), quote=True)
+    safe_email = html.escape(DEFAULT_CONTACT_EMAIL, quote=True)
     html_doc = (
         "<!doctype html><html lang=\"en\"><head>"
         "<meta charset=\"UTF-8\" />"
@@ -146,13 +159,14 @@ async def serve_takedown_page(request: Request):
         "application page.</p>"
         "<h2>Request immediate removal</h2>"
         f"<p>If you represent an employer and want your listings removed or blocked from future "
-        f"indexing, email <a href=\"mailto:{DEFAULT_CONTACT_EMAIL}?subject=Employer%20Takedown%20Request\">"
-        f"{DEFAULT_CONTACT_EMAIL}</a> from your company domain with your organization name and "
+        f"indexing, email <a href=\"mailto:{safe_email}?subject=Employer%20Takedown%20Request\">"
+        f"{safe_email}</a> from your company domain with your organization name and "
         "career page URL. We honor verified opt-out requests immediately via our domain-level "
         "employer blocklist (HTTP 410 Gone).</p>"
         "<h2>Data rights (NDPA, GDPR &amp; PIPEDA)</h2>"
         "<p>If you subscribed to job alerts, you may unsubscribe with one click via the link in "
-        "any alert or delete your email immediately via <code>POST /api/subscriptions/delete</code>.</p>"
+        "any alert or delete your record immediately with your unsubscribe token via "
+        "<code>POST /api/subscriptions/delete</code>.</p>"
         "</main></body></html>"
     )
     return HTMLResponse(
@@ -162,6 +176,7 @@ async def serve_takedown_page(request: Request):
 
 
 @router.post("/api/reports", status_code=201)
+@limiter.limit(settings.rate_limit_reports)
 async def create_job_report(request: Request, body: JobReportRequest):
     """User-powered QA loop: record issue report and auto-hide listing at 2 independent reports."""
     registry = _get_registry()
@@ -182,18 +197,30 @@ async def create_job_report(request: Request, body: JobReportRequest):
 
 
 @router.api_route("/api/subscriptions/unsubscribe", methods=["GET", "POST"])
-async def unsubscribe_alerts(token: str = Query(..., min_length=6, max_length=128)):
+@limiter.limit(settings.rate_limit_subscribe)
+async def unsubscribe_alerts(request: Request, token: str = Query(..., min_length=6, max_length=128)):
     """One-click unsubscribe (NDPA / GDPR / PIPEDA compliant)."""
     deleted = delete_subscription(unsubscribe_token=token)
     return {"unsubscribed": True, "deleted": deleted}
 
 
 @router.post("/api/subscriptions/delete")
-async def delete_subscription_data(body: SubscriptionDeleteRequest):
-    """Instant right-to-erasure delete by email or token (NDPA / GDPR / PIPEDA)."""
-    if not (body.email or body.token):
-        raise HTTPException(status_code=422, detail="Provide either email or token")
-    deleted = delete_subscription(email=body.email, unsubscribe_token=body.token)
+@limiter.limit(settings.rate_limit_subscribe)
+async def delete_subscription_data(request: Request, body: SubscriptionDeleteRequest):
+    """Instant right-to-erasure delete by unsubscribe token (or email for authenticated admins)."""
+    clean_token = (body.token or "").strip() or None
+    clean_email = (body.email or "").strip() or None
+    if not clean_token and not clean_email:
+        raise HTTPException(status_code=422, detail="Provide unsubscribe token")
+    if not clean_token and not verify_admin_cookie(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Unsubscribe token is required for self-service subscription deletion",
+        )
+    deleted = delete_subscription(
+        email=clean_email if not clean_token else None,
+        unsubscribe_token=clean_token,
+    )
     return {"deleted": deleted}
 
 
@@ -470,11 +497,20 @@ async def admin_push_index_url(request: Request, body: PushIndexRequest):
     _require_admin(request)
     from src.api.push_indexing import notify_job_urls
 
+    target_url = safe_http_url(body.url)
+    site_host = (urlsplit(resolve_site_origin(request)).hostname or "").lower()
+    target_host = (urlsplit(target_url).hostname or "").lower() if target_url else ""
+    if not target_url or not target_url.startswith("https://") or (site_host and target_host != site_host):
+        raise HTTPException(
+            status_code=422,
+            detail="Push-index URL must be an https:// URL on this site's canonical origin",
+        )
+
     registry = _get_registry()
-    res = await notify_job_urls([body.url.strip()], action=body.action)
+    res = await notify_job_urls([target_url], action=body.action)
     await call_storage_offload(
         registry,
-        lambda: _log_action(registry, f"push_index_{body.action.lower()}", body.url.strip(), str(res)[:200]),
+        lambda: _log_action(registry, f"push_index_{body.action.lower()}", target_url, str(res)[:200]),
     )
     return {"ok": True, "result": res}
 

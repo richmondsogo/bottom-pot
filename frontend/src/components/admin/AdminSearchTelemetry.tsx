@@ -7,6 +7,7 @@ import type {
   SearchParams,
 } from '../../types';
 import { LogoSymbol } from '../BottomPotLogo';
+import { toSafeExternalUrl } from '../../lib/normalize';
 import { TelemetryDeck } from '../TelemetryDeck';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -531,14 +532,23 @@ export const AdminSearchTelemetry: React.FC<AdminSearchTelemetryProps> = ({
               )}
 
               <div className="flex flex-wrap items-center gap-4">
-                <a
-                  href={inspectedJob.apply_url || inspectedJob.source_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-9 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] inline-flex items-center text-[13.5px] font-semibold"
-                >
-                  Open employer listing
-                </a>
+                {(() => {
+                  const safeEmployerUrl = toSafeExternalUrl(
+                    inspectedJob.apply_url || inspectedJob.source_url,
+                    { allowMailto: true }
+                  );
+                  if (!safeEmployerUrl) return null;
+                  return (
+                    <a
+                      href={safeEmployerUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-9 px-5 rounded-full bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] inline-flex items-center text-[13.5px] font-semibold"
+                    >
+                      Open employer listing
+                    </a>
+                  );
+                })()}
                 <span className="text-[12.5px] text-[var(--ink-subtle)] break-all">
                   {inspectedJob.id}
                 </span>

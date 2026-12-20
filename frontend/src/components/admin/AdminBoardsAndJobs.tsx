@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiUrl } from '../../lib/apiBase';
+import { toSafeExternalUrl } from '../../lib/normalize';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
@@ -440,6 +441,7 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
             ) : (
               boards.map((b) => {
                 const paused = b.verification_status === 'rejected';
+                const safeBoardUrl = toSafeExternalUrl(b.board_url);
                 return (
                   <TableRow
                     key={b.id}
@@ -450,15 +452,21 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
                       <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
                         {b.company_name || b.board_token}
                       </div>
-                      <a
-                        href={b.board_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="text-[12.5px] text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:underline underline-offset-4 mt-0.5 inline-block"
-                      >
-                        {b.board_token}
-                      </a>
+                      {safeBoardUrl ? (
+                        <a
+                          href={safeBoardUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-[12.5px] text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:underline underline-offset-4 mt-0.5 inline-block"
+                        >
+                          {b.board_token}
+                        </a>
+                      ) : (
+                        <span className="text-[12.5px] text-[var(--ink-subtle)] mt-0.5 inline-block">
+                          {b.board_token}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
                       {b.ats_provider}
@@ -1138,16 +1146,20 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                 </div>
               </div>
 
-              {inspectDetail.source_url && (
-                <a
-                  href={inspectDetail.source_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[13.5px] font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
-                >
-                  {inspectDetail.source_url}
-                </a>
-              )}
+              {(() => {
+                const safeSourceUrl = toSafeExternalUrl(inspectDetail.source_url);
+                if (!safeSourceUrl) return null;
+                return (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[13.5px] font-medium text-[var(--neon-text)] underline underline-offset-4 break-all"
+                  >
+                    {safeSourceUrl}
+                  </a>
+                );
+              })()}
 
               <div className="flex flex-col gap-2">
                 <h3 className="text-[15px] font-semibold text-[var(--ink)]">Description preview</h3>

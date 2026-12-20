@@ -9,6 +9,7 @@ import {
   formatWorkModelLabel,
   openPosting,
   preserveMarkdownLineBreaks,
+  toSafeExternalUrl,
 } from '../lib/normalize';
 import { getCountryByCode } from '../lib/countries';
 import { buildReportProblemUrl, submitJobReport } from '../lib/reportLink';
@@ -79,16 +80,22 @@ const markdownComponents: Components = {
     <strong className="font-semibold text-[var(--ink)]">{children}</strong>
   ),
   em: ({ children }) => <em className="italic text-[var(--ink-muted)]">{children}</em>,
-  a: ({ href, children }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="underline text-[var(--ink)] hover:text-[var(--ink-muted)]"
-    >
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) => {
+    const safeHref = toSafeExternalUrl(href, { allowMailto: true });
+    if (!safeHref) {
+      return <span className="text-[var(--ink-muted)]">{children}</span>;
+    }
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline text-[var(--ink)] hover:text-[var(--ink-muted)]"
+      >
+        {children}
+      </a>
+    );
+  },
   hr: () => <hr className="my-3 border-[var(--border-subtle)]" />,
 };
 
@@ -580,31 +587,37 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 </dl>
               )}
 
-              {(job.displayEligibility?.evidenceExcerpt ||
-                job.displayEligibility?.evidenceUrl) && (
-                <details className="pt-1 text-[13px]">
-                  <summary className="cursor-pointer select-none max-md:min-h-11 max-md:flex max-md:items-center font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]">
-                    Why this label?
-                  </summary>
-                  <div className="mt-1.5 flex flex-col gap-1 text-[var(--ink-muted)]">
-                    {job.displayEligibility.evidenceExcerpt && (
-                      <blockquote className="border-l-2 border-[var(--accent)] pl-2.5 italic text-[var(--ink)]">
-                        {job.displayEligibility.evidenceExcerpt}
-                      </blockquote>
-                    )}
-                    {job.displayEligibility.evidenceUrl && (
-                      <a
-                        href={job.displayEligibility.evidenceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="underline text-[var(--ink-muted)] hover:text-[var(--ink)] truncate"
-                      >
-                        View source details
-                      </a>
-                    )}
-                  </div>
-                </details>
-              )}
+              {(() => {
+                const elig = job.displayEligibility;
+                const safeEvidenceUrl = toSafeExternalUrl(elig?.evidenceUrl);
+                if (!elig?.evidenceExcerpt && !safeEvidenceUrl) {
+                  return null;
+                }
+                return (
+                  <details className="pt-1 text-[13px]">
+                    <summary className="cursor-pointer select-none max-md:min-h-11 max-md:flex max-md:items-center font-medium text-[var(--ink-muted)] hover:text-[var(--ink)]">
+                      Why this label?
+                    </summary>
+                    <div className="mt-1.5 flex flex-col gap-1 text-[var(--ink-muted)]">
+                      {elig?.evidenceExcerpt && (
+                        <blockquote className="border-l-2 border-[var(--accent)] pl-2.5 italic text-[var(--ink)]">
+                          {elig.evidenceExcerpt}
+                        </blockquote>
+                      )}
+                      {safeEvidenceUrl && (
+                        <a
+                          href={safeEvidenceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline text-[var(--ink-muted)] hover:text-[var(--ink)] truncate"
+                        >
+                          View source details
+                        </a>
+                      )}
+                    </div>
+                  </details>
+                );
+              })()}
             </section>
           )}
 

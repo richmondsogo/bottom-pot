@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import time
 from typing import Any
 
 from src.core.exceptions import SafetyError
+from src.core.settings import settings
 from src.storage.db_conn import DB_ERRORS
 
 ALLOWED_REPORT_REASONS: frozenset[str] = frozenset({
@@ -35,7 +37,9 @@ _CREATE_REPORTS_SQL = (
 
 
 def hash_reporter_id(reporter_id: str) -> str:
-    return hashlib.sha256(f"bp-report-v1:{reporter_id.strip()}".encode("utf-8")).hexdigest()[:32]
+    key = (settings.admin_session_secret or "bp-report-v1-fallback-key").encode("utf-8")
+    msg = f"bp-report-v2:{reporter_id.strip()}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
 
 
 def ensure_job_reports_table(conn: Any) -> None:
@@ -65,15 +69,18 @@ def submit_job_report(
     ts = time.time() if now is None else float(now)
 
     existing = conn.execute(
-        "SELECT report_id FROM job_reports WHERE job_id = ? AND reporter_hash = ?",
+        "SELECT report_id, status FROM job_reports WHERE job_id = ? AND reporter_hash = ?",
         (clean_job, rhash),
     ).fetchone()
     if existing:
         report_id = str(existing[0])
-        conn.execute(
-            "UPDATE job_reports SET reason = ?, details = ?, status = 'open' WHERE report_id = ?",
-            (clean_reason, clean_details, report_id),
-        )
+        existing_status = str(existing[1] or "open")
+        # Never allow a reporter to re-open a report already dismissed or confirmed by an admin
+        if existing_status == "open":
+            conn.execute(
+                "UPDATE job_reports SET reason = ?, details = ? WHERE report_id = ?",
+                (clean_reason, clean_details, report_id),
+            )
     else:
         report_id = f"rep-{secrets.token_hex(8)}"
         conn.execute(
@@ -93,7 +100,13 @@ def submit_job_report(
             "UPDATE monitored_jobs SET status = 'flagged_review' WHERE job_id = ? AND status = 'active'",
             (clean_job,),
         )
-        auto_hidden = True if (cur.rowcount or 0) > 0 else True
+        auto_hidden = (cur.rowcount or 0) > 0
+        if not auto_hidden:
+            st_row = conn.execute(
+                "SELECT status FROM monitored_jobs WHERE job_id = ?",
+                (clean_job,),
+            ).fetchone()
+            auto_hidden = bool(st_row and st_row[0] in ("flagged_review", "flagged_confirmed"))
     conn.commit()
     return {
         "report_id": report_id,

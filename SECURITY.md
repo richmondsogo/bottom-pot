@@ -13,22 +13,24 @@ Bottom Pot combines a FastAPI backend (`src/`, deployed via `api/index.py` or `u
 ## Security Boundaries Implemented in Code
 
 1. **SSRF & Outbound HTTP (`src/safety/url_safety.py`, `src/providers/http.py`):**
-   - Only `https://` targets resolving exclusively to globally routable public IPv4/IPv6 addresses are permitted. Private, loopback, link-local, carrier-grade NAT, multicast, and reserved ranges are rejected before connection and on every HTTP redirect hop (`follow_redirects=False`).
-   - Streaming downloads enforce fail-closed byte limits (`MAX_RESPONSE_BYTES`, `RECRUITEE_BOARD_MAX_RESPONSE_BYTES`, `PINPOINT_BOARD_MAX_RESPONSE_BYTES`).
+   - Only `https://` targets resolving exclusively to globally routable public IPv4/IPv6 addresses are permitted across ATS providers, Nigerian scrapers, Stage 2/4 RSS/Sitemap/SimplifyJobs/Stapply connectors, and daily FX fetches (`fetch_public_https_bytes`). Private, loopback, link-local, carrier-grade NAT, multicast, and reserved ranges are rejected before connection and on every HTTP redirect hop (`follow_redirects=False`).
+   - Outbound Discord alert webhooks enforce an explicit Discord hostname + `/api/webhooks/` path allowlist (`src/monitoring/observability_digest.py`).
+   - Streaming downloads enforce fail-closed byte limits (`MAX_RESPONSE_BYTES`, `RECRUITEE_BOARD_MAX_RESPONSE_BYTES`, `PINPOINT_BOARD_MAX_RESPONSE_BYTES`, and connector-specific caps).
 2. **Operational Database Protection (`src/safety/db_safety.py`, `ADR 0030`, `ADR 0032`):**
    - Test suites, Playwright E2E runners, and read-only utilities fail closed (`SafetyError` / `UnsafeDatabasePathError`) if any path resolves to `<repo>/data/` or the configured `BOTTOM_POT_DATA_DIR` / default OS data directory without explicit non-test operational authorization.
    - `SafetyError` must propagate uncaught across `src/` (`docs/exception-audit.md`, verified by `scripts/check_db_safety.py`).
 3. **Cron & Admin Authentication (`src/api/main.py`, `src/api/admin_routes.py`, `src/api/auth.py`):**
    - `/api/cron/monitor`, `/api/cron/enrich-eligibility`, `/api/cron/sync-fx`, and `/api/cron/health-digest` check `Authorization: Bearer <CRON_SECRET>` using `secrets.compare_digest` (`503` if `CRON_SECRET` is unset, `401` on mismatch).
-   - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/verify`, and `/api/admin/*` operational endpoints use an HMAC-SHA256 signed `HttpOnly` cookie (`ADMIN_COOKIE_NAME`, default `bp_admin_session`, configurable `ADMIN_COOKIE_SAMESITE`, 7-day TTL) and return `503` if `ADMIN_PASSWORD` is unset.
+   - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/verify`, and `/api/admin/*` operational endpoints use an HMAC-SHA256 signed `HttpOnly` cookie (`ADMIN_COOKIE_NAME`, default `bp_admin_session`, configurable `ADMIN_COOKIE_SAMESITE`, 7-day TTL), enforce an `Origin` allowlist on mutating admin requests (`POST`/`PATCH`/`PUT`/`DELETE`), validate `gemini_model` patterns and canonical-origin `push-index` URLs, and return `503` if `ADMIN_PASSWORD` is unset.
    - Anonymous `/search`, `/api/search/cards`, and `/api/jobs/{id}` callers receive strictly allowlisted job and completion fields (`src/api/allowlist.py`); admin telemetry, provider outcomes, and scraping provenance require a verified admin session cookie.
-4. **HTTP Hardening, CORS, Rate Limits & CSV Neutralization (`src/api/main.py`, `src/storage/subscriptions.py`):**
+4. **HTTP Hardening, CORS, Rate Limits, XSS & CSV Neutralization (`src/api/main.py`, `src/api/rate_limit.py`, `src/storage/subscriptions.py`, `frontend/src/lib/export.ts`):**
    - `CORSMiddleware` enforces `CORS_ALLOW_ORIGINS`.
-   - Security middleware sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`.
-   - `slowapi` enforces per-IP limits (`RATE_LIMIT_SEARCH`, `RATE_LIMIT_SUBSCRIBE`, `RATE_LIMIT_ELIGIBILITY`, `RATE_LIMIT_ADMIN_LOGIN`), reading forwarded IP headers when `TRUST_PROXY_HEADERS=true` or `VERCEL` is set.
-   - `POST /subscribe` neutralizes spreadsheet formula prefixes (`src/storage/subscriptions.py`).
+   - Security middleware sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and `Strict-Transport-Security` on HTTPS responses.
+   - `slowapi` enforces per-IP limits (`RATE_LIMIT_SEARCH`, `RATE_LIMIT_SUBSCRIBE`, `RATE_LIMIT_REPORTS`, `RATE_LIMIT_ELIGIBILITY`, `RATE_LIMIT_ADMIN_LOGIN`), reading the rightmost non-internal hop of `X-Forwarded-For` (or Vercel forwarded headers) only when `TRUST_PROXY_HEADERS=true` or `VERCEL` is set.
+   - `POST /subscribe` requires explicit `consent: true` and neutralizes spreadsheet formula prefixes (`src/storage/subscriptions.py`); `POST /api/subscriptions/delete` requires `unsubscribe_token` for self-service erasure (email-only erasure is restricted to verified admins); frontend CSV exports also neutralize formula prefixes (`frontend/src/lib/export.ts`).
+   - SSR/SEO templates (`src/api/seo_pages.py`, `src/api/crawler_seo.py`) and frontend external links (`frontend/src/lib/normalize.ts`) enforce `http(s)` URL schemes, escape JSON-LD script blocks, and validate `Host`/`X-Forwarded-Host` headers.
 5. **Secret Scanning & Leak Handling:**
-   - Every PR runs `python scripts/check_secrets.py` alongside repository CI secret scanning.
+   - Every PR runs `python scripts/check_secrets.py` (scanning for private keys, `sk_*`/`pk_*`, GitHub/AWS/OpenAI/Anthropic/Google `AIza*` keys, PostgreSQL DSN credentials, Discord webhooks, Telegram bot tokens, and non-placeholder credential assignments) alongside repository CI secret scanning.
    - **If a real secret is ever committed:** revoke and rotate the credential immediately at the provider dashboard; never rewrite git history.
 
 ## Reporting a Vulnerability

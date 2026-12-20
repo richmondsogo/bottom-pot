@@ -17,6 +17,9 @@ concurrency:
   group: eligibility-enrich
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   enrich-eligibility:
     runs-on: ubuntu-latest

@@ -241,7 +241,7 @@ class SearchResponse(BaseModel):
 class SubscribeRequest(BaseModel):
     email: EmailStr
     search_query: str | None = Field(default=None, max_length=200)
-    consent: bool = True
+    consent: bool = False
 
 
 # ── SSE event payloads ────────────────────────────────────────────────
