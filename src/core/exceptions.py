@@ -16,6 +16,15 @@ class SafetyError(BottomPotError):
     pass
 
 
+class ResponseTooLargeError(BottomPotError):
+    """Raised when a streamed HTTP response exceeds its configured byte limit."""
+
+    def __init__(self, url: str, limit_bytes: int) -> None:
+        super().__init__(f"Response from '{url}' exceeded {limit_bytes} bytes limit")
+        self.url = url
+        self.limit_bytes = limit_bytes
+
+
 class SearchProviderError(BottomPotError):
     """Raised when an ATS API returns a non-recoverable HTTP error."""
 

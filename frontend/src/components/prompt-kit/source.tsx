@@ -7,6 +7,7 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { cn } from "@/lib/utils"
+import { toSafeExternalUrl } from "@/lib/normalize"
 import { ExternalLink, ShieldCheck } from "lucide-react"
 
 const SourceContext = React.createContext<{
@@ -26,19 +27,20 @@ export type SourceProps = {
 }
 
 export function Source({ href, children }: SourceProps) {
+  const safeHref = toSafeExternalUrl(href, { allowMailto: true }) ?? "#"
   let domain = ""
-  if (href.startsWith("mailto:")) {
-    domain = href.slice(7).split("?")[0] || href
-  } else {
+  if (safeHref.toLowerCase().startsWith("mailto:")) {
+    domain = safeHref.slice(7).split("?")[0] || safeHref
+  } else if (safeHref !== "#") {
     try {
-      domain = new URL(href).hostname
+      domain = new URL(safeHref).hostname
     } catch {
-      domain = href.split("/").pop() || href
+      domain = safeHref.split("/").pop() || safeHref
     }
   }
 
   return (
-    <SourceContext.Provider value={{ href, domain }}>
+    <SourceContext.Provider value={{ href: safeHref, domain }}>
       <HoverCard openDelay={150} closeDelay={100}>
         {children}
       </HoverCard>

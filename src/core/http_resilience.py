@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from loguru import logger
 
+from src.core.exceptions import ResponseTooLargeError as ResponseTooLargeError
 from src.core.exceptions import SafetyError
 from src.core.settings import settings
 from src.safety.url_safety import (
@@ -34,14 +35,6 @@ class CircuitBreakerOpenError(Exception):
     def __init__(self, host: str):
         super().__init__(f"Circuit breaker is OPEN for host '{host}'")
         self.host = host
-
-
-class ResponseTooLargeError(Exception):
-    """Raised when a streamed HTTP response exceeds its configured byte limit."""
-    def __init__(self, url: str, limit_bytes: int):
-        super().__init__(f"Response from '{url}' exceeded {limit_bytes} bytes limit")
-        self.url = url
-        self.limit_bytes = limit_bytes
 
 
 class HostRateLimitedError(Exception):

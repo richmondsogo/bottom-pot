@@ -25,9 +25,16 @@ import httpx
 from bs4 import BeautifulSoup
 from loguru import logger
 
+from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobEligibility, JobListing, JobSalary
+from src.core.settings import settings
 from src.extraction.eligibility_extractor import extract_eligibility
-from src.safety.url_safety import is_safe_public_https_url_async
+from src.safety.url_safety import (
+    UnsafeRedirectError,
+    create_ssrf_safe_async_client,
+    fetch_public_https_bytes,
+    safe_http_url,
+)
 
 
 def build_job_eligibility(job: JobListing) -> JobEligibility:
@@ -288,7 +295,7 @@ def extract_job_posting_jsonld(html_text: str, page_url: str = "") -> dict[str, 
         "closing_date": closing_iso,
         "salary": sal_text,
         "salary_obj": sal_obj,
-        "apply_url": str(job_node.get("url") or page_url or "").strip() or None,
+        "apply_url": safe_http_url(str(job_node.get("url") or "")) or safe_http_url(page_url),
         "applicant_locations": alr_names,
     }
 
@@ -420,25 +427,37 @@ class GenericRssConnector:
         headers = {"User-Agent": _SAFE_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
         own_client = client is None
         if own_client:
-            kwargs: dict[str, Any] = {"headers": headers, "follow_redirects": True, "timeout": 20.0}
+            kwargs: dict[str, Any] = {"headers": headers, "timeout": 20.0}
             if self._transport is not None:
                 kwargs["transport"] = self._transport
-            client = httpx.AsyncClient(**kwargs)
+            client = create_ssrf_safe_async_client(**kwargs)
 
         try:
-            if self._transport is None and not await is_safe_public_https_url_async(self.config.feed_url):
-                raise ValueError(f"Unsafe feed URL: {self.config.feed_url}")
-            resp = await client.get(self.config.feed_url)
-            if resp.status_code >= 400:
-                logger.warning(f"[rss:{self.config.source_id}] feed HTTP {resp.status_code}")
+            try:
+                status, feed_bytes, _, _ = await fetch_public_https_bytes(
+                    client,
+                    self.config.feed_url,
+                    headers=headers,
+                    timeout=20.0,
+                    max_bytes=settings.max_response_bytes,
+                )
+            except (httpx.HTTPError, ResponseTooLargeError) as exc:
+                logger.warning(f"[rss:{self.config.source_id}] feed error: {type(exc).__name__}")
                 return []
-            feed_items = parse_rss_or_atom_xml(resp.content)
-            candidates = [it for it in feed_items if it["link"] not in known][: self.config.max_items_per_run]
+            if status >= 400:
+                logger.warning(f"[rss:{self.config.source_id}] feed HTTP {status}")
+                return []
+            feed_items = parse_rss_or_atom_xml(feed_bytes)
+            candidates = [
+                it for it in feed_items if safe_http_url(it["link"]) and it["link"] not in known
+            ][: self.config.max_items_per_run]
 
             sem = asyncio.Semaphore(4)
 
             async def _build_one(item: dict[str, str]) -> JobListing | None:
-                url = item["link"]
+                url = safe_http_url(item["link"])
+                if not url:
+                    return None
                 title, company = _split_title_company(item["title"], item.get("company"))
                 desc = _clean_html_to_text(item.get("summary"))
                 posted_at = _parse_feed_datetime(item.get("published"))
@@ -453,11 +472,16 @@ class GenericRssConnector:
                 if self.config.hydrate_detail:
                     async with sem:
                         try:
-                            if self._transport is None and not await is_safe_public_https_url_async(url):
-                                raise ValueError(f"Unsafe detail URL: {url}")
-                            dr = await client.get(url)
-                            if dr.status_code < 400 and dr.text:
-                                jld = extract_job_posting_jsonld(dr.text, page_url=url)
+                            d_status, d_bytes, _, final_url = await fetch_public_https_bytes(
+                                client,
+                                url,
+                                headers=headers,
+                                timeout=20.0,
+                                max_bytes=settings.max_response_bytes,
+                            )
+                            d_text = d_bytes.decode("utf-8", errors="replace") if d_bytes else ""
+                            if d_status < 400 and d_text:
+                                jld = extract_job_posting_jsonld(d_text, page_url=final_url)
                                 if jld:
                                     title = jld.get("title") or title
                                     company = jld.get("company") or company
@@ -471,11 +495,11 @@ class GenericRssConnector:
                                     salary = jld.get("salary") or salary
                                     salary_obj = jld.get("salary_obj") or salary_obj
                                 else:
-                                    page_text = _clean_html_to_text(dr.text)
+                                    page_text = _clean_html_to_text(d_text)
                                     if len(page_text) > len(desc):
                                         desc = page_text[:12000]
                                     closing_date = closing_date or extract_closing_date(page_text)
-                        except (httpx.HTTPError, ValueError) as exc:
+                        except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError) as exc:
                             logger.debug(f"[rss:{self.config.source_id}] detail hydrate skipped {url}: {exc}")
 
                 job = JobListing(
@@ -582,10 +606,10 @@ class GenericSitemapJsonLdConnector:
         headers = {"User-Agent": _SAFE_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
         own_client = client is None
         if own_client:
-            kwargs: dict[str, Any] = {"headers": headers, "follow_redirects": True, "timeout": 20.0}
+            kwargs: dict[str, Any] = {"headers": headers, "timeout": 20.0}
             if self._transport is not None:
                 kwargs["transport"] = self._transport
-            client = httpx.AsyncClient(**kwargs)
+            client = create_ssrf_safe_async_client(**kwargs)
 
         try:
             url_entries: list[tuple[str, str | None]] = []
@@ -596,22 +620,30 @@ class GenericSitemapJsonLdConnector:
                 if sm_url in visited:
                     continue
                 visited.add(sm_url)
-                if self._transport is None and not await is_safe_public_https_url_async(sm_url):
+                try:
+                    sm_status, sm_bytes, _, _ = await fetch_public_https_bytes(
+                        client,
+                        sm_url,
+                        headers=headers,
+                        timeout=20.0,
+                        max_bytes=settings.max_response_bytes,
+                    )
+                except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError):
                     continue
-                resp = await client.get(sm_url)
-                if resp.status_code >= 400:
+                if sm_status >= 400 or not sm_bytes:
                     continue
-                entries, sub_sitemaps = parse_sitemap_xml(resp.content)
+                entries, sub_sitemaps = parse_sitemap_xml(sm_bytes)
                 url_entries.extend(entries)
                 queue.extend(sub_sitemaps[:4])
 
             selected: list[str] = []
             for loc, lastmod in url_entries:
-                if loc in known:
+                safe_loc = safe_http_url(loc)
+                if not safe_loc or safe_loc in known:
                     continue
-                if not inc_re.search(loc):
+                if not inc_re.search(safe_loc):
                     continue
-                if exc_re and exc_re.search(loc):
+                if exc_re and exc_re.search(safe_loc):
                     continue
                 if lastmod:
                     parsed_iso = _parse_feed_datetime(lastmod)
@@ -624,7 +656,7 @@ class GenericSitemapJsonLdConnector:
                                 continue
                         except ValueError:
                             pass
-                selected.append(loc)
+                selected.append(safe_loc)
                 if len(selected) >= self.config.max_urls_per_run:
                     break
 
@@ -633,16 +665,22 @@ class GenericSitemapJsonLdConnector:
             async def _fetch_one(url: str) -> JobListing | None:
                 async with sem:
                     try:
-                        if self._transport is None and not await is_safe_public_https_url_async(url):
+                        d_status, d_bytes, _, final_url = await fetch_public_https_bytes(
+                            client,
+                            url,
+                            headers=headers,
+                            timeout=20.0,
+                            max_bytes=settings.max_response_bytes,
+                        )
+                        d_text = d_bytes.decode("utf-8", errors="replace") if d_bytes else ""
+                        if d_status >= 400 or not d_text:
                             return None
-                        dr = await client.get(url)
-                        if dr.status_code >= 400 or not dr.text:
-                            return None
-                    except (httpx.HTTPError, ValueError):
+                    except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError):
                         return None
-                jld = extract_job_posting_jsonld(dr.text, page_url=url)
+                jld = extract_job_posting_jsonld(d_text, page_url=final_url)
                 if not jld or not jld.get("title") or not jld.get("description"):
                     return None
+                safe_apply = safe_http_url(jld.get("apply_url")) or url
                 job = JobListing(
                     id=_deterministic_job_id(self.config.source_id, url),
                     title=jld["title"],
@@ -654,7 +692,7 @@ class GenericSitemapJsonLdConnector:
                     salary=jld.get("salary"),
                     salary_obj=jld.get("salary_obj"),
                     description=jld["description"],
-                    apply_url=jld.get("apply_url") or url,
+                    apply_url=safe_apply,
                     source_url=url,
                     query_used=self.config.source_id,
                     ats_source=self.config.provider_name,

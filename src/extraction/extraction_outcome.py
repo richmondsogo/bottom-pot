@@ -27,34 +27,35 @@ class ExtractionOutcome(str, Enum):
 def sanitize_error_text(text: str | None) -> str | None:
     """
     Sanitize an error summary or exception string.
-    Removes credential-bearing query parameters, tokens, and credentials from URLs.
+    Removes credential-bearing userinfo, query parameters, tokens, and DSN passwords from URLs/logs.
     """
     if not text:
         return text
 
-    # Regex to match URLs in error strings (http:// or https://)
-    url_pattern = re.compile(r"https?://[^\s<>'\"]+")
+    # Match all URI schemes (including postgresql://, postgres://, redis://, http://, https://)
+    url_pattern = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>'\"]+")
 
     def _replace_url(match: re.Match) -> str:
         raw_url = match.group(0)
-        # Strip trailing punctuation if accidentally captured
         trailing = ""
         while raw_url and raw_url[-1] in (")", "]", "}", ",", ".", ";", ":"):
             trailing = raw_url[-1] + trailing
             raw_url = raw_url[:-1]
         try:
             parsed = urlparse(raw_url)
-            # Remove username and password
             netloc = parsed.netloc
             if "@" in netloc:
-                netloc = netloc.split("@", 1)[1]
-            # Strip query string and fragment completely for error logs
+                netloc = netloc.rsplit("@", 1)[1]
             sanitized = urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
             return sanitized + trailing
         except Exception:
             return "[sanitized-url]" + trailing
 
-    return url_pattern.sub(_replace_url, text)
+    cleaned = url_pattern.sub(_replace_url, text)
+    cleaned = re.sub(r"(?i)(password|passwd|secret|token|api[_-]?key)\s*=\s*[^\s,;'\"]+", r"\1=[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer [REDACTED]", cleaned)
+    cleaned = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[REDACTED_API_KEY]", cleaned)
+    return cleaned
 
 
 def map_status_or_exception_to_outcome(

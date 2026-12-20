@@ -155,10 +155,8 @@ def execute_monitored_jobs_search(
     if posted_within_days and posted_within_days > 0:
         cutoff = time.time() - (posted_within_days * 86400)
         cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-        where_clauses.append(
-            "(m.posted_at >= ? OR (m.posted_at IS NULL AND m.first_discovered_at >= ?))"
-        )
-        params.extend([cutoff_iso, cutoff])
+        where_clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
+        params.append(cutoff_iso)
 
     def _append_narrow_rows(rows: list[Any]) -> None:
         for row in rows:

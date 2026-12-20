@@ -140,26 +140,39 @@ async def fetch_daily_free_fx_rates(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, float]:
     """Fetch free daily FX rates from ECB XML + open.er-api.com USD feed (zero API key)."""
+    import json
+
+    from src.core.exceptions import ResponseTooLargeError
+    from src.safety.url_safety import (
+        UnsafeRedirectError,
+        create_ssrf_safe_async_client,
+        fetch_public_https_bytes,
+    )
+
     merged: dict[str, float] = dict(DEFAULT_USD_PER_UNIT)
-    client_kwargs: dict[str, Any] = {}
+    client_kwargs: dict[str, Any] = {"follow_redirects": False}
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    async with httpx.AsyncClient(**client_kwargs) as client:
+    async with create_ssrf_safe_async_client(**client_kwargs) as client:
         # 1. Open ER-API covers global + African currencies (NGN, KES, GHS, etc.)
         try:
-            er_resp = await client.get(ER_API_FREE_USD_URL, timeout=15.0)
-            if er_resp.status_code == 200:
-                merged.update(parse_er_api_usd_json(er_resp.json()))
-        except (httpx.HTTPError, ValueError) as exc:
+            er_status, er_bytes, _, _ = await fetch_public_https_bytes(
+                client, ER_API_FREE_USD_URL, timeout=15.0, max_bytes=2 * 1024 * 1024
+            )
+            if er_status == 200 and er_bytes:
+                merged.update(parse_er_api_usd_json(json.loads(er_bytes.decode("utf-8", errors="replace"))))
+        except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError) as exc:
             logger.warning(f"[fx] open.er-api.com fetch failed: {type(exc).__name__}")
 
         # 2. ECB daily XML overrides ECB-published benchmark currencies (EUR, GBP, CAD, etc.)
         try:
-            ecb_resp = await client.get(ECB_DAILY_XML_URL, timeout=15.0)
-            if ecb_resp.status_code == 200:
-                merged.update(parse_ecb_daily_xml(ecb_resp.text))
-        except (httpx.HTTPError, ET.ParseError, ValueError) as exc:
+            ecb_status, ecb_bytes, _, _ = await fetch_public_https_bytes(
+                client, ECB_DAILY_XML_URL, timeout=15.0, max_bytes=2 * 1024 * 1024
+            )
+            if ecb_status == 200 and ecb_bytes:
+                merged.update(parse_ecb_daily_xml(ecb_bytes.decode("utf-8", errors="replace")))
+        except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ET.ParseError, ValueError) as exc:
             logger.warning(f"[fx] ECB XML fetch failed: {type(exc).__name__}")
 
     merged["USD"] = 1.0

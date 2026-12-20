@@ -252,22 +252,25 @@ class BaseScraper:
         }
 
     async def fetch_html(self, client: httpx.AsyncClient, url: str) -> str:
-        headers = self.get_headers()
-        timeout = httpx.Timeout(settings.scraper_request_timeout_seconds)
+        from src.safety.url_safety import fetch_public_https_bytes
+        headers, timeout = self.get_headers(), httpx.Timeout(settings.scraper_request_timeout_seconds)
         host = resilience_manager.extract_host(url)
         try:
             async with resilience_manager.throttle(url):
-                response = await client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
-                if response.status_code == 429:
-                    retry_after = response.headers.get("retry-after")
-                    resilience_manager.record_rate_limit(host, retry_after)
+                status, raw_bytes, resp_headers, final_url = await fetch_public_https_bytes(
+                    client, url, headers=headers, timeout=timeout, max_bytes=settings.max_response_bytes
+                )
+                if status == 429:
+                    resilience_manager.record_rate_limit(host, resp_headers.get("retry-after"))
                     raise RateLimitError(self.site_name)
-                elif response.status_code < 500:
+                elif status < 500:
                     resilience_manager.record_success(host)
-                elif response.status_code >= 500:
+                else:
                     resilience_manager.record_failure(host)
-                response.raise_for_status()
-                html = response.text
+                if status >= 400:
+                    req = httpx.Request("GET", final_url)
+                    raise httpx.HTTPStatusError(f"HTTP {status}", request=req, response=httpx.Response(status, request=req))
+                html = raw_bytes.decode("utf-8", errors="replace")
                 _check_bot_block(html, self.site_name)
                 return html
         except HostRateLimitedError:
@@ -875,16 +878,20 @@ class NgCareersScraper(BaseScraper):
     base_url: str = "https://ngcareers.com"
 
     async def fetch_html(self, client: httpx.AsyncClient, url: str) -> str:
-        headers = self.get_headers()
-        timeout = httpx.Timeout(settings.scraper_request_timeout_seconds)
-        response = await client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
-        if response.status_code == 429:
+        from src.safety.url_safety import fetch_public_https_bytes
+        status, raw_bytes, _, final_url = await fetch_public_https_bytes(
+            client, url, headers=self.get_headers(), timeout=httpx.Timeout(settings.scraper_request_timeout_seconds), max_bytes=settings.max_response_bytes
+        )
+        if status == 429:
             raise RateLimitError(self.site_name)
-        if "jobberman.com" in str(response.url) or (response.url.host and "ngcareers" not in response.url.host):
-            logger.info(f"[{self.site_name}] Site permanently redirected to {response.url.host}; domain is retired.")
+        final_host = (urllib.parse.urlsplit(final_url).hostname or "").lower()
+        if "jobberman.com" in final_url or (final_host and "ngcareers" not in final_host):
+            logger.info(f"[{self.site_name}] Site permanently redirected to {final_host}; domain is retired.")
             return ""
-        response.raise_for_status()
-        html = response.text
+        if status >= 400:
+            req = httpx.Request("GET", final_url)
+            raise httpx.HTTPStatusError(f"HTTP {status}", request=req, response=httpx.Response(status, request=req))
+        html = raw_bytes.decode("utf-8", errors="replace")
         _check_bot_block(html, self.site_name)
         return html
 

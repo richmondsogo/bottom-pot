@@ -24,14 +24,26 @@ def test_secret_scan_allows_placeholders_and_flags_real_looking_secrets(tmp_path
     fake_pk = "_".join(["pk", "zYxWvUtS98765432"])
     fake_aws = "AKIA" + "Z9X8W7V6U5T4S3R2"
     fake_pem = "-----BEGIN " + "PRIVATE KEY-----"
+    fake_dsn = "postgres" + "ql://neondb_owner:npg_LivePass9988@ep-cool-123.neon.tech/neondb"
+    fake_google = "AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q"
+    fake_discord = "https://discord" + ".com/api/webhooks/123456789012345678/" + ("A" * 40)
+    fake_tg = "123456789" + ":" + ("B" * 35)
+    fake_cron = "CRON_SECRET" + "=live_prod_cron_secret_987654"
     (tmp_path / "leak.txt").write_text(
-        f"token={fake_sk}\npub={fake_pk}\naws={fake_aws}\n{fake_pem}\nSERPER_API_KEY=real_live_serper_key_99\n",
+        f"token={fake_sk}\npub={fake_pk}\naws={fake_aws}\n{fake_pem}\n"
+        f"SERPER_API_KEY=real_live_serper_key_99\n"
+        f"dsn={fake_dsn}\ngoogle={fake_google}\n"
+        f"discord={fake_discord}\ntg={fake_tg}\n{fake_cron}\n",
         encoding="utf-8",
     )
     findings = scan_repository(tmp_path, ["leak.txt"])
-    assert len(findings) == 5
+    assert len(findings) == 10
     assert any("sk_*" in f for f in findings)
     assert any("pk_*" in f for f in findings)
     assert any("AWS access key ID" in f for f in findings)
     assert any("Private key block" in f for f in findings)
-    assert any("Non-placeholder credential assignment" in f for f in findings)
+    assert any("PostgreSQL connection string" in f for f in findings)
+    assert any("Google API key" in f for f in findings)
+    assert any("Discord webhook URL" in f for f in findings)
+    assert any("Telegram bot token" in f for f in findings)
+    assert sum(1 for f in findings if "Non-placeholder credential assignment" in f) == 2

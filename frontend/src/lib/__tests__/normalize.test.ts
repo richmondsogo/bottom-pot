@@ -15,6 +15,7 @@ import {
   formatEligibility,
   normalizeJob,
   preserveMarkdownLineBreaks,
+  toSafeExternalUrl,
   EMPTY_VALUE,
 } from '../normalize';
 import type { JobListing } from '../../types';
@@ -302,5 +303,26 @@ describe('normalize utilities', () => {
     expect(out).toContain('### Job Summary\nSalary: ₦250,000 - ₦400,000  \nLocation: Lagos, Nigeria');
     expect(out).toContain('- Maintain APIs\n- Write tests');
     expect(out).toContain('| Tier | Pay |\n| --- | --- |\n| L4 | ₦300k |');
+  });
+
+  it('blocks unsafe URI schemes in toSafeExternalUrl and openPosting', () => {
+    expect(toSafeExternalUrl('https://boards.greenhouse.io/acme/jobs/1')).toBe(
+      'https://boards.greenhouse.io/acme/jobs/1'
+    );
+    expect(toSafeExternalUrl('http://example.com/jobs/1')).toBe('http://example.com/jobs/1');
+    expect(toSafeExternalUrl('mailto:jobs@example.com')).toBeNull();
+    expect(toSafeExternalUrl('mailto:jobs@example.com', { allowMailto: true })).toBe(
+      'mailto:jobs@example.com'
+    );
+    expect(toSafeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(toSafeExternalUrl('JAVASCRIPT:alert(1)', { allowMailto: true })).toBeNull();
+    expect(toSafeExternalUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(toSafeExternalUrl('vbscript:msgbox(1)')).toBeNull();
+    expect(toSafeExternalUrl('https://example.com/a\nb')).toBeNull();
+
+    const visited: string[] = [];
+    const blocked = openPosting('javascript:alert(1)', (u) => visited.push(u));
+    expect(blocked).toEqual({ method: 'open', url: '' });
+    expect(visited).toEqual([]);
   });
 });

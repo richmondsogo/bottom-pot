@@ -172,12 +172,25 @@ def is_vercel_app_host(host: str | None) -> bool:
     return bool(_VERCEL_APP_HOST_RE.match(hostname))
 
 
+_SAFE_HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,253}(?::[0-9]{1,5})?$")
+
+
+def _sanitize_host_header(raw_host: str | None) -> str:
+    if not raw_host or not isinstance(raw_host, str):
+        return ""
+    first = raw_host.split(",", 1)[0].strip()
+    if not first or ".." in first or not _SAFE_HOST_RE.match(first):
+        return ""
+    return first
+
+
 def extract_request_host(request: Request) -> str:
-    """Return the effective request host, honoring X-Forwarded-Host when present."""
-    forwarded = request.headers.get("x-forwarded-host", "").strip()
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    return request.headers.get("host", "").strip()
+    """Return the effective validated request host, honoring X-Forwarded-Host only behind trusted proxies."""
+    if settings.trust_proxy_headers or os.environ.get("VERCEL") == "1":
+        forwarded = _sanitize_host_header(request.headers.get("x-forwarded-host"))
+        if forwarded:
+            return forwarded
+    return _sanitize_host_header(request.headers.get("host"))
 
 
 def resolve_site_origin(request: Request | None = None) -> str:
@@ -186,22 +199,34 @@ def resolve_site_origin(request: Request | None = None) -> str:
         raw = os.environ.get(env_key, "").strip().rstrip("/")
         if raw.startswith(("https://", "http://")):
             return raw
-    prod_host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+    prod_host = _sanitize_host_header(
+        os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", "").removeprefix("https://").removeprefix("http://").split("/", 1)[0]
+    )
     if prod_host:
-        if prod_host.startswith(("https://", "http://")):
-            return prod_host.rstrip("/")
-        return f"https://{prod_host.rstrip('/')}"
+        return f"https://{prod_host}"
     if request is not None:
         host = extract_request_host(request)
         hostname = host.split(":", 1)[0].strip().lower()
         if hostname and hostname not in {"testserver", "localhost", "127.0.0.1", "[::1]"}:
-            proto = request.headers.get("x-forwarded-proto", request.url.scheme or "https")
+            raw_proto = (
+                request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+                if (settings.trust_proxy_headers or os.environ.get("VERCEL") == "1")
+                else ""
+            ) or (request.url.scheme or "https").lower()
+            proto = raw_proto if raw_proto in {"http", "https"} else "https"
             return f"{proto}://{host}".rstrip("/")
     return DEFAULT_SITE_ORIGIN
 
 
 def _jsonld_script(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    encoded = (
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     return f'<script type="application/ld+json">{encoded}</script>'
 
 

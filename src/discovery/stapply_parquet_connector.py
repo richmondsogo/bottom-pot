@@ -21,13 +21,19 @@ from typing import Any, Iterable
 import httpx
 from loguru import logger
 
+from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobListing
 from src.discovery.universal_connectors import build_job_eligibility
 from src.extraction.llm_eligibility import canonical_apply_url, content_hash_for_job
-from src.safety.url_safety import is_safe_public_https_url_async
+from src.safety.url_safety import (
+    create_ssrf_safe_async_client,
+    fetch_public_https_bytes,
+    safe_http_url,
+)
 from src.storage.eligibility_state_machine import build_bulk_lane_batches
 
 DEFAULT_STAPPLY_PARQUET_URL = "https://huggingface.co/datasets/stapply/jobs/resolve/main/all.parquet"
+MAX_STAPPLY_PARQUET_BYTES = 64 * 1024 * 1024  # 64 MiB hard ceiling
 
 
 @dataclass(frozen=True)
@@ -127,7 +133,7 @@ def filter_and_plan_stapply_cohort(
         plan.total_scanned += 1
         title = str(row.get("title") or row.get("job_title") or "").strip()
         company = str(row.get("company") or row.get("company_name") or "").strip()
-        url = str(row.get("url") or row.get("apply_url") or "").strip()
+        url = safe_http_url(str(row.get("url") or row.get("apply_url") or ""))
         desc = str(row.get("description") or "").strip()
         location = str(row.get("location") or "").strip() or None
         work_model = str(row.get("work_model") or "").strip().lower() or None
@@ -233,20 +239,26 @@ class StapplyParquetConnector:
         if own_client:
             kwargs: dict[str, Any] = {
                 "headers": {"User-Agent": "BottomPotBot/1.0"},
-                "follow_redirects": True,
                 "timeout": 60.0,
             }
             if self._transport is not None:
                 kwargs["transport"] = self._transport
-            client = httpx.AsyncClient(**kwargs)
+            client = create_ssrf_safe_async_client(**kwargs)
         try:
-            if self._transport is None and not await is_safe_public_https_url_async(self.config.parquet_url):
-                raise ValueError(f"Unsafe parquet URL: {self.config.parquet_url}")
-            resp = await client.get(self.config.parquet_url)
-            if resp.status_code >= 400:
-                logger.warning(f"[stapply] download HTTP {resp.status_code}")
+            try:
+                status, raw_bytes, _, _ = await fetch_public_https_bytes(
+                    client,
+                    self.config.parquet_url,
+                    timeout=60.0,
+                    max_bytes=MAX_STAPPLY_PARQUET_BYTES,
+                )
+            except (httpx.HTTPError, ResponseTooLargeError) as exc:
+                logger.warning(f"[stapply] download error: {type(exc).__name__}")
                 return StapplyIngestPlan()
-            rows = iter_parquet_rows(resp.content)
+            if status >= 400:
+                logger.warning(f"[stapply] download HTTP {status}")
+                return StapplyIngestPlan()
+            rows = iter_parquet_rows(raw_bytes)
             return filter_and_plan_stapply_cohort(
                 rows,
                 config=self.config,

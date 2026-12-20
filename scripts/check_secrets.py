@@ -32,6 +32,9 @@ _PLACEHOLDER_MARKERS: tuple[str, ...] = (
     "change_me",
     "replace_",
     "empty",
+    "secret_pw",
+    "secret_token",
+    "...",
     "<",
 )
 
@@ -60,10 +63,30 @@ _SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "OpenAI/Anthropic-style bearer token",
         re.compile(r"\b(?:sk-proj-|sk-ant-)[A-Za-z0-9_\-]{16,}\b"),
     ),
+    (
+        "PostgreSQL connection string with credentials",
+        re.compile(r"\bpostgres(?:ql)?://[^:\s/]+:[^@\s/]{4,}@[^\s\"'<>]+"),
+    ),
+    (
+        "Google API key (AIza*)",
+        re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+    ),
+    (
+        "Discord webhook URL",
+        re.compile(
+            r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/\d{16,22}/[A-Za-z0-9_\-]{30,}"
+        ),
+    ),
+    (
+        "Telegram bot token",
+        re.compile(r"\b\d{8,11}:[A-Za-z0-9_\-]{35}\b"),
+    ),
 )
 
 _ENV_CRED_ASSIGN_RE = re.compile(
-    r"^\s*(?:SERPER_API_KEY|ADMIN_PASSWORD|ADMIN_SESSION_SECRET|API_SECRET_KEY)\s*=\s*(['\"]?)([^\s'\"#]+)\1"
+    r"^\s*(?:SERPER_API_KEY|ADMIN_PASSWORD|ADMIN_SESSION_SECRET|API_SECRET_KEY|"
+    r"DATABASE_URL|POSTGRES_URL|GEMINI_API_KEY|CRON_SECRET|DISCORD_WEBHOOK_URL|"
+    r"TELEGRAM_BOT_TOKEN|GOOGLE_INDEXING_ACCESS_TOKEN|INDEXNOW_KEY)\s*=\s*(['\"]?)([^\s'\"#]+)\1"
 )
 
 
@@ -87,11 +110,25 @@ def scan_text_for_secrets(rel_path: str, text: str) -> list[str]:
     """Return secret findings for one file's text."""
     findings: list[str] = []
     is_fixture = rel_path.startswith("tests/fixtures/")
+    is_real_fixture = rel_path.startswith("tests/fixtures/real/")
     for lineno, line in enumerate(text.splitlines(), 1):
         for label, pattern in _SECRET_RULES:
             for match in pattern.finditer(line):
                 token = match.group(0)
-                if label in ("Secret key token (sk_*)", "Publishable key token (pk_*)") and _is_placeholder_token(token):
+                if (
+                    label
+                    in (
+                        "Secret key token (sk_*)",
+                        "Publishable key token (pk_*)",
+                        "PostgreSQL connection string with credentials",
+                        "Google API key (AIza*)",
+                        "Discord webhook URL",
+                        "Telegram bot token",
+                    )
+                    and _is_placeholder_token(token)
+                ):
+                    continue
+                if label == "Google API key (AIza*)" and is_real_fixture:
                     continue
                 if label == "AWS access key ID" and is_fixture:
                     window = line[max(0, match.start() - 18) : match.end() + 80]

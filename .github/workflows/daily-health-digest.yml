@@ -5,6 +5,8 @@ on:
     - cron: '37 7 * * *'
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   health-digest:
     runs-on: ubuntu-latest

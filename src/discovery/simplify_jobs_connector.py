@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,10 +18,17 @@ from typing import Any
 import httpx
 from loguru import logger
 
+from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobListing
+from src.core.settings import settings
 from src.discovery.universal_connectors import build_job_eligibility, extract_job_posting_jsonld
 from src.extraction.llm_eligibility import canonical_apply_url
-from src.safety.url_safety import is_safe_public_https_url_async
+from src.safety.url_safety import (
+    UnsafeRedirectError,
+    create_ssrf_safe_async_client,
+    fetch_public_https_bytes,
+    safe_http_url,
+)
 
 DEFAULT_SIMPLIFY_FEEDS: tuple[tuple[str, str], ...] = (
     (
@@ -105,21 +113,27 @@ class SimplifyJobsConnector:
         if own_client:
             kwargs: dict[str, Any] = {
                 "headers": {"User-Agent": "BottomPotBot/1.0", "Accept-Encoding": "gzip, deflate"},
-                "follow_redirects": True,
                 "timeout": 20.0,
             }
             if self._transport is not None:
                 kwargs["transport"] = self._transport
-            client = httpx.AsyncClient(**kwargs)
+            client = create_ssrf_safe_async_client(**kwargs)
 
         try:
-            if self._transport is None and not await is_safe_public_https_url_async(self.config.listings_json_url):
-                raise ValueError(f"Unsafe listings URL: {self.config.listings_json_url}")
-            resp = await client.get(self.config.listings_json_url)
-            if resp.status_code >= 400:
-                logger.warning(f"[simplify:{self.config.source_id}] HTTP {resp.status_code}")
+            try:
+                status, raw_bytes, _, _ = await fetch_public_https_bytes(
+                    client,
+                    self.config.listings_json_url,
+                    timeout=20.0,
+                    max_bytes=16 * 1024 * 1024,
+                )
+            except (httpx.HTTPError, ResponseTooLargeError) as exc:
+                logger.warning(f"[simplify:{self.config.source_id}] fetch error: {type(exc).__name__}")
                 return []
-            raw_items = resp.json()
+            if status >= 400:
+                logger.warning(f"[simplify:{self.config.source_id}] HTTP {status}")
+                return []
+            raw_items = json.loads(raw_bytes.decode("utf-8", errors="replace"))
             if not isinstance(raw_items, list):
                 return []
 
@@ -129,7 +143,7 @@ class SimplifyJobsConnector:
                     continue
                 if row.get("active") is False or row.get("is_visible") is False:
                     continue
-                url = str(row.get("url") or "").strip()
+                url = safe_http_url(str(row.get("url") or ""))
                 if not url:
                     continue
                 canon = canonical_apply_url(url)
@@ -145,10 +159,10 @@ class SimplifyJobsConnector:
             sem = asyncio.Semaphore(5)
 
             async def _hydrate_one(row: dict[str, Any]) -> JobListing | None:
-                url = str(row.get("url") or "").strip()
+                url = safe_http_url(str(row.get("url") or ""))
                 title = str(row.get("title") or "").strip()
                 company = str(row.get("company_name") or "").strip()
-                if not title or not company:
+                if not url or not title or not company:
                     return None
                 raw_locs = row.get("locations")
                 location = (
@@ -171,18 +185,24 @@ class SimplifyJobsConnector:
                 if self.config.hydrate_detail:
                     async with sem:
                         try:
-                            if self._transport is None and not await is_safe_public_https_url_async(url):
-                                raise ValueError(f"Unsafe ATS URL: {url}")
-                            dr = await client.get(url)
-                            if dr.status_code < 400 and dr.text:
-                                jld = extract_job_posting_jsonld(dr.text, page_url=url)
+                            d_status, d_bytes, _, final_url = await fetch_public_https_bytes(
+                                client,
+                                url,
+                                timeout=20.0,
+                                max_bytes=settings.max_response_bytes,
+                            )
+                            if d_status < 400 and d_bytes:
+                                jld = extract_job_posting_jsonld(
+                                    d_bytes.decode("utf-8", errors="replace"),
+                                    page_url=final_url,
+                                )
                                 if jld:
                                     desc = jld.get("description") or desc
                                     company_domain = jld.get("company_domain") or company_domain
                                     work_model = jld.get("work_model") or work_model
                                     salary = jld.get("salary") or salary
                                     salary_obj = jld.get("salary_obj") or salary_obj
-                        except (httpx.HTTPError, ValueError):
+                        except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError):
                             pass
 
                 # Ensure sponsors/sponsorship notes from Simplify metadata are preserved if present

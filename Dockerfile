@@ -18,8 +18,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 
-RUN mkdir -p /data
+RUN groupadd --system appuser \
+    && useradd --system --gid appuser --home-dir /app --no-create-home appuser \
+    && mkdir -p /data \
+    && chown -R appuser:appuser /data /app
 VOLUME ["/data"]
+
+USER appuser
 
 EXPOSE 8000
 

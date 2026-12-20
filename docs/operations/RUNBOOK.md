@@ -211,7 +211,8 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `PINPOINT_BOARD_MAX_RESPONSE_BYTES` | `3145728` (`3 MiB`) | *Omitted* | Byte limit for Pinpoint `/postings.json` board feeds |
 | `RATE_LIMIT_PER_HOUR` | `20` | `20` | Legacy global per-IP hourly limit |
 | `RATE_LIMIT_SEARCH` | `"20/hour"` | `20/hour` | `slowapi` rate limit for `GET /search` & `/api/search` |
-| `RATE_LIMIT_SUBSCRIBE` | `"10/hour"` | `10/hour` | `slowapi` rate limit for `POST /subscribe` |
+| `RATE_LIMIT_SUBSCRIBE` | `"10/hour"` | `10/hour` | `slowapi` rate limit for `POST /subscribe`, `/api/subscriptions/unsubscribe`, and `/api/subscriptions/delete` |
+| `RATE_LIMIT_REPORTS` | `"10/hour"` | `10/hour` | `slowapi` rate limit for `POST /api/reports` |
 | `RATE_LIMIT_ELIGIBILITY` | `"60/minute"` | `60/minute` | `slowapi` rate limit for `POST /api/eligibility/evaluate` |
 | `RATE_LIMIT_ADMIN_LOGIN` | `"5/minute"` | `5/minute` | `slowapi` rate limit for `POST /api/admin/login` |
 | `TRUST_PROXY_HEADERS` | `False` | `false` | Honor `X-Forwarded-For` / proxy headers for rate limiting (also enabled when `VERCEL` is set) |
@@ -422,9 +423,9 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 - **10-Second Employer Takedown:** Public `/takedown` explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = true`, hiding the company's listings on `/api/search/cards`, `/api/jobs/{id}`, and returning HTTP `410 Gone` on `/companies/{slug}` and leaf `/jobs/*` pages.
 - **NDPA (Nigeria), GDPR (EU/France), PIPEDA (Canada):**
-  - Alert sign-ups (`POST /subscribe`) store an unguessable `unsubscribe_token` and never store CVs or unconsented personal data.
-  - **One-click unsubscribe:** `GET`/`POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login.
-  - **Instant erasure:** `POST /api/subscriptions/delete` accepts a JSON body (`{"token": "..."}` or `{"email": "..."}`) and removes the matching subscriber record immediately (token-only hardening & rate limits are tracked in security follow-up).
+  - Alert sign-ups (`POST /subscribe`) require explicit `consent: true`, store an unguessable `unsubscribe_token`, and never store CVs or unconsented personal data.
+  - **One-click unsubscribe:** `GET`/`POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login (rate-limited via `RATE_LIMIT_SUBSCRIBE`).
+  - **Instant erasure:** `POST /api/subscriptions/delete` requires `{"token": "..."}` for self-service erasure (`403` for anonymous email-only requests; `{"email": "..."}` erasure is permitted only for authenticated admins) and is rate-limited via `RATE_LIMIT_SUBSCRIBE`.
 - **Email Deliverability (Dedicated Sending Subdomain — Day 1 Custom Domain Checklist):**
   When connecting a custom domain (`yourdomain.com`) for job alerts, send exclusively from a dedicated subdomain such as `alerts.yourdomain.com` so transactional/alert reputation is isolated from root domain mail:
   1. **SPF (`TXT` on `alerts.yourdomain.com`):** Authorize only your chosen ESP (e.g., Resend / Postmark / SES) and end with `-all` (hard fail):

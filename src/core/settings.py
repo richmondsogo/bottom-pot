@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     rate_limit_per_hour: int = 20  # per IP (legacy)
     rate_limit_search: str = "20/hour"  # per IP on /search
     rate_limit_subscribe: str = "10/hour"  # per IP on /subscribe
+    rate_limit_reports: str = "10/hour"  # per IP on /api/reports
     rate_limit_eligibility: str = "60/minute"  # per IP on /api/eligibility/evaluate
     rate_limit_admin_login: str = "5/minute"  # per IP on /api/admin/login
     trust_proxy_headers: bool = False
