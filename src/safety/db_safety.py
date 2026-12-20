@@ -33,6 +33,8 @@ _PROTECTED_DB_BASENAMES: frozenset[str] = frozenset({
 DOCUMENTED_OPERATIONAL_ENTRYPOINTS: frozenset[str] = frozenset({
     "src.api.main:lifespan",
     "src.monitoring.board_monitor:main",
+    "src.monitoring.eligibility_enricher:main",
+    "src.monitoring.global_feeds_runner:main",
     "src.monitoring.cache_repair.ashby:main",
     "src.monitoring.cache_repair.greenhouse:main",
     "src.monitoring.cache_repair.lever:main",

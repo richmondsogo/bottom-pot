@@ -44,9 +44,9 @@ def _make_registry(tmp_path: Path) -> CompanyBoardRegistry:
 
 
 def test_gemini_35_thinking_config_and_hard_publish_gate(tmp_path: Path, monkeypatch) -> None:
-    # Gemini 3.5+ uses thinkingLevel="minimal"; Gemini 2.5/3.1 uses thinkingBudget=0
+    # Gemini 3.x uses thinkingLevel="minimal"; Gemini 2.5 uses thinkingBudget=0
     assert _thinking_config_for_model("gemini-3.5-flash-lite") == {"thinkingLevel": "minimal"}
-    assert _thinking_config_for_model("gemini-3.1-flash-lite") == {"thinkingBudget": 0}
+    assert _thinking_config_for_model("gemini-3.1-flash-lite") == {"thinkingLevel": "minimal"}
     assert _thinking_config_for_model("gemini-2.5-flash-lite") == {"thinkingBudget": 0}
 
     now_dt = datetime.now(timezone.utc)
@@ -66,7 +66,7 @@ def test_gemini_35_thinking_config_and_hard_publish_gate(tmp_path: Path, monkeyp
     body_35 = build_single_job_request_body(sample, model="gemini-3.5-flash-lite")
     assert body_35["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
     body_31 = build_single_job_request_body(sample, model="gemini-3.1-flash-lite")
-    assert body_31["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    assert body_31["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
 
     # Hard Publish Gate in monitored_search.py
     reg = _make_registry(tmp_path)

@@ -191,7 +191,14 @@ def _extract_salary_from_jsonld(raw_sal: Any) -> tuple[str | None, JobSalary | N
     if period:
         raw_txt = f"{raw_txt}/{period}"
     raw_txt = raw_txt.strip()
-    return raw_txt, JobSalary(minimum=lo, maximum=hi, currency=currency, period=period, raw=raw_txt)
+    return raw_txt, JobSalary(
+        minimum=int(round(lo)) if lo is not None else None,
+        maximum=int(round(hi)) if hi is not None else None,
+        currency=currency,
+        period=period,
+        raw_text=raw_txt,
+        source="json_ld",
+    )
 
 
 def extract_job_posting_jsonld(html_text: str, page_url: str = "") -> dict[str, Any] | None:

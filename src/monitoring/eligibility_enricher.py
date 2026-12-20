@@ -141,7 +141,12 @@ def _reserve_call_budget(registry: Any, est_microusd: int) -> str:
 
 
 def _reconcile_call_budget(
-    registry: Any, reservation_id: str, actual_microusd: int, in_tok: int, out_tok: int
+    registry: Any,
+    reservation_id: str,
+    actual_microusd: int,
+    in_tok: int,
+    out_tok: int,
+    thoughts_tok: int = 0,
 ) -> None:
     with registry._get_connection() as conn:
         reconcile_budget(
@@ -150,6 +155,7 @@ def _reconcile_call_budget(
             actual_microusd=actual_microusd,
             input_tokens=in_tok,
             output_tokens=out_tok,
+            thoughts_tokens=thoughts_tok,
         )
 
 
@@ -168,10 +174,17 @@ def _persist_results(
         if cache_rows:
             store.put_many(conn, cache_rows)
         for jid, job, content_hash, lane, tier, target_state in updated:
-            conn.execute(
-                "UPDATE monitored_jobs SET canonical_json = ? WHERE job_id = ?",
-                (serialize_slim_canonical_json(job), jid),
-            )
+            if target_state == "dead_letter":
+                conn.execute(
+                    "UPDATE monitored_jobs SET canonical_json = ?, status = 'rejected' WHERE job_id = ?",
+                    (serialize_slim_canonical_json(job), jid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE monitored_jobs SET canonical_json = ?, work_model = COALESCE(?, work_model), "
+                    "employment_type = COALESCE(?, employment_type) WHERE job_id = ?",
+                    (serialize_slim_canonical_json(job), job.work_model, job.employment_type, jid),
+                )
             transition_job_state(
                 conn,
                 jid,
@@ -297,7 +310,14 @@ async def run_enrichment(
                     await asyncio.sleep(effective_interval)
 
                 clean_len = len(strip_eeo_boilerplate(job.description or ""))
-                est_microusd = 0 if free_mode else estimate_single_job_microusd(input_chars=clean_len, lane=lane)
+                # Synchronous :generateContent calls always bill at Fast Lane (1.0x) rates, never 50% Batch discount.
+                est_microusd = (
+                    0
+                    if free_mode
+                    else estimate_single_job_microusd(
+                        input_chars=clean_len, lane="fast", model=model_pool[model_idx]
+                    )
+                )
                 res_id: str | None = None
                 if not free_mode:
                     try:
@@ -361,7 +381,8 @@ async def run_enrichment(
                     actual_microusd = compute_usage_microusd(
                         input_tokens=usage["promptTokenCount"],
                         output_tokens=usage["candidatesTokenCount"],
-                        lane=lane,
+                        lane="fast",
+                        model=used_model,
                     ) or est_microusd
                     await asyncio.to_thread(
                         _reconcile_call_budget,
@@ -370,6 +391,7 @@ async def run_enrichment(
                         actual_microusd,
                         usage["promptTokenCount"],
                         usage["candidatesTokenCount"],
+                        usage.get("thoughtsTokenCount", 0),
                     )
                 stats["llm_calls"] += 1
                 models_used[used_model] = models_used.get(used_model, 0) + 1
@@ -400,7 +422,7 @@ async def run_enrichment(
 
     # Push Indexing trigger for newly published jobs (no-ops cleanly when credentials are unset)
     published_urls = [
-        canonical_job_url_for_fields(jid, job.company, job.title)
+        canonical_job_url_for_fields(jid, job.company_slug or job.company, job.title)
         for jid, job, _chash, _lane, _tier, target_state in updated
         if target_state == "published"
     ]

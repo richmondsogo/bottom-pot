@@ -805,6 +805,9 @@ async def search_cards(
         include_description=False,
     )
     ranked = filter_and_rank_by_relevance(cleaned_q, jobs)
+    # Preserve multilingual/typo fallback matches already scored by search_monitored_jobs
+    if not ranked and jobs and cleaned_q:
+        ranked = jobs
     fx_rates, ghost_map, blocked_slugs = await call_storage_offload(
         board_registry, _load_runtime_fx_and_ghost, ranked
     )

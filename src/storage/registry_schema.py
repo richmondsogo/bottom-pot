@@ -12,8 +12,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.ats.ats_url_parser import is_valid_board_slug
+from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.extraction.field_normalizer import humanize_slug
+from src.storage.db_conn import DB_ERRORS
 
 _SLIM_CANONICAL_EXCLUDE_FIELDS: frozenset[str] = frozenset(
     {
@@ -112,7 +114,7 @@ _COMMON_UPSERT_SET = (
     "apply_url = excluded.apply_url, "
     "confidence_score = excluded.confidence_score, "
     "source_evidence = excluded.source_evidence, "
-    "status = 'active', "
+    "status = CASE WHEN monitored_jobs.status IN ('blocked', 'flagged_review', 'flagged_confirmed', 'rejected') THEN monitored_jobs.status ELSE excluded.status END, "
     "content_fingerprint = COALESCE(excluded.content_fingerprint, monitored_jobs.content_fingerprint), "
     "canonical_json = excluded.canonical_json, "
     "missing_confirmation_count = 0, "
@@ -359,6 +361,14 @@ class _ExistingMonitoredRow:
     req_md5: str | None
 
 
+_PRESERVED_NON_ACTIVE_STATUSES: frozenset[str] = frozenset({
+    "blocked",
+    "flagged_review",
+    "flagged_confirmed",
+    "rejected",
+})
+
+
 def _is_monitored_row_unchanged(
     existing: _ExistingMonitoredRow,
     fields: dict[str, Any],
@@ -366,7 +376,9 @@ def _is_monitored_row_unchanged(
     board_id: int | None,
     ds: Any | None,
 ) -> bool:
-    if existing.status != "active" or existing.missing_confirmation_count != 0:
+    if (
+        existing.status != "active" and existing.status not in _PRESERVED_NON_ACTIVE_STATUSES
+    ) or existing.missing_confirmation_count != 0:
         return False
     effective_board_id = board_id if board_id is not None else existing.board_id
     if effective_board_id != existing.board_id:
@@ -477,25 +489,46 @@ def execute_monitored_jobs_batch_upsert(
                 req_md5=str(req_md5) if req_md5 is not None else None,
             )
 
+    from src.storage.companies_store import get_blocked_company_slugs, normalize_company_slug
+
+    blocked_slugs = get_blocked_company_slugs(conn)
     rows_with_detail: list[tuple[Any, ...]] = []
     rows_without_detail: list[tuple[Any, ...]] = []
     touch_checked_rows: list[tuple[float, str]] = []
+    deterministic_published_ids: list[str] = []
 
     for job_id, job in deduped_jobs.items():
         f = extract_monitored_job_fields(job)
         preserve = refreshed_job_ids is not None and job_id not in refreshed_job_ids
         existing = existing_rows.get(job_id)
         ds = detail_states.get(job_id) if detail_states is not None else None
+        norm_slug = normalize_company_slug(f["company_slug"] or f["company_name"])
+        row_status = "blocked" if (norm_slug and norm_slug in blocked_slugs) else "active"
         if existing is not None:
             first_ts = existing.first_discovered_at
             checked_ts = existing.last_checked_at if preserve else now
-            if _is_monitored_row_unchanged(existing, f, board_id=board_id, ds=ds):
+            if existing.status in _PRESERVED_NON_ACTIVE_STATUSES:
+                row_status = existing.status
+            if _is_monitored_row_unchanged(existing, f, board_id=board_id, ds=ds) and existing.status == row_status:
                 if checked_ts != existing.last_checked_at:
                     touch_checked_rows.append((checked_ts, job_id))
                 continue
         else:
             first_ts = now
             checked_ts = 0.0 if preserve else now
+
+        # Track deterministically classified full-description ATS jobs so enabling
+        # enforce_hard_publish_gate never black-holes clean ATS listings.
+        elig_cls = getattr(job.eligibility, "classification", None) if job.eligibility else None
+        if (
+            row_status == "active"
+            and elig_cls not in (None, "", "unknown")
+            and f["desc"]
+            and len(f["desc"].strip()) >= 120
+            and f["company_name"]
+            and f["company_name"].strip().lower() not in ("unknown", "unknown company", "confidential")
+        ):
+            deterministic_published_ids.append(job_id)
 
         base_tuple = (
             f["job_id"],
@@ -517,7 +550,7 @@ def execute_monitored_jobs_batch_upsert(
             f["apply_url"],
             f["confidence"],
             f["evidence_str"],
-            "active",
+            row_status,
             content_fingerprint,
             f["canonical_json"],
         )
@@ -583,6 +616,31 @@ def execute_monitored_jobs_batch_upsert(
 
         record_job_repost_fingerprints(conn, deduped_jobs.values(), now=now, use_savepoint=True)
         upsert_companies_from_jobs(conn, deduped_jobs.values(), now=now, use_savepoint=True)
+        if deterministic_published_ids:
+            try:
+                conn.execute("SAVEPOINT det_publish_states")
+                from src.storage.eligibility_state_machine import ensure_state_tables
+
+                ensure_state_tables(conn)
+                for pub_jid in deterministic_published_ids:
+                    conn.execute(
+                        "INSERT INTO enrichment_job_states "
+                        "(job_id, state, lane, priority_tier, attempts, updated_at) "
+                        "VALUES (?, 'published', 'fast', 2, 0, ?) "
+                        "ON CONFLICT(job_id) DO UPDATE SET state = 'published', updated_at = excluded.updated_at "
+                        "WHERE enrichment_job_states.state NOT IN ('dead_letter')",
+                        (pub_jid, now),
+                    )
+                conn.execute("RELEASE SAVEPOINT det_publish_states")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                try:
+                    conn.execute("ROLLBACK TO SAVEPOINT det_publish_states")
+                except SafetyError:
+                    raise
+                except DB_ERRORS:
+                    pass
     if content_mutated or touch_checked_rows:
         conn.commit()
     return len(deduped_jobs)

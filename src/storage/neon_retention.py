@@ -22,7 +22,11 @@ RSS_FEED_PROVIDERS: tuple[str, ...] = (
     "atom",
     "myjobmag",
     "hotnigerianjobs",
+    "jobberman",
     "generic_rss",
+    "generic_sitemap",
+    "simplifyjobs",
+    "stapply",
 )
 
 
@@ -68,7 +72,7 @@ def prune_neon_storage(
 
     deleted_urls: list[str] = []
     unseen_preview = conn.execute(
-        "SELECT job_id, company_name, title FROM monitored_jobs "
+        "SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs "
         "WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (unseen_cutoff,),
     ).fetchall()
@@ -85,7 +89,7 @@ def prune_neon_storage(
     # 2. Prune RSS/feed jobs > 21-day TTL or past closing_date
     marks = ",".join("?" for _ in RSS_FEED_PROVIDERS)
     rss_ttl_preview = conn.execute(
-        f"SELECT job_id, company_name, title FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
         "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (*RSS_FEED_PROVIDERS, rss_cutoff),
     ).fetchall()
@@ -101,7 +105,7 @@ def prune_neon_storage(
 
     # Also check RSS rows with explicit closing_date in canonical_json
     rss_rows = conn.execute(
-        f"SELECT job_id, company_name, title, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
+        f"SELECT job_id, COALESCE(company_slug, company_name), title, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
         "AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
         RSS_FEED_PROVIDERS,
     ).fetchall()

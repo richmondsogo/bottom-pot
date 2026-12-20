@@ -5,6 +5,10 @@ on:
     - cron: '37 7 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: daily-health-digest
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
@@ -21,7 +25,7 @@ jobs:
             echo "Skipping health digest: set BOTTOM_POT_URL and CRON_SECRET first."
             exit 0
           fi
-          resp="$(curl -sS --max-time 60 -X POST -H "Authorization: Bearer ${CRON_SECRET}" "${BOTTOM_POT_URL%/}/api/cron/health-digest")"
+          resp="$(curl -sS --max-time 60 -X POST -H "Authorization: Bearer ${CRON_SECRET}" "${BOTTOM_POT_URL%/}/api/cron/health-digest" || true)"
           echo "${resp}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           if ! echo "${resp}" | grep -q '"ok":true'; then
             [ -n "${DISCORD_WEBHOOK_URL:-}" ] && curl -sS -H "Content-Type: application/json" -d "{\"content\":\"ALERT: Bottom Pot health digest failed\"}" "${DISCORD_WEBHOOK_URL}" || true
