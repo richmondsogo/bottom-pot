@@ -71,7 +71,7 @@ Do **not** install `@telemetrydeck/sdk` without owner rollout approval. When ena
 
 ### Option 1 (Recommended): 100% Vercel (SPA + FastAPI) + Neon Postgres
 
-Import the repository root in **Vercel** (`Root Directory = .`). Root `vercel.json` builds `frontend/` into `frontend/dist`, deploys the FastAPI ASGI app via `api/index.py`, routes `/api/*`, `/health`, `/subscribe`, and SSE `/search` to Python, and configures a daily Hobby-plan cron (`0 6 * * *`) hitting `/api/cron/monitor`.
+Import the repository root in **Vercel** (`Root Directory = .`). Root `vercel.json` builds `frontend/` into `frontend/dist` (`VERCEL_SPA_ROUTING=1` emits hidden `_spa/*.html` shells so dynamic `/robots.txt`, `/sitemap.xml`, AI-crawler, and Markdown rewrites run before static files), deploys the FastAPI ASGI app via `api/index.py`, routes `/api/*`, `/health`, `/subscribe`, `/jobs/*`, `/roles/*`, `/companies/*`, and SSE `/search` to Python, and configures a daily Hobby-plan cron (`11 6 * * *`) hitting `/api/cron/monitor`.
 
 ```bash
 # Vercel Project Environment Variables (all confidential values set in dashboard)

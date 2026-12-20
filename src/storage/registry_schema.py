@@ -616,6 +616,36 @@ def execute_monitored_jobs_batch_upsert(
 
         record_job_repost_fingerprints(conn, deduped_jobs.values(), now=now, use_savepoint=True)
         upsert_companies_from_jobs(conn, deduped_jobs.values(), now=now, use_savepoint=True)
+        # Keep job_short_links populated at ingest time so /jobs/* lookups never scan monitored_jobs.
+        try:
+            conn.execute("SAVEPOINT short_links_upsert")
+            from src.api.seo_pages import ensure_short_link_table, job_short_id, slugify
+
+            ensure_short_link_table(conn)
+            for sl_jid, sl_job in deduped_jobs.items():
+                conn.execute(
+                    "INSERT INTO job_short_links (short_id, job_id, company_slug, title_slug, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(short_id) DO UPDATE SET "
+                    "company_slug = excluded.company_slug, title_slug = excluded.title_slug, updated_at = excluded.updated_at",
+                    (
+                        job_short_id(sl_jid),
+                        sl_jid,
+                        slugify(sl_job.company_slug or sl_job.company, "company"),
+                        slugify(sl_job.title, "role"),
+                        now,
+                    ),
+                )
+            conn.execute("RELEASE SAVEPOINT short_links_upsert")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT short_links_upsert")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
         if deterministic_published_ids:
             try:
                 conn.execute("SAVEPOINT det_publish_states")

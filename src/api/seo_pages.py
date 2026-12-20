@@ -197,18 +197,33 @@ def is_job_expired(job: JobListing, *, db_status: str = "active", today: date | 
 
 
 def resolve_job_by_short_id(registry: Any, short_id: str) -> tuple[JobListing | None, str]:
-    """Lookup a monitored job by 10-char short_id (or raw job_id) returning ``(job, status)``."""
+    """Lookup a monitored job by 10-char short_id (or raw job_id) without scanning on 404 misses."""
     clean = (short_id or "").strip().lower()
     if not clean:
         return None, "missing"
 
     try:
         with registry._get_connection() as conn:
-            ensure_short_link_table(conn)
-            mapped = conn.execute(
-                "SELECT job_id FROM job_short_links WHERE short_id = ?", (clean,)
-            ).fetchone()
-            target_job_id: str | None = str(mapped[0]) if mapped else None
+            target_job_id: str | None = None
+            has_short_table = False
+            try:
+                conn.execute("SAVEPOINT sl_lookup")
+                mapped = conn.execute(
+                    "SELECT job_id FROM job_short_links WHERE short_id = ?", (clean,)
+                ).fetchone()
+                conn.execute("RELEASE SAVEPOINT sl_lookup")
+                has_short_table = True
+                if mapped:
+                    target_job_id = str(mapped[0])
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                try:
+                    conn.execute("ROLLBACK TO SAVEPOINT sl_lookup")
+                except SafetyError:
+                    raise
+                except DB_ERRORS:
+                    pass
 
             if target_job_id is None:
                 direct = conn.execute(
@@ -216,21 +231,25 @@ def resolve_job_by_short_id(registry: Any, short_id: str) -> tuple[JobListing | 
                 ).fetchone()
                 if direct:
                     target_job_id = str(direct[0])
-                else:
-                    # Backfill lookup once from monitored_jobs(job_id) and cache short_id
-                    rows = conn.execute("SELECT job_id, company_slug, title FROM monitored_jobs").fetchall()
+                elif not has_short_table or int(
+                    (conn.execute("SELECT COUNT(*) FROM job_short_links").fetchone() or (0,))[0] or 0
+                ) == 0:
+                    # One-time bounded backfill only for legacy DBs where job_short_links is empty
+                    ensure_short_link_table(conn)
+                    rows = conn.execute(
+                        "SELECT job_id, company_slug, company_name, title FROM monitored_jobs LIMIT 5000"
+                    ).fetchall()
                     now_ts = datetime.now(timezone.utc).timestamp()
-                    for jid, cslug, title in rows:
+                    for jid, cslug, cname, title in rows:
                         sid = job_short_id(str(jid))
+                        conn.execute(
+                            "INSERT INTO job_short_links (short_id, job_id, company_slug, title_slug, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(short_id) DO NOTHING",
+                            (sid, str(jid), slugify(cslug or cname, "company"), slugify(title, "role"), now_ts),
+                        )
                         if sid == clean:
                             target_job_id = str(jid)
-                            conn.execute(
-                                "INSERT INTO job_short_links (short_id, job_id, company_slug, title_slug, updated_at) "
-                                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(short_id) DO NOTHING",
-                                (sid, target_job_id, slugify(cslug, "company"), slugify(title, "role"), now_ts),
-                            )
-                            conn.commit()
-                            break
+                    conn.commit()
 
             if not target_job_id:
                 return None, "missing"
@@ -363,7 +382,9 @@ def build_job_posting_jsonld(
     if isinstance(closing, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", closing.strip()):
         valid_through = f"{closing.strip()}T23:59:59Z"
     else:
-        valid_through = (posted_dt + timedelta(days=45)).strftime("%Y-%m-%dT23:59:59Z")
+        now_utc = datetime.now(timezone.utc)
+        valid_dt = max(posted_dt + timedelta(days=45), now_utc + timedelta(days=30))
+        valid_through = valid_dt.strftime("%Y-%m-%dT23:59:59Z")
 
     org: dict[str, Any] = {"@type": "Organization", "name": job.company}
     if job.company_domain:
@@ -382,7 +403,7 @@ def build_job_posting_jsonld(
         "datePosted": date_posted,
         "validThrough": valid_through,
         "hiringOrganization": org,
-        "directApply": True,
+        "directApply": job.data_source == "api",
         "url": canonical_url,
     }
 
@@ -412,9 +433,9 @@ def build_job_posting_jsonld(
             addr["addressCountry"] = phys_cc
         payload["jobLocation"] = {"@type": "Place", "address": addr}
 
-    # Strict Google for Jobs rule: emit TELECOMMUTE + applicantLocationRequirements ONLY when 100% remote
+    # Strict Google for Jobs rule: emit TELECOMMUTE + applicantLocationRequirements ONLY when
+    # 100% remote AND concrete location requirements exist (never for hybrid or unknown-scope roles).
     if wm == "remote":
-        payload["jobLocationType"] = "TELECOMMUTE"
         req_entries: list[dict[str, str]] = []
         if job.eligibility and job.eligibility.allowed_country_codes:
             for code in job.eligibility.allowed_country_codes:
@@ -423,10 +444,11 @@ def build_job_posting_jsonld(
             for reg in job.eligibility.allowed_regions:
                 req_entries.append({"@type": "AdministrativeArea", "name": reg})
         elif job.eligibility and job.eligibility.global_remote_explicit:
-            req_entries.append({"@type": "Place", "name": "Worldwide"})
+            req_entries.append({"@type": "Country", "name": "Worldwide"})
         elif phys_cc:
             req_entries.append({"@type": "Country", "name": country_name_for_code(phys_cc) or phys_cc})
         if req_entries:
+            payload["jobLocationType"] = "TELECOMMUTE"
             payload["applicantLocationRequirements"] = req_entries if len(req_entries) > 1 else req_entries[0]
 
     return payload
@@ -487,10 +509,19 @@ def inject_into_vite_shell(
     elif "</head>" in shell:
         shell = shell.replace("</head>", f"{head_block}\n  </head>", 1)
 
+    wrapped_body = (
+        '<div data-ssr-seo-page="true" class="mx-auto max-w-3xl px-6 py-10 text-[var(--ink)]">'
+        '<header class="mb-8 flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">'
+        '<a href="/" class="text-[15px] font-semibold tracking-tight">Bottom Pot</a>'
+        '<a href="/app" class="text-[13.5px] font-medium underline underline-offset-4">Search live jobs</a>'
+        "</header>"
+        f"{body_html}"
+        "</div>"
+    )
     if '<div id="root"></div>' in shell:
-        shell = shell.replace('<div id="root"></div>', f'<div id="root">{body_html}</div>', 1)
+        shell = shell.replace('<div id="root"></div>', f'<div id="root">{wrapped_body}</div>', 1)
     elif "</body>" in shell:
-        shell = shell.replace("</body>", f'<div id="root">{body_html}</div></body>', 1)
+        shell = shell.replace("</body>", f'<div id="root">{wrapped_body}</div></body>', 1)
     return shell
 
 
@@ -660,8 +691,17 @@ def compute_hub_market_stats(
     *,
     target_country: str | None = None,
     as_of: datetime | None = None,
+    cohort_jobs: list[JobListing] | None = None,
+    fx_rates: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Compute real verifiable aggregated market statistics (GEO citation bait) from live rows."""
+    """Compute real verifiable aggregated market statistics (GEO citation bait) from live rows.
+
+    When ``cohort_jobs`` is supplied (e.g. all live roles matching the role/work-model before
+    country filtering), ``country_eligible_pct`` is computed honestly against ``cohort_jobs``
+    so country hub pages report real acceptance rates instead of a tautological 100%.
+    """
+    from src.extraction.fx_rates import normalize_salary_usd_annual
+
     total = len(jobs)
     ref_date = (as_of or datetime.now(timezone.utc)).strftime("%B %Y")
     if total == 0:
@@ -676,15 +716,9 @@ def compute_hub_market_stats(
         }
 
     elig_cc = (target_country or "NG").upper()
+    denom_jobs = cohort_jobs if (cohort_jobs and len(cohort_jobs) >= total) else jobs
     eligible_count = 0
-    salary_values: list[float] = []
-    salary_disclosed = 0
-    visa_available = 0
-    remote_count = 0
-
-    for job in jobs:
-        if (job.work_model or "").lower() == "remote":
-            remote_count += 1
+    for job in denom_jobs:
         assess = evaluate_eligibility_for_country(
             job.eligibility,
             elig_cc,
@@ -694,12 +728,25 @@ def compute_hub_market_stats(
         )
         if assess.status == "eligible":
             eligible_count += 1
+
+    salary_values: list[float] = []
+    salary_disclosed = 0
+    visa_available = 0
+    remote_count = 0
+
+    for job in jobs:
+        if (job.work_model or "").lower() == "remote":
+            remote_count += 1
         smin, smax, cur, per = _structured_salary_tuple(job)
         if smin is not None or smax is not None or (isinstance(job.salary, str) and job.salary.strip()):
             salary_disclosed += 1
-            ann = annualize_salary_to_usd(smin, smax, cur, per)
+            if fx_rates:
+                umin, umax = normalize_salary_usd_annual(job.salary, rates=fx_rates)
+                ann = (umin + umax) / 2.0 if (umin is not None and umax is not None) else (umin or umax)
+            else:
+                ann = annualize_salary_to_usd(smin, smax, cur, per)
             if ann is not None:
-                salary_values.append(ann)
+                salary_values.append(float(ann))
         if job.eligibility and job.eligibility.visa_sponsorship_status == "available":
             visa_available += 1
 
@@ -707,7 +754,7 @@ def compute_hub_market_stats(
     return {
         "as_of": ref_date,
         "total_live_jobs": total,
-        "country_eligible_pct": int(round((eligible_count / total) * 100)),
+        "country_eligible_pct": int(round((eligible_count / len(denom_jobs)) * 100)),
         "salary_disclosed_pct": int(round((salary_disclosed / total) * 100)),
         "median_annualized_usd": median_usd,
         "visa_sponsorship_pct": int(round((visa_available / total) * 100)),
@@ -715,17 +762,31 @@ def compute_hub_market_stats(
     }
 
 
-def _load_active_monitored_jobs(registry: Any, *, limit: int = 2000) -> list[JobListing]:
+def _load_active_monitored_jobs(
+    registry: Any, *, limit: int = 2000, include_description: bool = False
+) -> list[JobListing]:
+    from src.core.settings import settings
     from src.storage.companies_store import get_blocked_company_slugs
 
     out: list[JobListing] = []
     blocked_slugs: set[str] = set()
+    gate_sql = (
+        " AND description IS NOT NULL AND length(description) >= 120 "
+        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
+        if settings.enforce_hard_publish_gate
+        else ""
+    )
+    cols = (
+        "description, canonical_json, first_discovered_at, last_checked_at"
+        if include_description
+        else "NULL, canonical_json, first_discovered_at, last_checked_at"
+    )
     try:
         with registry._get_connection() as conn:
             blocked_slugs = get_blocked_company_slugs(conn)
             rows = conn.execute(
-                "SELECT description, canonical_json, first_discovered_at, last_checked_at "
-                "FROM monitored_jobs WHERE status = 'active' AND canonical_json IS NOT NULL "
+                f"SELECT {cols} FROM monitored_jobs "
+                f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
                 "ORDER BY first_discovered_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -751,8 +812,8 @@ def _load_active_monitored_jobs(registry: Any, *, limit: int = 2000) -> list[Job
     return out
 
 
-def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing]:
-    all_live = _load_active_monitored_jobs(registry)
+def _filter_role_hub_jobs(all_live: list[JobListing], parsed: ParsedRoleHub) -> tuple[list[JobListing], list[JobListing]]:
+    cohort: list[JobListing] = []
     matched: list[JobListing] = []
     for job in all_live:
         title_l = (job.title or "").lower()
@@ -764,6 +825,7 @@ def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing
             job.eligibility and job.eligibility.visa_sponsorship_status == "available"
         ):
             continue
+        cohort.append(job)
         if parsed.country_code:
             assess = evaluate_eligibility_for_country(
                 job.eligibility,
@@ -775,6 +837,18 @@ def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing
             if assess.status != "eligible":
                 continue
         matched.append(job)
+    return cohort, matched
+
+
+def query_role_hub_cohort_and_jobs(
+    registry: Any, parsed: ParsedRoleHub
+) -> tuple[list[JobListing], list[JobListing]]:
+    all_live = _load_active_monitored_jobs(registry, include_description=False)
+    return _filter_role_hub_jobs(all_live, parsed)
+
+
+def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing]:
+    _, matched = query_role_hub_cohort_and_jobs(registry, parsed)
     return matched
 
 
@@ -782,17 +856,20 @@ def query_company_hub_jobs(registry: Any, company_slug: str) -> list[JobListing]
     target = slugify(company_slug, fallback="")
     if not target:
         return []
-    all_live = _load_active_monitored_jobs(registry)
+    all_live = _load_active_monitored_jobs(registry, include_description=False)
     return [j for j in all_live if slugify(j.company_slug or j.company, "") == target]
 
 
 def _format_stats_sentence(heading_subject: str, stats: dict[str, Any], target_country: str | None) -> str:
-    cc_name = country_name_for_code(target_country) if target_country else "Nigeria"
     med = f" (median ${int(round(stats['median_annualized_usd'] / 1000))}k/yr)" if stats["median_annualized_usd"] else ""
+    if target_country:
+        cc_name = country_name_for_code(target_country) or target_country
+        geo_clause = f"{stats['country_eligible_pct']}% accept applicants residing in {cc_name}"
+    else:
+        geo_clause = f"{stats['remote_pct']}% are remote"
     return (
         f"As of {stats['as_of']}, Bottom Pot tracks {stats['total_live_jobs']} verified "
-        f"{heading_subject}: {stats['country_eligible_pct']}% accept applicants residing in "
-        f"{cc_name}, {stats['salary_disclosed_pct']}% disclose salary{med}, and "
+        f"{heading_subject}: {geo_clause}, {stats['salary_disclosed_pct']}% disclose salary{med}, and "
         f"{stats['visa_sponsorship_pct']}% explicitly sponsor visas."
     )
 
@@ -806,13 +883,17 @@ def render_hub_page_html(
     target_country: str | None,
     template_html: str | None,
     site_origin: str,
+    cohort_jobs: list[JobListing] | None = None,
+    fx_rates: dict[str, float] | None = None,
 ) -> tuple[str, bool]:
     """Render programmatic hub HTML into Vite shell. NEVER emits JobPosting JSON-LD."""
     origin = site_origin.rstrip("/")
     canonical_url = f"{origin}{canonical_path}"
     is_thin = len(jobs) < MIN_HUB_INDEXABLE_JOBS
     robots = "noindex, follow" if is_thin else "index, follow"
-    stats = compute_hub_market_stats(jobs, target_country=target_country)
+    stats = compute_hub_market_stats(
+        jobs, target_country=target_country, cohort_jobs=cohort_jobs, fx_rates=fx_rates
+    )
     summary_sentence = _format_stats_sentence(subject, stats, target_country)
 
     rows_html = "".join(
@@ -856,9 +937,13 @@ def render_hub_page_markdown(
     jobs: list[JobListing],
     target_country: str | None,
     site_origin: str,
+    cohort_jobs: list[JobListing] | None = None,
+    fx_rates: dict[str, float] | None = None,
 ) -> str:
     origin = site_origin.rstrip("/")
-    stats = compute_hub_market_stats(jobs, target_country=target_country)
+    stats = compute_hub_market_stats(
+        jobs, target_country=target_country, cohort_jobs=cohort_jobs, fx_rates=fx_rates
+    )
     summary = _format_stats_sentence(subject, stats, target_country)
     lines = [f"# {heading}", "", f"**URL:** {origin}{canonical_path}", "", f"> {summary}", "", "## Live Roles", ""]
     for job in jobs[:100]:
@@ -888,10 +973,10 @@ def build_pages_sitemap_xml(site_origin: str) -> str:
 def build_hubs_sitemap_xml(registry: Any, site_origin: str) -> str:
     origin = site_origin.rstrip("/")
     today = datetime.now(timezone.utc).date().isoformat()
-    all_live = _load_active_monitored_jobs(registry)
+    # Single slim scan (no description blobs) shared across company hubs and all curated role hubs.
+    all_live = _load_active_monitored_jobs(registry, include_description=False)
     nodes: list[str] = []
 
-    # Company hubs with >= 5 live verified jobs
     by_company: dict[str, int] = {}
     for job in all_live:
         cslug = slugify(job.company_slug or job.company, "")
@@ -903,12 +988,12 @@ def build_hubs_sitemap_xml(registry: Any, site_origin: str) -> str:
                 f"  <url>\n    <loc>{html.escape(f'{origin}/companies/{cslug}')}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
             )
 
-    # Curated role hubs with >= 5 live verified jobs
     for hub_slug in CURATED_HUB_SLUGS:
         parsed = parse_role_hub_slug(hub_slug)
         if not parsed:
             continue
-        if len(query_role_hub_jobs(registry, parsed)) >= MIN_HUB_INDEXABLE_JOBS:
+        _, matched = _filter_role_hub_jobs(all_live, parsed)
+        if len(matched) >= MIN_HUB_INDEXABLE_JOBS:
             nodes.append(
                 f"  <url>\n    <loc>{html.escape(f'{origin}/roles/{hub_slug}')}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
             )
@@ -923,16 +1008,43 @@ def build_hubs_sitemap_xml(registry: Any, site_origin: str) -> str:
 
 
 def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> str:
+    """Build one sharded job sitemap using narrow SQL pagination (zero description/JSON egress)."""
+    from src.storage.companies_store import get_blocked_company_slugs
+
     origin = site_origin.rstrip("/")
-    all_live = _load_active_monitored_jobs(registry, limit=50000)
     idx = max(1, int(page))
-    start = (idx - 1) * SITEMAP_JOBS_PER_SHARD
-    chunk = all_live[start : start + SITEMAP_JOBS_PER_SHARD]
+    offset = (idx - 1) * SITEMAP_JOBS_PER_SHARD
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    rows: list[Any] = []
+    blocked_slugs: set[str] = set()
+    try:
+        with registry._get_connection() as conn:
+            blocked_slugs = get_blocked_company_slugs(conn)
+            rows = conn.execute(
+                "SELECT job_id, company_slug, company_name, title, posted_at, last_checked_at "
+                "FROM monitored_jobs WHERE status = 'active' "
+                "ORDER BY first_discovered_at DESC LIMIT ? OFFSET ?",
+                (SITEMAP_JOBS_PER_SHARD, offset),
+            ).fetchall()
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        rows = []
+
     nodes: list[str] = []
-    for job in chunk:
-        dt = job.last_verified_at or job.posted_at or job.scraped_at or datetime.now(timezone.utc)
-        lastmod = dt.date().isoformat()
-        loc = f"{origin}{build_leaf_job_path(job)}"
+    for jid, cslug, cname, title, posted_raw, checked_ts in rows:
+        eff_cslug = slugify(cslug or cname, "company")
+        if eff_cslug in blocked_slugs:
+            continue
+        lastmod = today_iso
+        if checked_ts:
+            try:
+                lastmod = datetime.fromtimestamp(float(checked_ts), tz=timezone.utc).date().isoformat()
+            except (ValueError, TypeError, OSError):
+                pass
+        elif isinstance(posted_raw, str) and len(posted_raw) >= 10:
+            lastmod = posted_raw[:10]
+        loc = f"{origin}/jobs/{eff_cslug}/{slugify(title, 'role')}-{job_short_id(str(jid))}"
         nodes.append(f"  <url>\n    <loc>{html.escape(loc)}</loc>\n    <lastmod>{lastmod}</lastmod>\n  </url>")
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -944,9 +1056,18 @@ def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> st
 
 
 def build_sitemap_index_xml(registry: Any, site_origin: str) -> str:
+    """Build sharded /sitemap.xml index using SQL COUNT(*) (zero description/JSON egress)."""
     origin = site_origin.rstrip("/")
     today = datetime.now(timezone.utc).date().isoformat()
-    all_live_count = len(_load_active_monitored_jobs(registry, limit=50000))
+    all_live_count = 0
+    try:
+        with registry._get_connection() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active'").fetchone()
+            all_live_count = int(row[0] or 0) if row else 0
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        all_live_count = 0
     shard_count = max(1, (all_live_count + SITEMAP_JOBS_PER_SHARD - 1) // SITEMAP_JOBS_PER_SHARD)
 
     entries = [
