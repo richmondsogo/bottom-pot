@@ -430,6 +430,7 @@ def execute_monitored_jobs_search(
                     except DB_ERRORS:
                         try:
                             conn.execute("ROLLBACK TO SAVEPOINT pg_trgm_unaccent_search")
+                            conn.execute("RELEASE SAVEPOINT pg_trgm_unaccent_search")
                         except SafetyError:
                             raise
                         except DB_ERRORS:

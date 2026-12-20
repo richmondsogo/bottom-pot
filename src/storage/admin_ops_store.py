@@ -503,8 +503,26 @@ def update_admin_job_status(conn: Any, job_id: str, *, status: str) -> bool:
     if row is None:
         return False
     conn.execute("UPDATE monitored_jobs SET status = ? WHERE job_id = ?", (status, job_id))
+    _bump_store_version_safe(conn)
     conn.commit()
     return True
+
+
+def _bump_store_version_safe(conn: Any) -> None:
+    try:
+        conn.execute("SAVEPOINT admin_bump_ver")
+        conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+        conn.execute("RELEASE SAVEPOINT admin_bump_ver")
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT admin_bump_ver")
+            conn.execute("RELEASE SAVEPOINT admin_bump_ver")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            pass
 
 
 def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
@@ -519,8 +537,8 @@ def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
         try:
             parsed = json.loads(raw_cj)
             if isinstance(parsed, dict) and isinstance(parsed.get("eligibility"), dict):
-                parsed["eligibility"]["llm_checked_fp"] = None
-                raw_cj = json.dumps(parsed)
+                parsed["eligibility"].pop("llm_checked_fp", None)
+                raw_cj = json.dumps(parsed, separators=(",", ":"), sort_keys=True)
         except ValueError:
             pass
     conn.execute(
@@ -529,6 +547,7 @@ def requeue_job_for_enrichment(conn: Any, job_id: str) -> bool:
     )
     ensure_state_tables(conn)
     transition_job_state(conn, job_id, "hydrated")
+    _bump_store_version_safe(conn)
     conn.commit()
     return True
 

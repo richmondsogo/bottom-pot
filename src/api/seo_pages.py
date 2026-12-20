@@ -221,6 +221,7 @@ def resolve_job_by_short_id(registry: Any, short_id: str) -> tuple[JobListing | 
             except DB_ERRORS:
                 try:
                     conn.execute("ROLLBACK TO SAVEPOINT sl_lookup")
+                    conn.execute("RELEASE SAVEPOINT sl_lookup")
                 except SafetyError:
                     raise
                 except DB_ERRORS:
@@ -636,7 +637,7 @@ def render_leaf_job_markdown(
         f"{status_line}"
         f"> {build_fact_snapshot_line(job)}\n\n"
         "## Job Description\n\n"
-        f"{(job.description or '').strip()}\n"
+        f"{sanitize_untrusted_html(job.description or '').strip()}\n"
         f"{similar_block}"
     )
 

@@ -69,8 +69,10 @@ from src.discovery.board_registration import (
 from src.discovery.nigerian_scrapers import NIGERIAN_SCRAPERS, BaseScraper
 from src.discovery.pipeline_helpers import (
     build_provider_outcomes_summary,
+    filter_blocked_listings,
     is_google_redirect_url,
     is_teamtailor_custom_job_candidate,
+    load_blocked_company_slugs_safe,
     resolve_teamtailor_candidate,
     sort_listings_by_relevance_and_freshness,
 )
@@ -1004,7 +1006,7 @@ class SearchOrchestrator:
                     t = asyncio.create_task(_bounded_task(coro, settings.provider_timeout_ats_seconds))
                     tasks[t] = (platform, SourceKind.ATS, time.monotonic())
 
-            # Query persistent monitored jobs store first so index hits start and stream immediately
+            blocked_slugs = await call_storage_offload(company_board_registry, load_blocked_company_slugs_safe, company_board_registry)
             if platforms is None or len(platforms) > 0:
                 monitored_store_started_at = time.monotonic()
                 mon_sig = inspect.signature(self._search_monitored_store)
@@ -1217,6 +1219,7 @@ class SearchOrchestrator:
                                     monitored_keys.add(m_job.id)
                                     monitored_keys.update(m_job.aliases or ())
                             emissions = deduplicator.filter(listings)
+                            emissions = filter_blocked_listings(emissions, blocked_slugs)
                             if emissions:
                                 upgraded_items: list[JobListing] = []
                                 new_items_to_add: list[JobListing] = []

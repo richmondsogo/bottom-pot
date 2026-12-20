@@ -61,13 +61,21 @@ def _load_existing_urls_and_hashes(registry: CompanyBoardRegistry) -> tuple[set[
                 urls.add(str(raw_url))
                 urls.add(canonical_apply_url(str(raw_url)))
         try:
+            conn.execute("SAVEPOINT gfr_llm_cache_read")
             for (h,) in conn.execute("SELECT fingerprint FROM eligibility_llm_cache").fetchall():
                 if h:
                     hashes.add(str(h))
+            conn.execute("RELEASE SAVEPOINT gfr_llm_cache_read")
         except SafetyError:
             raise
         except DB_ERRORS:
-            pass
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT gfr_llm_cache_read")
+                conn.execute("RELEASE SAVEPOINT gfr_llm_cache_read")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
     return urls, hashes
 
 
@@ -94,13 +102,27 @@ def persist_ingested_jobs(
         ensure_repost_table(conn)
         ensure_companies_table(conn)
 
+        existing_states = {
+            str(r[0]): str(r[1])
+            for r in conn.execute("SELECT job_id, state FROM enrichment_job_states").fetchall()
+        }
         for job in jobs:
             chash = content_hash_for_job(job)
-            state = "hydrated" if (job.description and len(job.description.strip()) >= 120) else "raw"
+            cur_state = existing_states.get(job.id)
+            if cur_state in ("published", "dead_letter", "in_batch"):
+                if cur_state == "published" and lane:
+                    conn.execute(
+                        "UPDATE enrichment_job_states SET lane = ?, updated_at = ? WHERE job_id = ?",
+                        (lane, now, job.id),
+                    )
+                continue
+            target_state = "hydrated" if (job.description and len(job.description.strip()) >= 120) else "raw"
+            if cur_state is not None and target_state == "raw":
+                continue
             transition_job_state(
                 conn,
                 job.id,
-                state,
+                target_state,
                 content_hash=chash,
                 lane=lane,
                 priority_tier=classify_priority_tier(job),

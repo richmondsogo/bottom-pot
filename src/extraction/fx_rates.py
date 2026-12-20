@@ -226,6 +226,7 @@ def load_fx_rates(conn: Any | None = None) -> dict[str, float]:
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT fx_rates_read")
+            conn.execute("RELEASE SAVEPOINT fx_rates_read")
         except SafetyError:
             raise
         except DB_ERRORS:

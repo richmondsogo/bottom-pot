@@ -210,3 +210,28 @@ def build_provider_outcomes_summary(
         )
         for provider, counts in source.items()
     }
+
+
+def load_blocked_company_slugs_safe(registry) -> set[str]:
+    """Load normalized blocked employer slugs from ``companies`` without failing on missing tables."""
+    from src.storage.companies_store import get_blocked_company_slugs
+
+    with registry._get_connection() as conn:
+        return get_blocked_company_slugs(conn)
+
+
+def filter_blocked_listings(
+    listings: list[JobListing],
+    blocked_slugs: set[str],
+) -> list[JobListing]:
+    """Drop listings belonging to employer-takedown blocked companies across all live SSE lanes."""
+    if not listings or not blocked_slugs:
+        return listings
+    from src.storage.companies_store import normalize_company_slug
+
+    return [
+        item
+        for item in listings
+        if normalize_company_slug(item.company_slug or "") not in blocked_slugs
+        and normalize_company_slug(item.company or "") not in blocked_slugs
+    ]

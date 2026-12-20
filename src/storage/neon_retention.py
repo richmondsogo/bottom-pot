@@ -108,10 +108,11 @@ def prune_neon_storage(
     )
     pruned_rss = max(0, int(cur_rss_ttl.rowcount or 0))
 
-    # Also check RSS rows with explicit closing_date in canonical_json
+    # Also check RSS/boardless active rows with explicit closing_date in canonical_json
     rss_rows = conn.execute(
-        f"SELECT job_id, COALESCE(company_slug, company_name), title, canonical_json FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
-        "AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
+        f"SELECT job_id, COALESCE(company_slug, company_name), title, canonical_json FROM monitored_jobs "
+        f"WHERE (LOWER(ats_provider) IN ({marks}) OR board_id IS NULL) "
+        "AND status = 'active' AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
         RSS_FEED_PROVIDERS,
     ).fetchall()
     expired_rss_ids: list[str] = []
@@ -142,7 +143,8 @@ def prune_neon_storage(
     pruned_states = _safe_delete_optional_table(
         conn,
         "prune_enrichment_states",
-        "DELETE FROM enrichment_job_states WHERE state IN ('published', 'dead_letter') AND updated_at < ?",
+        "DELETE FROM enrichment_job_states WHERE state IN ('published', 'dead_letter') AND updated_at < ? "
+        "AND NOT EXISTS (SELECT 1 FROM monitored_jobs m WHERE m.job_id = enrichment_job_states.job_id AND m.status = 'active')",
         (state_cutoff,),
     )
 

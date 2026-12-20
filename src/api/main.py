@@ -434,6 +434,8 @@ async def serve_job_markdown(request: Request, short_id: str):
         board_registry, _check_company_blocked, job.company_slug, job.company
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
+    if db_status in ("flagged_review", "flagged_confirmed", "rejected"):
+        raise HTTPException(status_code=404, detail="Job not found")
     expired = is_job_expired(job, db_status=db_status)
     similar_jobs = (
         await call_storage_offload(board_registry, find_similar_live_jobs, board_registry, job, limit=5)
@@ -472,6 +474,8 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
         board_registry, _check_company_blocked, job.company_slug, job.company
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
+    if db_status in ("flagged_review", "flagged_confirmed", "rejected"):
+        raise HTTPException(status_code=404, detail="Job not found")
 
     canonical_path = build_leaf_job_path(job)
     requested_path = f"/jobs/{company_slug}/{title_and_short_id}"

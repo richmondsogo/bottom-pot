@@ -26,6 +26,7 @@ def _safe_scalar(conn: Any, savepoint: str, sql: str, params: tuple[Any, ...] = 
     except DB_ERRORS:
         try:
             conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -79,6 +80,7 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         except DB_ERRORS:
             try:
                 conn.execute("ROLLBACK TO SAVEPOINT obs_boards_by_src")
+                conn.execute("RELEASE SAVEPOINT obs_boards_by_src")
             except SafetyError:
                 raise
             except DB_ERRORS:

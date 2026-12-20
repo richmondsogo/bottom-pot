@@ -101,6 +101,8 @@ def submit_job_report(
             (clean_job,),
         )
         auto_hidden = (cur.rowcount or 0) > 0
+        if auto_hidden:
+            _bump_store_version_safe(conn)
         if not auto_hidden:
             st_row = conn.execute(
                 "SELECT status FROM monitored_jobs WHERE job_id = ?",
@@ -183,8 +185,26 @@ def resolve_job_report(
             "UPDATE monitored_jobs SET status = 'active' WHERE job_id = ? AND status IN ('flagged_review', 'flagged_confirmed')",
             (clean_job,),
         )
+    _bump_store_version_safe(conn)
     conn.commit()
     return {"job_id": clean_job, "action": clean_action, "report_status": new_report_status}
+
+
+def _bump_store_version_safe(conn: Any) -> None:
+    try:
+        conn.execute("SAVEPOINT reports_bump_ver")
+        conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+        conn.execute("RELEASE SAVEPOINT reports_bump_ver")
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT reports_bump_ver")
+            conn.execute("RELEASE SAVEPOINT reports_bump_ver")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            pass
 
 
 def export_confirmed_eval_cases(conn: Any, *, limit: int = 200) -> list[dict[str, Any]]:

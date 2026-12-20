@@ -7,7 +7,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
-      "includeFiles": "frontend/dist/_spa/home.html",
+      "includeFiles": "frontend/dist/_spa/**",
       "excludeFiles": "{tests/**,docs/**,frontend/node_modules/**,frontend/src/**,data/**,scripts/**,outputs/**,.env,.env.*,subscriptions.csv,audit.csv,results.json,*.sqlite,*.sqlite-*,*.bak}"
     }
   },

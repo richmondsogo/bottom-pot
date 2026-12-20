@@ -371,16 +371,14 @@ class JobbermanScraper(BaseScraper):
             try:
                 detail_html = await self.fetch_html(client, listing.apply_url)
                 if detail_html:
-                    from src.discovery.universal_connectors import extract_job_posting_jsonld
+                    from src.discovery.universal_connectors import (
+                        apply_jsonld_to_listing,
+                        extract_job_posting_jsonld,
+                    )
 
                     jld = extract_job_posting_jsonld(detail_html, page_url=listing.apply_url or "")
                     if jld:
-                        if jld.get("company") and (not listing.company or listing.company == "Unknown Company"):
-                            listing.company = jld["company"]
-                        if jld.get("posted_at") and not listing.posted_at:
-                            listing.posted_at = jld["posted_at"]
-                        if jld.get("description") and not raw.raw_description:
-                            raw.raw_description = jld["description"]
+                        apply_jsonld_to_listing(listing, raw, jld)
                     soup = BeautifulSoup(detail_html, "lxml")
                     enrich_listing_logo_from_soup(listing, self.site_name, soup)
                     apply_link = _find_contextual_apply_link(soup, "jobberman.com")

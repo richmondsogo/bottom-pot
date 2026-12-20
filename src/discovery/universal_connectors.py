@@ -29,6 +29,7 @@ from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobEligibility, JobListing, JobSalary
 from src.core.settings import settings
 from src.extraction.eligibility_extractor import extract_eligibility
+from src.extraction.field_normalizer import parse_datetime
 from src.safety.url_safety import (
     UnsafeRedirectError,
     create_ssrf_safe_async_client,
@@ -475,6 +476,7 @@ class GenericRssConnector:
                 salary_obj: JobSalary | None = None
                 company_domain: str | None = None
                 closing_date = extract_closing_date(desc)
+                apply_url = url
 
                 if self.config.hydrate_detail:
                     async with sem:
@@ -497,10 +499,13 @@ class GenericRssConnector:
                                     location = jld.get("location") or location
                                     work_model = jld.get("work_model") or work_model
                                     employment_type = jld.get("employment_type") or employment_type
-                                    posted_at = jld.get("posted_at") or posted_at
+                                    posted_at = parse_datetime(jld.get("posted_at")) or posted_at
                                     closing_date = jld.get("closing_date") or closing_date
                                     salary = jld.get("salary") or salary
                                     salary_obj = jld.get("salary_obj") or salary_obj
+                                    jld_apply = safe_http_url(jld.get("apply_url"))
+                                    if jld_apply:
+                                        apply_url = jld_apply
                                 else:
                                     page_text = _clean_html_to_text(d_text)
                                     if len(page_text) > len(desc):
@@ -519,7 +524,7 @@ class GenericRssConnector:
                     employment_type=employment_type,
                     salary=salary_obj or salary,
                     description=desc or None,
-                    apply_url=url,
+                    apply_url=apply_url,
                     source_url=url,
                     query_used=self.config.source_id,
                     ats_source=self.config.provider_name,
@@ -701,7 +706,7 @@ class GenericSitemapJsonLdConnector:
                     source_url=url,
                     query_used=self.config.source_id,
                     ats_source=self.config.provider_name,
-                    posted_at=jld.get("posted_at"),
+                    posted_at=parse_datetime(jld.get("posted_at")),
                     provider=self.config.provider_name,
                     data_source="scrape",
                     scraped_at=datetime.now(timezone.utc),
@@ -719,3 +724,23 @@ class GenericSitemapJsonLdConnector:
         finally:
             if own_client:
                 await client.aclose()
+
+
+def apply_jsonld_to_listing(listing: JobListing, raw: Any, jld: dict[str, Any]) -> None:
+    """Safely merge verified JobPosting JSON-LD fields onto an existing JobListing (preserving types)."""
+    if jld.get("company") and (not listing.company or listing.company == "Unknown Company"):
+        listing.company = jld["company"]
+    if jld.get("company_domain") and not listing.company_domain:
+        listing.company_domain = jld["company_domain"]
+    if jld.get("posted_at") and not listing.posted_at:
+        parsed_dt = parse_datetime(jld["posted_at"])
+        if parsed_dt is not None:
+            listing.posted_at = parsed_dt
+    if jld.get("salary_obj") and not listing.salary:
+        listing.salary = jld["salary_obj"]
+    if jld.get("work_model") and not listing.work_model:
+        listing.work_model = jld["work_model"]
+    if jld.get("employment_type") and not listing.employment_type:
+        listing.employment_type = jld["employment_type"]
+    if jld.get("description") and not getattr(raw, "raw_description", None):
+        raw.raw_description = jld["description"]
