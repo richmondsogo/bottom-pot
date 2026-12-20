@@ -214,6 +214,34 @@ export function renderRouteMetadataTags(route: AppRoute, siteOrigin: string): st
     `    <title>${escapeHtmlText(entry.title)}</title>`
   );
 
+  if (route === 'home') {
+    const entityGraph = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'WebSite',
+          name: 'Bottom Pot',
+          url: `${siteOrigin}/`,
+          potentialAction: {
+            '@type': 'SearchAction',
+            target: `${siteOrigin}/app?q={search_term_string}`,
+            'query-input': 'required name=search_term_string',
+          },
+        },
+        {
+          '@type': 'Organization',
+          name: 'Bottom Pot',
+          url: `${siteOrigin}/`,
+        },
+      ],
+    };
+    const jsonLd = JSON.stringify(entityGraph)
+      .replace(/&/g, '\\u0026')
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e');
+    lines.push(`    <script type="application/ld+json">${jsonLd}</script>`);
+  }
+
   return lines.join('\n');
 }
 

@@ -95,7 +95,7 @@ def test_vercel_json_blocks_vercel_app_indexing_and_routes_ai_crawlers_to_fastap
     assert crawler_indices, "Missing AI crawler User-Agent rewrites to /api/index.py"
 
     static_product_idx = next(
-        idx for idx, rule in enumerate(rewrites) if rule.get("destination") == "/product/index.html"
+        idx for idx, rule in enumerate(rewrites) if rule.get("destination") == "/_spa/product.html"
     )
     assert all(idx < static_product_idx for idx, _ in crawler_indices)
 
@@ -112,7 +112,7 @@ def test_vercel_json_blocks_vercel_app_indexing_and_routes_ai_crawlers_to_fastap
     assert any(
         r.get("source") == "/llms.txt" and r.get("destination") == "/api/index.py" for r in rewrites
     )
-    spa_fallback = next(r for r in rewrites if r.get("destination") == "/index.html")
+    spa_fallback = next(r for r in rewrites if r.get("destination") == "/_spa/home.html" and "llms" in r.get("source", ""))
     assert "llms\\.txt" in spa_fallback["source"]
 
 

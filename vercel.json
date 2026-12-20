@@ -2,18 +2,19 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "npm --prefix frontend ci",
-  "buildCommand": "npm --prefix frontend run build",
+  "buildCommand": "VERCEL_SPA_ROUTING=1 npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
+      "includeFiles": "frontend/dist/_spa/home.html",
       "excludeFiles": "{tests/**,docs/**,frontend/node_modules/**,frontend/src/**,data/**,scripts/**,outputs/**,.env,.env.*,subscriptions.csv,audit.csv,results.json,*.sqlite,*.sqlite-*,*.bak}"
     }
   },
   "crons": [
     {
       "path": "/api/cron/monitor?max_boards=20",
-      "schedule": "0 6 * * *"
+      "schedule": "11 6 * * *"
     }
   ],
   "rewrites": [
@@ -49,7 +50,7 @@
           "value": ".*text/html.*"
         }
       ],
-      "destination": "/app/index.html"
+      "destination": "/_spa/app.html"
     },
     {
       "source": "/llms.txt",
@@ -80,6 +81,10 @@
       "destination": "/api/index.py"
     },
     {
+      "source": "/([A-Za-z0-9_-]{8,128}\\.txt)",
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/(product|about|sources|contact|changelog|takedown|privacy|terms)?",
       "has": [
         {
@@ -91,48 +96,63 @@
       "destination": "/api/index.py"
     },
     {
+      "source": "/(product|about|sources|contact|changelog|takedown|privacy|terms)?",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": ".*text/markdown.*"
+        }
+      ],
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/",
+      "destination": "/_spa/home.html"
+    },
+    {
       "source": "/product",
-      "destination": "/product/index.html"
+      "destination": "/_spa/product.html"
     },
     {
       "source": "/about",
-      "destination": "/about/index.html"
+      "destination": "/_spa/about.html"
     },
     {
       "source": "/sources",
-      "destination": "/sources/index.html"
+      "destination": "/_spa/sources.html"
     },
     {
       "source": "/contact",
-      "destination": "/contact/index.html"
+      "destination": "/_spa/contact.html"
     },
     {
       "source": "/changelog",
-      "destination": "/changelog/index.html"
+      "destination": "/_spa/changelog.html"
     },
     {
       "source": "/takedown",
-      "destination": "/takedown/index.html"
+      "destination": "/_spa/takedown.html"
     },
     {
       "source": "/privacy",
-      "destination": "/privacy/index.html"
+      "destination": "/_spa/privacy.html"
     },
     {
       "source": "/terms",
-      "destination": "/terms/index.html"
+      "destination": "/_spa/terms.html"
     },
     {
       "source": "/app",
-      "destination": "/app/index.html"
+      "destination": "/_spa/app.html"
     },
     {
       "source": "/admin",
-      "destination": "/admin/index.html"
+      "destination": "/_spa/admin.html"
     },
     {
-      "source": "/((?!assets/|_vercel/|easter/|favicon\\.svg|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
-      "destination": "/index.html"
+      "source": "/((?!assets/|_vercel/|_spa/|easter/|favicon\\.svg|og-image\\.png|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
+      "destination": "/_spa/home.html"
     }
   ],
   "headers": [
@@ -146,7 +166,7 @@
       ]
     },
     {
-      "source": "/(index\\.html|product|product/index\\.html|about|about/index\\.html|sources|sources/index\\.html|contact|contact/index\\.html|changelog|changelog/index\\.html|takedown|takedown/index\\.html|privacy|privacy/index\\.html|terms|terms/index\\.html|app|app/index\\.html|admin|admin/index\\.html)",
+      "source": "/(_spa/.*\\.html|product|about|sources|contact|changelog|takedown|privacy|terms|app|admin)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -155,7 +175,7 @@
       ]
     },
     {
-      "source": "/(app|app/index\\.html|search)",
+      "source": "/(app|search|_spa/app\\.html)",
       "headers": [
         {
           "key": "X-Robots-Tag",
@@ -164,7 +184,22 @@
       ]
     },
     {
-      "source": "/(admin|admin/index\\.html)",
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "query",
+          "key": "q"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, follow"
+        }
+      ]
+    },
+    {
+      "source": "/(admin|_spa/admin\\.html)",
       "headers": [
         {
           "key": "X-Robots-Tag",

@@ -420,6 +420,16 @@ async def run_enrichment(
 
     final_spend = await asyncio.to_thread(_persist_results, registry, updated, cache_rows)
 
+    # Push Indexing URL_DELETED for any expired/unseen jobs pruned at startup
+    pruned_deleted_urls = list((pruned or {}).get("deleted_urls") or [])
+    if pruned_deleted_urls:
+        try:
+            stats["push_indexing_deleted"] = await notify_job_urls(
+                pruned_deleted_urls, action="URL_DELETED"
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(f"[llm-elig] push indexing delete notify failed: {type(exc).__name__}")
+
     # Push Indexing trigger for newly published jobs (no-ops cleanly when credentials are unset)
     published_urls = [
         canonical_job_url_for_fields(jid, job.company_slug or job.company, job.title)

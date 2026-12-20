@@ -19,6 +19,9 @@ GOOGLE_INDEXING_ENDPOINT = "https://indexing.googleapis.com/v3/urlNotifications:
 INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow"
 INDEXNOW_MAX_URLS_PER_BATCH = 10_000
 
+# Process-level UTC-day quota tracker so repeated notify_job_urls() calls share daily limit.
+_GOOGLE_DAILY_QUOTA: dict[str, int] = {}
+
 
 class GoogleIndexingClient:
     """Google Indexing API client for JobPosting URL_UPDATED and URL_DELETED notifications."""
@@ -29,6 +32,7 @@ class GoogleIndexingClient:
         access_token: str | None = None,
         daily_limit: int | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        share_daily_quota: bool = False,
     ) -> None:
         self.access_token = (
             access_token if access_token is not None else settings.google_indexing_access_token
@@ -38,15 +42,29 @@ class GoogleIndexingClient:
             int(daily_limit if daily_limit is not None else settings.google_indexing_daily_limit),
         )
         self._transport = transport
+        self._share_daily_quota = share_daily_quota
         self._quota_day: str = ""
         self._quota_used: int = 0
 
     def _remaining_quota(self) -> int:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self._share_daily_quota:
+            used = _GOOGLE_DAILY_QUOTA.get(today, 0)
+            return max(0, self.daily_limit - used)
         if self._quota_day != today:
             self._quota_day = today
             self._quota_used = 0
         return max(0, self.daily_limit - self._quota_used)
+
+    def _record_quota_use(self) -> None:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self._share_daily_quota:
+            _GOOGLE_DAILY_QUOTA[today] = _GOOGLE_DAILY_QUOTA.get(today, 0) + 1
+        else:
+            if self._quota_day != today:
+                self._quota_day = today
+                self._quota_used = 0
+            self._quota_used += 1
 
     async def notify(
         self,
@@ -91,7 +109,7 @@ class GoogleIndexingClient:
                     )
                     if resp.status_code < 300:
                         submitted += 1
-                        self._quota_used += 1
+                        self._record_quota_use()
                     else:
                         failed += 1
                         logger.warning(
@@ -204,7 +222,7 @@ async def notify_job_urls(
 
     host = (urllib.parse.urlparse(resolve_site_origin()).hostname or "").strip()
     dispatcher = PushIndexingDispatcher(
-        google=GoogleIndexingClient(transport=transport),
+        google=GoogleIndexingClient(transport=transport, share_daily_quota=True),
         indexnow=IndexNowClient(host=host, transport=transport),
     )
     if action == "URL_DELETED":

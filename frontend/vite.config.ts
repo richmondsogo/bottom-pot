@@ -27,16 +27,34 @@ export function routeMetadataPlugin(siteOrigin: string): Plugin {
         return
       }
       const rootHtml = fs.readFileSync(rootHtmlPath, "utf-8")
+      const vercelSpaRouting = process.env.VERCEL_SPA_ROUTING === "1"
+
+      // Always write hidden /_spa/*.html shells so Vercel rewrites run before static files
+      // (preventing dist/index.html, dist/<slug>/index.html, robots.txt, and sitemap.xml from
+      // shadowing FastAPI AI-crawler, Markdown, robots.txt, and sharded sitemap rewrites).
+      const spaDir = path.join(outDir, "_spa")
+      fs.mkdirSync(spaDir, { recursive: true })
+      fs.writeFileSync(path.join(spaDir, "home.html"), rootHtml, "utf-8")
 
       for (const { slug, route } of PRERENDERED_SUBROUTES) {
-        const routeDir = path.join(outDir, slug)
-        fs.mkdirSync(routeDir, { recursive: true })
         const routeHtml = injectRouteMetadata(rootHtml, route, siteOrigin)
-        fs.writeFileSync(path.join(routeDir, "index.html"), routeHtml, "utf-8")
+        fs.writeFileSync(path.join(spaDir, `${slug}.html`), routeHtml, "utf-8")
+        if (!vercelSpaRouting) {
+          const routeDir = path.join(outDir, slug)
+          fs.mkdirSync(routeDir, { recursive: true })
+          fs.writeFileSync(path.join(routeDir, "index.html"), routeHtml, "utf-8")
+        }
       }
 
-      fs.writeFileSync(path.join(outDir, "robots.txt"), buildRobotsTxt(siteOrigin), "utf-8")
-      fs.writeFileSync(path.join(outDir, "sitemap.xml"), buildSitemapXml(siteOrigin), "utf-8")
+      if (vercelSpaRouting) {
+        // Remove root index.html + static robots.txt/sitemap.xml so Vercel evaluates rewrites first
+        fs.rmSync(rootHtmlPath, { force: true })
+        fs.rmSync(path.join(outDir, "robots.txt"), { force: true })
+        fs.rmSync(path.join(outDir, "sitemap.xml"), { force: true })
+      } else {
+        fs.writeFileSync(path.join(outDir, "robots.txt"), buildRobotsTxt(siteOrigin), "utf-8")
+        fs.writeFileSync(path.join(outDir, "sitemap.xml"), buildSitemapXml(siteOrigin), "utf-8")
+      }
     },
   }
 }
@@ -66,8 +84,7 @@ export default defineConfig(({ mode }) => {
             }
           },
         },
-        "/api/admin": "http://127.0.0.1:8000",
-        "/api/eligibility": "http://127.0.0.1:8000",
+        "/api": "http://127.0.0.1:8000",
         "/health": "http://127.0.0.1:8000",
         "/subscribe": "http://127.0.0.1:8000",
       },

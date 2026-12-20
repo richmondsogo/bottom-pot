@@ -90,6 +90,20 @@ _PUBLIC_ROUTE_META: dict[str, dict[str, str]] = {
             "questions about the search experience."
         ),
     },
+    "changelog": {
+        "path": "/changelog",
+        "title": "Changelog · Bottom Pot",
+        "description": (
+            "Follow product updates, search improvements, and fixes shipped to Bottom Pot."
+        ),
+    },
+    "takedown": {
+        "path": "/takedown",
+        "title": "Listing Removal · Bottom Pot",
+        "description": (
+            "Request fast removal or correction of employer job listings on Bottom Pot."
+        ),
+    },
     "privacy": {
         "path": "/privacy",
         "title": "Privacy Policy · Bottom Pot",
@@ -395,6 +409,24 @@ def _render_body(route_slug: str, site_origin: str) -> str:
             "explicitly subscribe.</p>"
             "</section>"
         )
+    if route_slug == "changelog":
+        return (
+            "<section>"
+            "<h1>Changelog</h1>"
+            "<p>Product updates, eligibility verification improvements, and search reliability fixes "
+            "shipped to Bottom Pot.</p>"
+            f'<p><a href="{html.escape(site_origin)}/app">Search live jobs</a></p>'
+            "</section>"
+        )
+    if route_slug == "takedown":
+        return (
+            "<section>"
+            "<h1>Employer Takedown &amp; Listing Removal</h1>"
+            "<p>Bottom Pot indexes public job postings directly from employer career pages and "
+            "approved public job boards. Employers can request immediate removal via email at "
+            f'<a href="mailto:{DEFAULT_CONTACT_EMAIL}">{DEFAULT_CONTACT_EMAIL}</a>.</p>'
+            "</section>"
+        )
     return (
         "<section>"
         "<h1>Terms of Service</h1>"
@@ -516,6 +548,19 @@ def build_ai_robots_txt(
     return "\n".join(lines)
 
 
+def render_crawler_markdown(route_slug: str, site_origin: str) -> str:
+    """Render concise Markdown for public pages when agents request ``Accept: text/markdown``."""
+    slug = (route_slug or "").strip().strip("/").lower()
+    if slug not in _PUBLIC_ROUTE_META:
+        slug = ""
+    meta = _PUBLIC_ROUTE_META[slug]
+    clean_origin = site_origin.rstrip("/")
+    canonical_url = f"{clean_origin}/" if slug == "" else f"{clean_origin}{meta['path']}"
+    plain_body = re.sub(r"<[^>]+>", " ", _render_body(slug, clean_origin))
+    plain_body = re.sub(r"\s+", " ", html.unescape(plain_body)).strip()
+    return f"# {meta['title']}\n\n**Canonical URL:** {canonical_url}\n\n> {meta['description']}\n\n{plain_body}\n"
+
+
 def render_llms_txt(site_origin: str) -> str:
     """Render an llmstxt.org Markdown index for AI assistants and search crawlers."""
     origin = site_origin.rstrip("/")
@@ -543,6 +588,8 @@ def render_llms_txt(site_origin: str) -> str:
             f"- [How Bottom Pot Works]({origin}/product): Workflow and eligibility label guide.",
             f"- [Sources]({origin}/sources): All 13 supported hiring platforms and job boards.",
             f"- [About & FAQ]({origin}/about): Background, verification standards, and common questions.",
+            f"- [Changelog]({origin}/changelog): Product updates, search improvements, and fixes.",
+            f"- [Employer Takedown]({origin}/takedown): Fast removal and opt-out requests for employers.",
             f"- [Contact]({origin}/contact): Email feedback and listing corrections "
             f"({DEFAULT_CONTACT_EMAIL}).",
             f"- [Privacy Policy]({origin}/privacy): What stays in your browser vs. server.",

@@ -168,7 +168,11 @@ describe('WS-A Contact, About Accordions, Footer Flickering Grid, and Vercel Ana
 
   it('updates vercel.json rewrites to exclude _vercel/ and easter/ and keeps App.tsx analytics + eligibility provider wiring intact', () => {
     const config = JSON.parse(vercelJsonRaw);
-    const spaRewrite = config.rewrites.find((r: { destination: string }) => r.destination === '/index.html');
+    const spaRewrite = config.rewrites.find(
+      (r: { source: string; destination: string }) =>
+        (r.destination === '/_spa/home.html' || r.destination === '/index.html') &&
+        r.source.includes('assets/')
+    );
     expect(spaRewrite).toBeDefined();
     expect(spaRewrite.source).toContain('_vercel/');
     expect(spaRewrite.source).toContain('easter/');

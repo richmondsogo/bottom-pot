@@ -42,6 +42,7 @@ from src.api.crawler_seo import (
     extract_request_host,
     is_ai_crawler,
     is_vercel_app_host,
+    render_crawler_markdown,
     render_crawler_page,
     render_llms_txt,
     resolve_site_origin,
@@ -58,7 +59,7 @@ from src.api.seo_pages import (
     is_job_expired,
     parse_role_hub_slug,
     query_company_hub_jobs,
-    query_role_hub_jobs,
+    query_role_hub_cohort_and_jobs,
     render_hub_page_html,
     render_hub_page_markdown,
     render_leaf_job_html,
@@ -243,16 +244,25 @@ frontend_dir = dist_dir if dist_dir.is_dir() else Path(__file__).resolve().paren
 
 def _spa_index_response(route_slug: str | None = None) -> FileResponse:
     if route_slug:
-        route_index = frontend_dir / route_slug / "index.html"
-        if route_index.is_file():
-            return FileResponse(route_index)
-    index_file = frontend_dir / "index.html"
-    if index_file.is_file():
-        return FileResponse(index_file)
+        for candidate in (
+            frontend_dir / "_spa" / f"{route_slug}.html",
+            frontend_dir / route_slug / "index.html",
+        ):
+            if candidate.is_file():
+                return FileResponse(candidate)
+    for candidate in (frontend_dir / "_spa" / "home.html", frontend_dir / "index.html"):
+        if candidate.is_file():
+            return FileResponse(candidate)
     if route_slug:
-        dist_route_index = dist_dir / route_slug / "index.html"
-        if dist_route_index.is_file():
-            return FileResponse(dist_route_index)
+        for candidate in (
+            dist_dir / "_spa" / f"{route_slug}.html",
+            dist_dir / route_slug / "index.html",
+        ):
+            if candidate.is_file():
+                return FileResponse(candidate)
+    spa_home = dist_dir / "_spa" / "home.html"
+    if spa_home.is_file():
+        return FileResponse(spa_home)
     return FileResponse(dist_dir / "index.html")
 
 
@@ -274,12 +284,22 @@ def _public_static_file_response(filename: str) -> FileResponse:
 
 
 def _public_route_response(request: Request, route_slug: str | None = None) -> Response:
+    if _wants_markdown(request):
+        md_doc = render_crawler_markdown(route_slug or "", resolve_site_origin(request))
+        return PlainTextResponse(
+            content=md_doc,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Vary": "Accept, User-Agent",
+                "Cache-Control": "public, max-age=300, s-maxage=3600",
+            },
+        )
     if is_ai_crawler(request.headers.get("user-agent")):
         html_doc = render_crawler_page(route_slug or "", resolve_site_origin(request))
         return HTMLResponse(
             content=html_doc,
             headers={
-                "Vary": "User-Agent",
+                "Vary": "Accept, User-Agent",
                 "Cache-Control": "public, max-age=300, s-maxage=3600",
             },
         )
@@ -301,7 +321,12 @@ async def serve_llms_txt(request: Request):
 
 
 def _read_vite_shell_template() -> str | None:
-    for candidate in (frontend_dir / "index.html", dist_dir / "index.html"):
+    for candidate in (
+        frontend_dir / "_spa" / "home.html",
+        frontend_dir / "index.html",
+        dist_dir / "_spa" / "home.html",
+        dist_dir / "index.html",
+    ):
         if candidate.is_file():
             return candidate.read_text(encoding="utf-8")
     return None
@@ -379,6 +404,11 @@ def _check_company_blocked(slug: str | None) -> bool:
         return is_company_blocked(conn, slug)
 
 
+def _load_fx_rates_safe() -> dict[str, float]:
+    with board_registry._get_connection() as conn:
+        return load_fx_rates(conn)
+
+
 def _load_runtime_fx_and_ghost(jobs: list) -> tuple[dict[str, float], dict[str, dict], set[str]]:
     with board_registry._get_connection() as conn:
         rates = load_fx_rates(conn)
@@ -399,12 +429,15 @@ async def serve_job_markdown(request: Request, short_id: str):
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
     expired = is_job_expired(job, db_status=db_status)
+    md_headers = {"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"}
+    if expired:
+        md_headers["X-Robots-Tag"] = "noindex, follow"
     return PlainTextResponse(
         content=render_leaf_job_markdown(
             job, site_origin=resolve_site_origin(request), is_expired=expired
         ),
         media_type="text/markdown; charset=utf-8",
-        headers={"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"},
+        headers=md_headers,
     )
 
 
@@ -433,13 +466,16 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
     origin = resolve_site_origin(request)
     expired = is_job_expired(job, db_status=db_status)
     if _wants_markdown(request):
+        md_headers = {
+            "Vary": "Accept",
+            "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        }
+        if expired:
+            md_headers["X-Robots-Tag"] = "noindex, follow"
         return PlainTextResponse(
             content=render_leaf_job_markdown(job, site_origin=origin, is_expired=expired),
             media_type="text/markdown; charset=utf-8",
-            headers={
-                "Vary": "Accept",
-                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
-            },
+            headers=md_headers,
         )
 
     similar_jobs = (
@@ -474,13 +510,18 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
     parsed = parse_role_hub_slug(hub_slug)
     if parsed is None:
         raise HTTPException(status_code=404, detail="Hub not found")
-    jobs = await call_storage_offload(board_registry, query_role_hub_jobs, board_registry, parsed)
+    cohort_jobs, jobs = await call_storage_offload(
+        board_registry, query_role_hub_cohort_and_jobs, board_registry, parsed
+    )
     prefix = "Remote " if parsed.remote_only else ""
     visa = "Visa-Sponsored " if parsed.visa_only else ""
     heading = f"{visa}{prefix}{parsed.category_label} Jobs in {parsed.geo_label}"
     subject = f"{visa.lower()}{prefix.lower()}{parsed.category_label.lower()} roles"
     canonical_path = f"/roles/{parsed.slug}"
     origin = resolve_site_origin(request)
+    fx_rates = await call_storage_offload(
+        board_registry, lambda: _load_fx_rates_safe()
+    )
 
     if _wants_markdown(request):
         return PlainTextResponse(
@@ -491,6 +532,8 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
                 jobs=jobs,
                 target_country=parsed.country_code,
                 site_origin=origin,
+                cohort_jobs=cohort_jobs,
+                fx_rates=fx_rates,
             ),
             media_type="text/markdown; charset=utf-8",
             headers={
@@ -507,6 +550,8 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
         target_country=parsed.country_code,
         template_html=_read_vite_shell_template(),
         site_origin=origin,
+        cohort_jobs=cohort_jobs,
+        fx_rates=fx_rates,
     )
     headers = {
         "Vary": "Accept",
@@ -600,6 +645,11 @@ async def serve_sources(request: Request):
 @app.get("/about")
 async def serve_about(request: Request):
     return _public_route_response(request, "about")
+
+
+@app.get("/changelog")
+async def serve_changelog(request: Request):
+    return _public_route_response(request, "changelog")
 
 
 @app.get("/contact")
