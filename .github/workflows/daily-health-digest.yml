@@ -21,6 +21,7 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
+          set -o pipefail
           if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
             echo "Skipping health digest: set BOTTOM_POT_URL and CRON_SECRET first."
             exit 0

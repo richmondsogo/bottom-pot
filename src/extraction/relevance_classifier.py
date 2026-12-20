@@ -45,9 +45,15 @@ _NON_TOKEN_PUNCT_RE = re.compile(r"(?<!\w)-|-(?!\w)|[^\w\s-]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
+def _fold_diacritics(text: str) -> str:
+    """Fold Unicode accents/diacritics (e.g. infirmière -> infirmiere) while preserving base chars."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def _normalize_unicode_and_punct(text: str) -> str:
-    """Apply Unicode NFKC, lowercase, preserve intra-word hyphens, strip punctuation."""
-    normalized = unicodedata.normalize("NFKC", text).lower()
+    """Apply Unicode NFKC + diacritic folding, lowercase, preserve intra-word hyphens, strip punctuation."""
+    normalized = _fold_diacritics(unicodedata.normalize("NFKC", text)).lower()
     normalized = _UNICODE_DASH_RE.sub("-", normalized)
     normalized = _APOSTROPHE_RE.sub("", normalized)
     normalized = _NON_TOKEN_PUNCT_RE.sub(" ", normalized)
@@ -55,8 +61,8 @@ def _normalize_unicode_and_punct(text: str) -> str:
 
 
 def _normalize_phrase(text: str) -> str:
-    """Normalize text to space-separated lowercase words (punctuation and hyphens become spaces)."""
-    normalized = unicodedata.normalize("NFKC", text).lower()
+    """Normalize text to space-separated lowercase accent-folded words."""
+    normalized = _fold_diacritics(unicodedata.normalize("NFKC", text)).lower()
     normalized = _UNICODE_DASH_RE.sub(" ", normalized)
     normalized = _APOSTROPHE_RE.sub("", normalized)
     normalized = re.sub(r"[^\w\s]", " ", normalized)
@@ -82,6 +88,8 @@ def _light_stem(token: str) -> str:
         return stem[:-2]
     if len(stem) >= 7 and stem.endswith("ical"):
         return stem[:-2]
+    if len(stem) >= 7 and stem.endswith("iere"):
+        return stem[:-1]
     return stem
 
 

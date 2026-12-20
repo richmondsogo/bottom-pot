@@ -503,7 +503,12 @@ def execute_monitored_jobs_batch_upsert(
         existing = existing_rows.get(job_id)
         ds = detail_states.get(job_id) if detail_states is not None else None
         norm_slug = normalize_company_slug(f["company_slug"] or f["company_name"])
-        row_status = "blocked" if (norm_slug and norm_slug in blocked_slugs) else "active"
+        norm_name = normalize_company_slug(f["company_name"])
+        is_blocked_co = bool(
+            (norm_slug and norm_slug in blocked_slugs)
+            or (norm_name and norm_name in blocked_slugs)
+        )
+        row_status = "blocked" if is_blocked_co else "active"
         if existing is not None:
             first_ts = existing.first_discovered_at
             checked_ts = existing.last_checked_at if preserve else now
@@ -621,7 +626,7 @@ def execute_monitored_jobs_batch_upsert(
             conn.execute("SAVEPOINT short_links_upsert")
             from src.api.seo_pages import ensure_short_link_table, job_short_id, slugify
 
-            ensure_short_link_table(conn)
+            ensure_short_link_table(conn, commit=False)
             for sl_jid, sl_job in deduped_jobs.items():
                 conn.execute(
                     "INSERT INTO job_short_links (short_id, job_id, company_slug, title_slug, updated_at) "
@@ -642,6 +647,7 @@ def execute_monitored_jobs_batch_upsert(
         except DB_ERRORS:
             try:
                 conn.execute("ROLLBACK TO SAVEPOINT short_links_upsert")
+                conn.execute("RELEASE SAVEPOINT short_links_upsert")
             except SafetyError:
                 raise
             except DB_ERRORS:
@@ -651,7 +657,7 @@ def execute_monitored_jobs_batch_upsert(
                 conn.execute("SAVEPOINT det_publish_states")
                 from src.storage.eligibility_state_machine import ensure_state_tables
 
-                ensure_state_tables(conn)
+                ensure_state_tables(conn, commit=False)
                 for pub_jid in deterministic_published_ids:
                     conn.execute(
                         "INSERT INTO enrichment_job_states "
@@ -667,6 +673,7 @@ def execute_monitored_jobs_batch_upsert(
             except DB_ERRORS:
                 try:
                     conn.execute("ROLLBACK TO SAVEPOINT det_publish_states")
+                    conn.execute("RELEASE SAVEPOINT det_publish_states")
                 except SafetyError:
                     raise
                 except DB_ERRORS:

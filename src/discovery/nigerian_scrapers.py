@@ -44,6 +44,7 @@ from src.extraction.logo_extractor import (
     enrich_listing_logo_from_soup,
     extract_jobposting_jsonld_from_soup,
 )
+from src.safety.url_safety import UnsafeRedirectError
 from src.storage.company_board_registry import company_board_registry
 from src.storage.registry_schema import BoardCandidateInput
 
@@ -408,6 +409,8 @@ class JobbermanScraper(BaseScraper):
                         listing.salary = enriched.salary
                     if enriched.employment_type:
                         listing.employment_type = enriched.employment_type
+            except UnsafeRedirectError as e:
+                logger.debug(f"[{self.site_name}] Unsafe detail URL skipped for {listing.apply_url}: {e}")
             except (asyncio.CancelledError, SafetyError):
                 raise
             except Exception as e:
@@ -678,6 +681,8 @@ class MyJobMagScraper(BaseScraper):
                         listing.salary = enriched.salary
                     if enriched.employment_type:
                         listing.employment_type = enriched.employment_type
+            except UnsafeRedirectError as e:
+                logger.debug(f"[{self.site_name}] Unsafe detail URL skipped for {listing.apply_url}: {e}")
             except (asyncio.CancelledError, SafetyError):
                 raise
             except Exception as e:
@@ -2076,6 +2081,8 @@ class HotNigerianJobsScraper(BaseScraper):
                 detail_html = await self.fetch_html(client, target_url)
                 if detail_html:
                     self.enrich_listing_from_detail(listing, detail_html)
+            except UnsafeRedirectError as exc:
+                logger.debug(f"[{self.site_name}] Unsafe detail URL skipped for {target_url}: {exc}")
             except (asyncio.CancelledError, SafetyError):
                 raise
             except Exception as exc:

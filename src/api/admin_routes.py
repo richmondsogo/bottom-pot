@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import html
 import secrets
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from src.api.auth import verify_admin_cookie
-from src.api.crawler_seo import DEFAULT_CONTACT_EMAIL, resolve_site_origin
+from src.api.crawler_seo import resolve_site_origin
 from src.api.rate_limit import _get_client_ip, limiter
 from src.core.settings import settings
 from src.discovery.search_resilience import call_storage_offload
@@ -153,41 +151,6 @@ async def api_health():
     if not db_ok:
         return JSONResponse(status_code=503, content={"status": "degraded", "db": "unavailable"})
     return {"status": "ok", "db": "ok"}
-
-
-@router.get("/takedown")
-async def serve_takedown_page(request: Request):
-    """Public employer takedown & removal page (10-second opt-out via companies.is_blocked)."""
-    origin = html.escape(resolve_site_origin(request), quote=True)
-    safe_email = html.escape(DEFAULT_CONTACT_EMAIL, quote=True)
-    html_doc = (
-        "<!doctype html><html lang=\"en\"><head>"
-        "<meta charset=\"UTF-8\" />"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />"
-        "<title>Employer Takedown &amp; Listing Removal · Bottom Pot</title>"
-        "<meta name=\"description\" content=\"Request immediate removal of your organization's job listings from Bottom Pot.\" />"
-        f"<link rel=\"canonical\" href=\"{origin}/takedown\" />"
-        "</head><body><main>"
-        "<h1>Employer Takedown &amp; Listing Removal</h1>"
-        "<p>Bottom Pot indexes public job postings directly from employer career pages and "
-        "approved public hiring boards. Every listing links straight to the employer's original "
-        "application page.</p>"
-        "<h2>Request immediate removal</h2>"
-        f"<p>If you represent an employer and want your listings removed or blocked from future "
-        f"indexing, email <a href=\"mailto:{safe_email}?subject=Employer%20Takedown%20Request\">"
-        f"{safe_email}</a> from your company domain with your organization name and "
-        "career page URL. We honor verified opt-out requests immediately via our domain-level "
-        "employer blocklist (HTTP 410 Gone).</p>"
-        "<h2>Data rights (NDPA, GDPR &amp; PIPEDA)</h2>"
-        "<p>If you subscribed to job alerts, you may unsubscribe with one click via the link in "
-        "any alert or delete your record immediately with your unsubscribe token via "
-        "<code>POST /api/subscriptions/delete</code>.</p>"
-        "</main></body></html>"
-    )
-    return HTMLResponse(
-        content=html_doc,
-        headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
-    )
 
 
 @router.post("/api/reports", status_code=201)

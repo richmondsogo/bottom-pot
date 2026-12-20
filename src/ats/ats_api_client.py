@@ -33,6 +33,7 @@ from src.core.http_resilience import (
     CircuitBreakerOpenError,
     HostRateLimitedError,
     throttled_get,
+    throttled_safe_get,
 )
 from src.core.models import ExtractionMethod, JobListing
 from src.core.retry import get_current_attempts, with_retry
@@ -59,7 +60,7 @@ from src.extraction.logo_extractor import (
 )
 from src.extraction.url_normalizer import canonicalize_recruitee_posting_url, normalize_job_url
 from src.extraction.work_model import strip_li_tags
-from src.safety.url_safety import is_safe_public_https_url
+from src.safety.url_safety import fetch_public_https_response, is_safe_public_https_url
 from src.storage.company_board_registry import (
     CompanyBoardRegistry,
     company_board_registry,
@@ -2401,19 +2402,20 @@ async def enrich_workable_board_identity(
         headers = browser_headers(acct_url, "application/json,text/plain;q=0.9,*/*;q=0.8")
         try:
             if use_resilience:
-                resp = await throttled_get(
+                resp = await throttled_safe_get(
                     client,
                     acct_url,
                     headers=headers,
                     timeout=min(float(settings.ats_request_timeout_seconds), 8.0),
-                    follow_redirects=True,
+                    max_bytes=settings.max_response_bytes,
                 )
             else:
-                resp = await client.get(
+                resp = await fetch_public_https_response(
+                    client,
                     acct_url,
                     headers=headers,
                     timeout=min(float(settings.ats_request_timeout_seconds), 8.0),
-                    follow_redirects=True,
+                    max_bytes=settings.max_response_bytes,
                 )
         except (asyncio.CancelledError, SafetyError):
             raise
@@ -2499,11 +2501,12 @@ class WorkableClient:
 
     @with_retry(max_attempts=3, base_delay=0.5)
     async def _do_fetch(self, url: str, client: httpx.AsyncClient) -> httpx.Response:
-        resp = await client.get(
+        resp = await fetch_public_https_response(
+            client,
             url,
             headers=browser_headers(url, "application/json,text/plain;q=0.9,*/*;q=0.8"),
             timeout=_TIMEOUT,
-            follow_redirects=True,
+            max_bytes=settings.max_response_bytes,
         )
         resp.raise_for_status()
         return resp
@@ -3390,11 +3393,13 @@ class WorkdayClient:
         for attempt in range(2):
             attempts += 1
             try:
-                resp = await client.get(
+                resp = await fetch_public_https_response(
+                    client,
                     url,
                     headers=browser_headers(url, accept),
                     timeout=_TIMEOUT,
-                    follow_redirects=True,
+                    max_bytes=settings.max_response_bytes,
+                    read_error_body=True,
                 )
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                     await _asyncio.sleep(0.15)

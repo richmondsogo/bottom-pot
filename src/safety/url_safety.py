@@ -210,7 +210,11 @@ async def is_safe_public_https_url_async(
     parts = urlsplit(url.strip())
     hostname = (parts.hostname or "").strip().lower().rstrip(".")
     try:
-        await resolve_safe_public_ips_async(hostname, parts.port or 443, resolver=resolver)
+        port = parts.port or 443
+    except ValueError:
+        return False
+    try:
+        await resolve_safe_public_ips_async(hostname, port, resolver=resolver)
     except UnsafeRedirectError:
         return False
     return True
@@ -328,11 +332,16 @@ def is_safe_public_https_url(
     if "." not in hostname:
         return False
 
+    try:
+        port = parts.port or 443
+    except ValueError:
+        return False
+
     if not resolve_dns:
         return True
 
     try:
-        resolve_safe_public_ips(hostname, parts.port or 443, resolver=resolver)
+        resolve_safe_public_ips(hostname, port, resolver=resolver)
     except UnsafeRedirectError:
         return False
 
@@ -376,6 +385,7 @@ async def fetch_public_https_bytes(
     max_redirects: int = 5,
     resolver: DnsResolver | None = None,
     validate_dns: bool | None = None,
+    read_error_body: bool = False,
 ) -> tuple[int, bytes, httpx.Headers, str]:
     """Perform a streaming GET with per-hop SSRF/HTTPS redirect validation and hard byte cap.
 
@@ -422,7 +432,16 @@ async def fetch_public_https_bytes(
                 continue
 
             if status >= 400:
-                return status, b"", resp_headers, current_url
+                if not read_error_body:
+                    return status, b"", resp_headers, current_url
+                err_limit = min(max_bytes, 65536)
+                err_buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    needed = err_limit - len(err_buf)
+                    if needed <= 0:
+                        break
+                    err_buf.extend(chunk[:needed])
+                return status, bytes(err_buf), resp_headers, current_url
 
             raw_cl = resp_headers.get("content-length")
             if raw_cl is not None:
@@ -440,3 +459,35 @@ async def fetch_public_https_bytes(
             return status, bytes(buf), resp_headers, current_url
 
     raise UnsafeRedirectError(f"Redirect hop limit ({max_redirects}) exceeded for {url}")
+
+
+async def fetch_public_https_response(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float | httpx.Timeout = 20.0,
+    max_bytes: int = 3 * 1024 * 1024,
+    max_redirects: int = 5,
+    resolver: DnsResolver | None = None,
+    validate_dns: bool | None = None,
+    read_error_body: bool = False,
+) -> httpx.Response:
+    """Wrap ``fetch_public_https_bytes`` into an ``httpx.Response`` with SSRF and byte-cap guarantees."""
+    status, body, resp_headers, final_url = await fetch_public_https_bytes(
+        client,
+        url,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        max_redirects=max_redirects,
+        resolver=resolver,
+        validate_dns=validate_dns,
+        read_error_body=read_error_body,
+    )
+    return httpx.Response(
+        status,
+        content=body,
+        headers=resp_headers,
+        request=httpx.Request("GET", final_url),
+    )

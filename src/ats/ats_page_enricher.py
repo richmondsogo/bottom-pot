@@ -49,7 +49,7 @@ from src.extraction.job_extraction_service import JobExtractionService, RawJobPo
 from src.extraction.logo_extractor import extract_company_logo_for_provider
 from src.extraction.work_model import resolve_work_model, strip_li_tags
 from src.providers.board_adapters import resolve_pinpoint_board_timeout
-from src.safety.url_safety import UnsafeRedirectError
+from src.safety.url_safety import UnsafeRedirectError, safe_http_url
 from src.storage.cache_store import cache_store
 from src.storage.company_board_registry import (
     CompanyBoardRegistry,
@@ -850,7 +850,9 @@ async def enrich_ats_page_result(
                 title = title_node.get_text(" ", strip=True) or title
             share_link = soup.select_one("a[href*='/apply/']")
             if share_link and share_link.get("href"):
-                resolved_apply_url = urljoin(url, share_link.get("href"))
+                candidate_apply_url = safe_http_url(urljoin(url, share_link.get("href")))
+                if candidate_apply_url:
+                    resolved_apply_url = candidate_apply_url
             share_attrs = _jazzhr_share_attributes(soup)
             location = location or share_attrs.get("location")
             job_type = job_type or normalize_job_type(share_attrs.get("job_type"))

@@ -1143,29 +1143,35 @@ class CompanyBoardRegistry:
             == 1
         )
 
-    def get_monitored_job(self, job_id: str) -> JobListing | None:
-        """Fetch a single monitored job listing from the durable store by canonical ID."""
+    def get_monitored_job_with_status(self, job_id: str) -> tuple[JobListing | None, str]:
+        """Fetch a single monitored job listing and its current DB status by canonical ID."""
         try:
             with self._get_connection() as conn:
                 cursor = conn.execute(
-                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at "
+                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at, status "
                     "FROM monitored_jobs WHERE job_id = ?",
                     (job_id,),
                 )
                 row = cursor.fetchone()
                 if row and row[0]:
-                    return deserialize_monitored_job(
+                    job = deserialize_monitored_job(
                         row[0],
                         description=row[1],
                         requirements=row[2],
                         first_discovered_at=row[3],
                         last_checked_at=row[4],
                     )
+                    return job, str(row[5] or "active")
         except SafetyError:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"[registry] Failed to get monitored job {job_id}: {exc}")
-        return None
+        return None, "missing"
+
+    def get_monitored_job(self, job_id: str) -> JobListing | None:
+        """Fetch a single monitored job listing from the durable store by canonical ID."""
+        job, _ = self.get_monitored_job_with_status(job_id)
+        return job
 
     def get_known_publication_dates(self, board_id: int) -> dict[str, str]:
         """Returns mapping of provider_job_id (and full job_id) to ISO posted_at string

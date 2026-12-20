@@ -22,6 +22,7 @@ jobs:
           BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
+          set -o pipefail
           if [ -z "${BOTTOM_POT_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
             echo "Skipping daily FX sync: set BOTTOM_POT_URL and CRON_SECRET first."
             exit 0

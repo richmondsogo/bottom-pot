@@ -400,7 +400,8 @@ def execute_monitored_jobs_search(
             fuzzy_fallback_used = False
             if not candidates and query and query.strip():
                 narrow_where = " AND ".join(where_clauses)
-                # On Postgres, query Migration 003's bp_unaccent + pg_trgm GIN indexes first.
+                # On Postgres, query Migration 003's weighted_search_vector + gin_trgm_ops (%) indexes
+                # matching exact index expression nesting: lower(bp_unaccent(coalesce(..., ''))).
                 if use_pg:
                     try:
                         conn.execute("SAVEPOINT pg_trgm_unaccent_search")
@@ -408,11 +409,11 @@ def execute_monitored_jobs_search(
                             f"SELECT {_NARROW_JOB_COLS} FROM monitored_jobs m "
                             f"WHERE {narrow_where} AND ("
                             "m.weighted_search_vector @@ plainto_tsquery('simple', bp_unaccent(?)) "
-                            "OR similarity(bp_unaccent(LOWER(COALESCE(m.title, ''))), bp_unaccent(LOWER(?))) >= 0.25 "
-                            "OR similarity(bp_unaccent(LOWER(COALESCE(m.company_name, ''))), bp_unaccent(LOWER(?))) >= 0.35"
+                            "OR lower(bp_unaccent(coalesce(m.title, ''))) % lower(bp_unaccent(?)) "
+                            "OR lower(bp_unaccent(coalesce(m.company_name, ''))) % lower(bp_unaccent(?))"
                             ") ORDER BY GREATEST("
-                            "similarity(bp_unaccent(LOWER(COALESCE(m.title, ''))), bp_unaccent(LOWER(?))), "
-                            "similarity(bp_unaccent(LOWER(COALESCE(m.company_name, ''))), bp_unaccent(LOWER(?)))"
+                            "similarity(lower(bp_unaccent(coalesce(m.title, ''))), lower(bp_unaccent(?))), "
+                            "similarity(lower(bp_unaccent(coalesce(m.company_name, ''))), lower(bp_unaccent(?)))"
                             ") DESC, m.first_discovered_at DESC LIMIT ?"
                         )
                         q_clean = query.strip()
@@ -568,7 +569,10 @@ def execute_monitored_jobs_search(
                 hydrated = hydrated_by_id.get(cand_id)
                 if hydrated is None:
                     continue
-                if blocked_slugs and normalize_company_slug(hydrated.company_slug or hydrated.company) in blocked_slugs:
+                if blocked_slugs and (
+                    normalize_company_slug(hydrated.company_slug or hydrated.company) in blocked_slugs
+                    or normalize_company_slug(hydrated.company) in blocked_slugs
+                ):
                     continue
                 results.append(hydrated)
     except SafetyError:

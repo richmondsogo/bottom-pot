@@ -161,6 +161,7 @@ def upsert_companies_from_jobs(
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT companies_upsert")
+            conn.execute("RELEASE SAVEPOINT companies_upsert")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -186,6 +187,7 @@ def get_company_profile(conn: Any, slug: str) -> dict[str, Any] | None:
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT companies_get")
+            conn.execute("RELEASE SAVEPOINT companies_get")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -246,6 +248,21 @@ def set_company_blocked(conn: Any, slug: str, *, blocked: bool = True, now: floa
             f"UPDATE monitored_jobs SET status = ? WHERE job_id IN ({marks})",
             (new_status, *chunk),
         )
+    # Invalidate in-memory search caches immediately on employer takedown/unblock
+    try:
+        conn.execute("SAVEPOINT companies_bump_ver")
+        conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
+        conn.execute("RELEASE SAVEPOINT companies_bump_ver")
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT companies_bump_ver")
+            conn.execute("RELEASE SAVEPOINT companies_bump_ver")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            pass
     conn.commit()
     return True
 
@@ -269,6 +286,7 @@ def get_blocked_company_slugs(conn: Any) -> set[str]:
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT companies_blocked_set")
+            conn.execute("RELEASE SAVEPOINT companies_blocked_set")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -292,6 +310,7 @@ def list_active_companies(conn: Any, *, min_jobs: int = 5) -> list[dict[str, Any
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT companies_list")
+            conn.execute("RELEASE SAVEPOINT companies_list")
         except SafetyError:
             raise
         except DB_ERRORS:

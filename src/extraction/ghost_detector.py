@@ -165,6 +165,7 @@ def record_job_repost_fingerprints(
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT ghost_repost_track")
+            conn.execute("RELEASE SAVEPOINT ghost_repost_track")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -204,6 +205,7 @@ def get_ghost_signals_batch(
     except DB_ERRORS:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT ghost_repost_read")
+            conn.execute("RELEASE SAVEPOINT ghost_repost_read")
         except SafetyError:
             raise
         except DB_ERRORS:

@@ -42,6 +42,7 @@ def _safe_delete_optional_table(conn: Any, savepoint: str, sql: str, params: tup
     except DB_ERRORS:
         try:
             conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -73,32 +74,36 @@ def prune_neon_storage(
     deleted_urls: list[str] = []
     unseen_preview = conn.execute(
         "SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs "
-        "WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        "WHERE status IN ('inactive', 'closed', 'expired') "
+        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (unseen_cutoff,),
     ).fetchall()
     for jid, comp, ttl in unseen_preview:
         deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
 
-    # 1. Prune inactive/unseen monitored_jobs > 7 days
+    # 1. Prune inactive/closed/expired monitored_jobs > 7 days (never delete moderation blocks/flags/rejections)
     cur_unseen = conn.execute(
-        "DELETE FROM monitored_jobs WHERE status != 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        "DELETE FROM monitored_jobs WHERE status IN ('inactive', 'closed', 'expired') "
+        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (unseen_cutoff,),
     )
     pruned_unseen = max(0, int(cur_unseen.rowcount or 0))
 
-    # 2. Prune RSS/feed jobs > 21-day TTL or past closing_date
+    # 2. Prune RSS/feed & boardless external jobs (SimplifyJobs/Stapply/unmonitored) > 21-day TTL or past closing_date
     marks = ",".join("?" for _ in RSS_FEED_PROVIDERS)
     rss_ttl_preview = conn.execute(
-        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
-        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs "
+        f"WHERE (LOWER(ats_provider) IN ({marks}) OR board_id IS NULL) "
+        "AND status = 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (*RSS_FEED_PROVIDERS, rss_cutoff),
     ).fetchall()
     for jid, comp, ttl in rss_ttl_preview:
         deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
 
     cur_rss_ttl = conn.execute(
-        f"DELETE FROM monitored_jobs WHERE LOWER(ats_provider) IN ({marks}) "
-        "AND last_checked_at IS NOT NULL AND last_checked_at < ?",
+        f"DELETE FROM monitored_jobs "
+        f"WHERE (LOWER(ats_provider) IN ({marks}) OR board_id IS NULL) "
+        "AND status = 'active' AND last_checked_at IS NOT NULL AND last_checked_at < ?",
         (*RSS_FEED_PROVIDERS, rss_cutoff),
     )
     pruned_rss = max(0, int(cur_rss_ttl.rowcount or 0))

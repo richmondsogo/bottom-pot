@@ -1,10 +1,14 @@
 import type { NormalizedJob } from '../types';
 
-const CSV_FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
+const CSV_FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r', '\n'];
 
 function csvValue(value: unknown): string {
   let raw = String(value ?? '');
-  if (raw.length > 0 && CSV_FORMULA_PREFIXES.includes(raw[0])) {
+  const trimmed = raw.trimStart();
+  if (
+    (raw.length > 0 && CSV_FORMULA_PREFIXES.includes(raw[0])) ||
+    (trimmed.length > 0 && CSV_FORMULA_PREFIXES.includes(trimmed[0]))
+  ) {
     raw = `'${raw}`;
   }
   const escaped = raw.replaceAll('"', '""');

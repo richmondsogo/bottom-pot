@@ -68,7 +68,14 @@ _CANDIDATE_SQL = (
     "SELECT job_id, description, canonical_json, first_discovered_at, last_checked_at "
     "FROM monitored_jobs WHERE status = 'active' AND description IS NOT NULL AND length(description) >= 200 "
     "AND canonical_json IS NOT NULL AND canonical_json NOT LIKE '%llm_checked_fp%' "
-    "AND (canonical_json NOT LIKE '%\"eligibility\"%' OR canonical_json LIKE '%\"classification\":\"unknown\"%') "
+    "AND ("
+    "canonical_json NOT LIKE '%\"eligibility\"%' "
+    "OR canonical_json LIKE '%\"classification\":\"unknown\"%' "
+    "OR canonical_json NOT LIKE '%\"classification\":%'"
+    ") "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'dead_letter'"
+    ") "
     "ORDER BY "
     "CASE "
     "WHEN LOWER(COALESCE(ats_provider, '')) IN ('jobberman', 'myjobmag', 'hotnigerianjobs', 'ngcareers') THEN 0 "
@@ -236,6 +243,17 @@ async def run_enrichment(
     stats["month_spent_usd"] = initial_spend["month_spent_usd"]
     stats["day_spent_usd"] = initial_spend["day_spent_usd"]
     stats["month_cap_usd"] = initial_spend["month_cap_usd"]
+
+    # Always fire URL_DELETED for rows pruned at startup, even when candidate queue is empty.
+    pruned_deleted_urls = list((pruned or {}).get("deleted_urls") or [])
+    if pruned_deleted_urls:
+        try:
+            stats["push_indexing_deleted"] = await notify_job_urls(
+                pruned_deleted_urls, action="URL_DELETED"
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(f"[llm-elig] push indexing delete notify failed: {type(exc).__name__}")
+
     if not candidates:
         stats["jobs_updated"] = 0
         stats["duration_ms"] = int((time.monotonic() - started) * 1000)
@@ -330,6 +348,7 @@ async def run_enrichment(
                 result = None
                 exhausted_all_models = False
                 used_model = model_pool[model_idx]
+                thinking_usage: dict[str, int] | None = None
                 while model_idx < len(model_pool):
                     used_model = model_pool[model_idx]
                     try:
@@ -353,6 +372,7 @@ async def run_enrichment(
                         break
                     except ThinkingBudgetViolationError as exc:
                         logger.error(f"[llm-elig] Thinking budget invariant violated: {exc}")
+                        thinking_usage = getattr(exc, "usage", None) or None
                         stats["thinking_violation"] = True
                         break
                     except httpx.HTTPError as exc:
@@ -365,7 +385,30 @@ async def run_enrichment(
                     stats["rate_limited"] = True
                     break
 
-                if stats.get("thinking_violation") or stats.get("circuit_open"):
+                if stats.get("thinking_violation"):
+                    # Already-billed HTTP 200: reconcile actual spend & record non-zero thoughts tokens
+                    if res_id:
+                        in_t = int((thinking_usage or {}).get("promptTokenCount") or 0)
+                        out_t = int((thinking_usage or {}).get("candidatesTokenCount") or 0)
+                        th_t = int((thinking_usage or {}).get("thoughtsTokenCount") or 0)
+                        actual_tv = compute_usage_microusd(
+                            input_tokens=in_t,
+                            output_tokens=out_t + th_t,
+                            lane="fast",
+                            model=used_model,
+                        ) or est_microusd
+                        await asyncio.to_thread(
+                            _reconcile_call_budget,
+                            registry,
+                            res_id,
+                            actual_tv,
+                            in_t,
+                            out_t,
+                            th_t,
+                        )
+                    break
+
+                if stats.get("circuit_open"):
                     if res_id:
                         await asyncio.to_thread(_release_call_budget, registry, res_id)
                     break
@@ -419,16 +462,6 @@ async def run_enrichment(
         stats["resolved" if facts.get("scope") != "unstated" else "unstated"] += 1
 
     final_spend = await asyncio.to_thread(_persist_results, registry, updated, cache_rows)
-
-    # Push Indexing URL_DELETED for any expired/unseen jobs pruned at startup
-    pruned_deleted_urls = list((pruned or {}).get("deleted_urls") or [])
-    if pruned_deleted_urls:
-        try:
-            stats["push_indexing_deleted"] = await notify_job_urls(
-                pruned_deleted_urls, action="URL_DELETED"
-            )
-        except httpx.HTTPError as exc:
-            logger.warning(f"[llm-elig] push indexing delete notify failed: {type(exc).__name__}")
 
     # Push Indexing trigger for newly published jobs (no-ops cleanly when credentials are unset)
     published_urls = [

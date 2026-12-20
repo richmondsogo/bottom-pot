@@ -174,9 +174,10 @@ def canonical_job_url_for_fields(
     return f"{base}/jobs/{co_slug}/{title_slug}-{job_short_id(job_id)}"
 
 
-def ensure_short_link_table(conn: Any) -> None:
+def ensure_short_link_table(conn: Any, *, commit: bool = True) -> None:
     conn.execute(_SHORT_LINKS_SQL)
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def is_job_expired(job: JobListing, *, db_status: str = "active", today: date | None = None) -> bool:
@@ -606,7 +607,13 @@ def render_leaf_job_html(
     )
 
 
-def render_leaf_job_markdown(job: JobListing, *, site_origin: str, is_expired: bool = False) -> str:
+def render_leaf_job_markdown(
+    job: JobListing,
+    *,
+    site_origin: str,
+    is_expired: bool = False,
+    similar_jobs: list[JobListing] | None = None,
+) -> str:
     from src.safety.url_safety import safe_http_url
 
     origin = site_origin.rstrip("/")
@@ -614,6 +621,13 @@ def render_leaf_job_markdown(job: JobListing, *, site_origin: str, is_expired: b
     status_line = "**Status:** Position Closed\n\n" if is_expired else ""
     safe_apply = None if is_expired else safe_http_url(job.apply_url)
     apply_line = f"**Apply URL:** {safe_apply}\n\n" if safe_apply else "\n"
+    similar_block = ""
+    if is_expired and similar_jobs:
+        sim_lines = "\n".join(
+            f"- [{sim.title} — {sim.company}]({origin}{build_leaf_job_path(sim)})"
+            for sim in similar_jobs[:5]
+        )
+        similar_block = f"\n## Similar Live Roles\n\n{sim_lines}\n"
     return (
         f"# {job.title}\n\n"
         f"**Company:** {job.company}\n"
@@ -623,6 +637,7 @@ def render_leaf_job_markdown(job: JobListing, *, site_origin: str, is_expired: b
         f"> {build_fact_snapshot_line(job)}\n\n"
         "## Job Description\n\n"
         f"{(job.description or '').strip()}\n"
+        f"{similar_block}"
     )
 
 
@@ -638,10 +653,13 @@ class ParsedRoleHub:
     geo_label: str
 
 
+_SAFE_HUB_SLUG_RE = re.compile(r"^[a-z0-9-]{3,80}$")
+
+
 def parse_role_hub_slug(slug: str) -> ParsedRoleHub | None:
     """Parse programmatic hub slugs like ``remote-software-jobs-nigeria`` or ``visa-sponsorship-tech-jobs-uk``."""
     raw = (slug or "").strip().lower().strip("/")
-    if "-jobs-" not in raw:
+    if not _SAFE_HUB_SLUG_RE.match(raw) or "-jobs-" not in raw:
         return None
     left, right = raw.split("-jobs-", 1)
     if not left or not right:
@@ -805,7 +823,10 @@ def _load_active_monitored_jobs(
             )
         except (ValueError, TypeError):
             continue
-        if slugify(job.company_slug or job.company, "") in blocked_slugs:
+        if (
+            slugify(job.company_slug or job.company, "") in blocked_slugs
+            or slugify(job.company, "") in blocked_slugs
+        ):
             continue
         if not is_job_expired(job):
             out.append(job)
@@ -853,11 +874,58 @@ def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing
 
 
 def query_company_hub_jobs(registry: Any, company_slug: str) -> list[JobListing]:
+    """Load active jobs for one company via targeted SQL filter instead of scanning 2,000 rows."""
+    from src.core.settings import settings
+    from src.storage.companies_store import get_blocked_company_slugs
+
     target = slugify(company_slug, fallback="")
     if not target:
         return []
-    all_live = _load_active_monitored_jobs(registry, include_description=False)
-    return [j for j in all_live if slugify(j.company_slug or j.company, "") == target]
+    name_like = f"%{target.replace('-', '%')}%"
+    gate_sql = (
+        " AND description IS NOT NULL AND length(description) >= 120 "
+        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
+        if settings.enforce_hard_publish_gate
+        else ""
+    )
+    out: list[JobListing] = []
+    try:
+        with registry._get_connection() as conn:
+            blocked_slugs = get_blocked_company_slugs(conn)
+            if target in blocked_slugs:
+                return []
+            like_op = "ILIKE" if getattr(conn, "is_postgres", False) else "LIKE"
+            rows = conn.execute(
+                "SELECT canonical_json, first_discovered_at, last_checked_at "
+                "FROM monitored_jobs "
+                f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
+                f"AND (LOWER(COALESCE(company_slug, '')) = ? OR company_name {like_op} ?) "
+                "ORDER BY first_discovered_at DESC LIMIT 250",
+                (target, name_like),
+            ).fetchall()
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        return []
+    for cj, first_ts, checked_ts in rows:
+        try:
+            job = deserialize_monitored_job(
+                cj,
+                description=None,
+                requirements=None,
+                first_discovered_at=first_ts,
+                last_checked_at=checked_ts,
+            )
+        except (ValueError, TypeError):
+            continue
+        if (
+            slugify(job.company_slug or job.company, "") != target
+            and slugify(job.company, "") != target
+        ):
+            continue
+        if not is_job_expired(job):
+            out.append(job)
+    return out
 
 
 def _format_stats_sentence(heading_subject: str, stats: dict[str, Any], target_country: str | None) -> str:
@@ -1009,12 +1077,19 @@ def build_hubs_sitemap_xml(registry: Any, site_origin: str) -> str:
 
 def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> str:
     """Build one sharded job sitemap using narrow SQL pagination (zero description/JSON egress)."""
+    from src.core.settings import settings
     from src.storage.companies_store import get_blocked_company_slugs
 
     origin = site_origin.rstrip("/")
     idx = max(1, int(page))
     offset = (idx - 1) * SITEMAP_JOBS_PER_SHARD
     today_iso = datetime.now(timezone.utc).date().isoformat()
+    gate_sql = (
+        " AND description IS NOT NULL AND length(description) >= 120 "
+        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
+        if settings.enforce_hard_publish_gate
+        else ""
+    )
     rows: list[Any] = []
     blocked_slugs: set[str] = set()
     try:
@@ -1022,7 +1097,7 @@ def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> st
             blocked_slugs = get_blocked_company_slugs(conn)
             rows = conn.execute(
                 "SELECT job_id, company_slug, company_name, title, posted_at, last_checked_at "
-                "FROM monitored_jobs WHERE status = 'active' "
+                f"FROM monitored_jobs WHERE status = 'active'{gate_sql} "
                 "ORDER BY first_discovered_at DESC LIMIT ? OFFSET ?",
                 (SITEMAP_JOBS_PER_SHARD, offset),
             ).fetchall()
@@ -1034,16 +1109,16 @@ def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> st
     nodes: list[str] = []
     for jid, cslug, cname, title, posted_raw, checked_ts in rows:
         eff_cslug = slugify(cslug or cname, "company")
-        if eff_cslug in blocked_slugs:
+        if eff_cslug in blocked_slugs or slugify(cname, "") in blocked_slugs:
             continue
         lastmod = today_iso
-        if checked_ts:
+        if isinstance(posted_raw, str) and len(posted_raw) >= 10:
+            lastmod = posted_raw[:10]
+        elif checked_ts:
             try:
                 lastmod = datetime.fromtimestamp(float(checked_ts), tz=timezone.utc).date().isoformat()
             except (ValueError, TypeError, OSError):
                 pass
-        elif isinstance(posted_raw, str) and len(posted_raw) >= 10:
-            lastmod = posted_raw[:10]
         loc = f"{origin}/jobs/{eff_cslug}/{slugify(title, 'role')}-{job_short_id(str(jid))}"
         nodes.append(f"  <url>\n    <loc>{html.escape(loc)}</loc>\n    <lastmod>{lastmod}</lastmod>\n  </url>")
     return (
@@ -1057,12 +1132,20 @@ def build_jobs_sitemap_xml(registry: Any, site_origin: str, page: int = 1) -> st
 
 def build_sitemap_index_xml(registry: Any, site_origin: str) -> str:
     """Build sharded /sitemap.xml index using SQL COUNT(*) (zero description/JSON egress)."""
+    from src.core.settings import settings
+
     origin = site_origin.rstrip("/")
     today = datetime.now(timezone.utc).date().isoformat()
+    gate_sql = (
+        " AND description IS NOT NULL AND length(description) >= 120 "
+        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
+        if settings.enforce_hard_publish_gate
+        else ""
+    )
     all_live_count = 0
     try:
         with registry._get_connection() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active'").fetchone()
+            row = conn.execute(f"SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active'{gate_sql}").fetchone()
             all_live_count = int(row[0] or 0) if row else 0
     except SafetyError:
         raise

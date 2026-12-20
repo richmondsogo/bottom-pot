@@ -50,7 +50,6 @@ from src.storage.eligibility_state_machine import (
     ensure_state_tables,
     transition_job_state,
 )
-from src.storage.neon_retention import prune_neon_and_notify_deleted
 
 
 def _load_existing_urls_and_hashes(registry: CompanyBoardRegistry) -> tuple[set[str], set[str]]:
@@ -236,12 +235,24 @@ async def run_global_feeds_sync(
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 stats["errors"].append(f"global_sitemap:{mcfg.source_id}:{type(exc).__name__}")
 
-    # 5) Retention & Push Indexing URL_DELETED for expired RSS/unseen jobs
-    with registry._get_connection() as conn:
-        prune_res = await prune_neon_and_notify_deleted(
-            conn,
-            unseen_days=settings.neon_unseen_job_retention_days,
-            rss_ttl_days=settings.neon_rss_ttl_days,
+    # 5) Retention & Push Indexing URL_DELETED (close DB connection BEFORE network I/O)
+    from src.api.push_indexing import notify_job_urls
+    from src.storage.neon_retention import prune_neon_storage
+
+    def _run_prune() -> dict[str, Any]:
+        with registry._get_connection() as conn:
+            return prune_neon_storage(
+                conn,
+                unseen_days=settings.neon_unseen_job_retention_days,
+                rss_ttl_days=settings.neon_rss_ttl_days,
+            )
+
+    prune_res = await asyncio.to_thread(_run_prune)
+    deleted_urls = list(prune_res.get("deleted_urls") or [])
+    if deleted_urls:
+        prune_res["push_indexing"] = await notify_job_urls(
+            deleted_urls,
+            action="URL_DELETED",
             transport=transport,
         )
     stats["retention"] = {

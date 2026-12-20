@@ -281,6 +281,48 @@ async def throttled_stream_bytes(
             raise
 
 
+async def throttled_safe_get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict | None = None,
+    timeout: float | httpx.Timeout = 10.0,
+    max_bytes: int | None = None,
+    max_redirects: int = 5,
+    read_error_body: bool = False,
+) -> httpx.Response:
+    """Throttled SSRF-safe GET with per-hop HTTPS redirect validation and byte cap."""
+    from src.safety.url_safety import fetch_public_https_response
+
+    limit_bytes = max_bytes if max_bytes is not None else settings.max_response_bytes
+    host = resilience_manager.extract_host(url)
+    async with resilience_manager.throttle(url):
+        try:
+            resp = await fetch_public_https_response(
+                client,
+                url,
+                headers=headers,
+                timeout=timeout,
+                max_bytes=limit_bytes,
+                max_redirects=max_redirects,
+                read_error_body=read_error_body,
+            )
+        except (asyncio.CancelledError, SafetyError):
+            raise
+        except Exception:
+            resilience_manager.record_failure(host)
+            raise
+
+        status = resp.status_code
+        if status == 429:
+            resilience_manager.record_rate_limit(host, resp.headers.get("retry-after"))
+        elif status >= 500:
+            resilience_manager.record_failure(host)
+        elif status < 500:
+            resilience_manager.record_success(host)
+        return resp
+
+
 async def fetch_page_with_cap(
     client: httpx.AsyncClient,
     url: str,
@@ -288,56 +330,85 @@ async def fetch_page_with_cap(
     timeout: float = 10.0,
     max_bytes: int | None = None,
     follow_redirects: bool = True,
+    max_redirects: int = 5,
 ) -> tuple[int, str, httpx.Headers]:
     """
     Fetch an HTTP page streaming chunks, stopping after max_bytes (default 3 MB).
+    When ``follow_redirects=True``, validates the initial URL and every redirect hop
+    against ``is_safe_public_https_url`` instead of delegating to unvalidated httpx redirects.
     Returns (status_code, decoded_text, response_headers).
     """
     limit_bytes = max_bytes if max_bytes is not None else settings.max_response_bytes
+    transport = getattr(client, "_transport", None)
+    should_resolve = not isinstance(transport, httpx.MockTransport)
 
-    async with resilience_manager.throttle(url) as host:
-        try:
-            async with client.stream(
-                "GET",
-                url,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=follow_redirects,
-            ) as resp:
-                status = resp.status_code
-                resp_headers = resp.headers
+    async def _validate_target(target_url: str) -> None:
+        if not is_safe_public_https_url(target_url, resolve_dns=False):
+            raise UnsafeRedirectError(f"Unsafe or non-HTTPS URL rejected: {target_url}")
+        if should_resolve and not await is_safe_public_https_url_async(target_url, resolve_dns=True):
+            raise UnsafeRedirectError(f"Unsafe destination or DNS resolution rejected: {target_url}")
 
-                # Read up to limit_bytes
-                buffer = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    needed = limit_bytes - len(buffer)
-                    if len(chunk) >= needed:
-                        buffer.extend(chunk[:needed])
-                        logger.debug(
-                            f"Reached response size cap ({limit_bytes} bytes) for {url}. Truncating read."
-                        )
-                        break
-                    buffer.extend(chunk)
+    current_url = url
+    max_hops = max(0, int(max_redirects)) if follow_redirects else 0
+    for hop in range(max_hops + 1):
+        if follow_redirects:
+            await _validate_target(current_url)
 
-                text = buffer.decode("utf-8", errors="replace")
+        async with resilience_manager.throttle(current_url) as host:
+            try:
+                async with client.stream(
+                    "GET",
+                    current_url,
+                    headers=headers,
+                    timeout=timeout,
+                    follow_redirects=False,
+                ) as resp:
+                    status = resp.status_code
+                    resp_headers = resp.headers
 
-                if status < 500 and status != 429:
-                    resilience_manager.record_success(host)
-                elif status == 429:
-                    retry_after = resp_headers.get("retry-after")
-                    resilience_manager.record_rate_limit(host, retry_after)
-                elif status >= 500:
-                    resilience_manager.record_failure(host)
+                    if follow_redirects and status in (301, 302, 303, 307, 308):
+                        location = (resp_headers.get("location") or "").strip()
+                        if location:
+                            if hop >= max_hops:
+                                raise UnsafeRedirectError(
+                                    f"Redirect hop limit ({max_hops}) exceeded for {url}"
+                                )
+                            current_url = urljoin(current_url, location)
+                            continue
 
-                return status, text, resp_headers
+                    # Read up to limit_bytes
+                    buffer = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        needed = limit_bytes - len(buffer)
+                        if len(chunk) >= needed:
+                            buffer.extend(chunk[:needed])
+                            logger.debug(
+                                f"Reached response size cap ({limit_bytes} bytes) for {current_url}. Truncating read."
+                            )
+                            break
+                        buffer.extend(chunk)
 
-        except (asyncio.CancelledError, SafetyError):
-            raise
-        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
-            resilience_manager.record_failure(host)
-            raise
-        except Exception:
-            raise
+                    text = buffer.decode("utf-8", errors="replace")
+
+                    if status < 500 and status != 429:
+                        resilience_manager.record_success(host)
+                    elif status == 429:
+                        retry_after = resp_headers.get("retry-after")
+                        resilience_manager.record_rate_limit(host, retry_after)
+                    elif status >= 500:
+                        resilience_manager.record_failure(host)
+
+                    return status, text, resp_headers
+
+            except (asyncio.CancelledError, SafetyError):
+                raise
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
+                resilience_manager.record_failure(host)
+                raise
+            except Exception:
+                raise
+
+    raise UnsafeRedirectError(f"Redirect hop limit ({max_hops}) exceeded for {url}")
 
 
 async def fetch_public_https_with_validated_redirects(

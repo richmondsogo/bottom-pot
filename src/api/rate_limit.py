@@ -55,6 +55,16 @@ def _extract_ip_from_xff(xff: str) -> str | None:
     return fallback
 
 
+def _parse_single_ip(raw: str | None) -> str | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    try:
+        return str(ipaddress.ip_address(cleaned))
+    except ValueError:
+        return None
+
+
 def _get_client_ip(request: Request) -> str:
     """Resolve requester IP from forwarded headers only when trust_proxy_headers is enabled or running on Vercel."""
     on_vercel = os.environ.get("VERCEL") == "1"
@@ -64,7 +74,7 @@ def _get_client_ip(request: Request) -> str:
             ip = _extract_ip_from_xff(vercel_xff)
             if ip:
                 return ip
-        real_ip = request.headers.get("x-real-ip", "").strip()
+        real_ip = _parse_single_ip(request.headers.get("x-real-ip"))
         if real_ip:
             return real_ip
     if settings.trust_proxy_headers or on_vercel:
@@ -73,7 +83,7 @@ def _get_client_ip(request: Request) -> str:
             ip = _extract_ip_from_xff(xff)
             if ip:
                 return ip
-        real_ip = request.headers.get("x-real-ip", "").strip()
+        real_ip = _parse_single_ip(request.headers.get("x-real-ip"))
         if real_ip:
             return real_ip
     return get_remote_address(request)

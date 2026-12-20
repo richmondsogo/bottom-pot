@@ -407,7 +407,7 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 - SQL migration: [`src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql`](../../src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql)
 - Enables Neon's built-in `pg_trgm` and `unaccent` extensions with an immutable `bp_unaccent(text)` wrapper, a weighted `tsvector` (`title` weight A > `company` weight B > `requirements` weight C), and `gin_trgm_ops` GIN indexes.
-- Note: `monitored_search.py` currently uses `title_search_vector` plus the Python fallback in `src/extraction/multilingual_search.py`; wiring Postgres queries directly to `weighted_search_vector` / `pg_trgm` is tracked in follow-up work.
+- `src/storage/monitored_search.py` automatically queries `weighted_search_vector` (with `bp_unaccent`) plus `gin_trgm_ops`-backed trigram (`%`) matching when Migration 003 is present on Postgres, falling back cleanly to `title_search_vector` and `src/extraction/multilingual_search.py` on SQLite or pre-migration databases.
 
 ---
 

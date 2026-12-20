@@ -73,13 +73,14 @@ _CREATE_BATCHES_SQL = (
 )
 
 
-def ensure_state_tables(conn: Any) -> None:
+def ensure_state_tables(conn: Any, *, commit: bool = True) -> None:
     conn.execute(_CREATE_JOB_STATE_SQL)
     conn.execute(_CREATE_BATCHES_SQL)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_enrichment_states_batch ON enrichment_job_states(state, batch_id, submitted_at)"
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def get_job_state(conn: Any, job_id: str) -> dict[str, Any] | None:

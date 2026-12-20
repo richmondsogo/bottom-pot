@@ -50,6 +50,7 @@ from src.api.crawler_seo import (
 from src.api.rate_limit import _get_client_ip as _get_client_ip
 from src.api.rate_limit import limiter
 from src.api.seo_pages import (
+    MIN_HUB_INDEXABLE_JOBS,
     build_hubs_sitemap_xml,
     build_jobs_sitemap_xml,
     build_leaf_job_path,
@@ -347,6 +348,7 @@ async def serve_robots(request: Request):
 
 
 @app.get("/sitemap.xml")
+@limiter.limit("60/minute")
 async def serve_sitemap(request: Request):
     xml = await call_storage_offload(
         board_registry, build_sitemap_index_xml, board_registry, resolve_site_origin(request)
@@ -368,6 +370,7 @@ async def serve_pages_sitemap(request: Request):
 
 
 @app.get("/sitemaps/hubs.xml")
+@limiter.limit("60/minute")
 async def serve_hubs_sitemap(request: Request):
     xml = await call_storage_offload(
         board_registry, build_hubs_sitemap_xml, board_registry, resolve_site_origin(request)
@@ -380,6 +383,7 @@ async def serve_hubs_sitemap(request: Request):
 
 
 @app.get("/sitemaps/jobs-{page}.xml")
+@limiter.limit("60/minute")
 async def serve_jobs_sitemap_shard(request: Request, page: int):
     if page < 1:
         raise HTTPException(status_code=404, detail="Not found")
@@ -397,11 +401,12 @@ async def serve_jobs_sitemap_shard(request: Request, page: int):
     )
 
 
-def _check_company_blocked(slug: str | None) -> bool:
-    if not slug:
+def _check_company_blocked(slug: str | None, name: str | None = None) -> bool:
+    candidates = [c for c in (slug, name) if c]
+    if not candidates:
         return False
     with board_registry._get_connection() as conn:
-        return is_company_blocked(conn, slug)
+        return any(is_company_blocked(conn, c) for c in candidates)
 
 
 def _load_fx_rates_safe() -> dict[str, float]:
@@ -418,23 +423,32 @@ def _load_runtime_fx_and_ghost(jobs: list) -> tuple[dict[str, float], dict[str, 
 
 
 @app.get("/jobs/{short_id}.md")
+@limiter.limit("60/minute")
 async def serve_job_markdown(request: Request, short_id: str):
     job, db_status = await call_storage_offload(
         board_registry, resolve_job_by_short_id, board_registry, short_id
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    if await call_storage_offload(
-        board_registry, _check_company_blocked, job.company_slug or job.company
+    if db_status == "blocked" or await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug, job.company
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
     expired = is_job_expired(job, db_status=db_status)
+    similar_jobs = (
+        await call_storage_offload(board_registry, find_similar_live_jobs, board_registry, job, limit=5)
+        if expired
+        else []
+    )
     md_headers = {"Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400"}
     if expired:
         md_headers["X-Robots-Tag"] = "noindex, follow"
     return PlainTextResponse(
         content=render_leaf_job_markdown(
-            job, site_origin=resolve_site_origin(request), is_expired=expired
+            job,
+            site_origin=resolve_site_origin(request),
+            is_expired=expired,
+            similar_jobs=similar_jobs,
         ),
         media_type="text/markdown; charset=utf-8",
         headers=md_headers,
@@ -442,6 +456,7 @@ async def serve_job_markdown(request: Request, short_id: str):
 
 
 @app.get("/jobs/{company_slug}/{title_and_short_id}")
+@limiter.limit("60/minute")
 async def serve_leaf_job_page(request: Request, company_slug: str, title_and_short_id: str):
     short_id = (
         title_and_short_id.rsplit("-", 1)[-1]
@@ -453,8 +468,8 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    if await call_storage_offload(
-        board_registry, _check_company_blocked, job.company_slug or job.company
+    if db_status == "blocked" or await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug, job.company
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
 
@@ -465,6 +480,11 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
 
     origin = resolve_site_origin(request)
     expired = is_job_expired(job, db_status=db_status)
+    similar_jobs = (
+        await call_storage_offload(board_registry, find_similar_live_jobs, board_registry, job, limit=5)
+        if expired
+        else []
+    )
     if _wants_markdown(request):
         md_headers = {
             "Vary": "Accept",
@@ -473,16 +493,16 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
         if expired:
             md_headers["X-Robots-Tag"] = "noindex, follow"
         return PlainTextResponse(
-            content=render_leaf_job_markdown(job, site_origin=origin, is_expired=expired),
+            content=render_leaf_job_markdown(
+                job,
+                site_origin=origin,
+                is_expired=expired,
+                similar_jobs=similar_jobs,
+            ),
             media_type="text/markdown; charset=utf-8",
             headers=md_headers,
         )
 
-    similar_jobs = (
-        await call_storage_offload(board_registry, find_similar_live_jobs, board_registry, job, limit=5)
-        if expired
-        else []
-    )
     def _fetch_single_ghost():
         with board_registry._get_connection() as conn:
             return get_ghost_signals_for_job(conn, job)
@@ -506,6 +526,7 @@ async def serve_leaf_job_page(request: Request, company_slug: str, title_and_sho
 
 
 @app.get("/roles/{hub_slug}")
+@limiter.limit("60/minute")
 async def serve_role_hub_page(request: Request, hub_slug: str):
     parsed = parse_role_hub_slug(hub_slug)
     if parsed is None:
@@ -519,11 +540,15 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
     subject = f"{visa.lower()}{prefix.lower()}{parsed.category_label.lower()} roles"
     canonical_path = f"/roles/{parsed.slug}"
     origin = resolve_site_origin(request)
-    fx_rates = await call_storage_offload(
-        board_registry, lambda: _load_fx_rates_safe()
-    )
+    fx_rates = await call_storage_offload(board_registry, _load_fx_rates_safe)
 
     if _wants_markdown(request):
+        md_headers = {
+            "Vary": "Accept",
+            "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        }
+        if len(jobs) < MIN_HUB_INDEXABLE_JOBS:
+            md_headers["X-Robots-Tag"] = "noindex, follow"
         return PlainTextResponse(
             content=render_hub_page_markdown(
                 heading=heading,
@@ -536,10 +561,7 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
                 fx_rates=fx_rates,
             ),
             media_type="text/markdown; charset=utf-8",
-            headers={
-                "Vary": "Accept",
-                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
-            },
+            headers=md_headers,
         )
 
     rendered, is_thin = render_hub_page_html(
@@ -563,6 +585,7 @@ async def serve_role_hub_page(request: Request, hub_slug: str):
 
 
 @app.get("/companies/{company_slug}")
+@limiter.limit("60/minute")
 async def serve_company_hub_page(request: Request, company_slug: str):
     clean_slug = slugify(company_slug, fallback="")
     if not clean_slug:
@@ -577,8 +600,15 @@ async def serve_company_hub_page(request: Request, company_slug: str):
     subject = f"open roles at {company_name}"
     canonical_path = f"/companies/{clean_slug}"
     origin = resolve_site_origin(request)
+    fx_rates = await call_storage_offload(board_registry, _load_fx_rates_safe)
 
     if _wants_markdown(request):
+        md_headers = {
+            "Vary": "Accept",
+            "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+        }
+        if len(jobs) < MIN_HUB_INDEXABLE_JOBS:
+            md_headers["X-Robots-Tag"] = "noindex, follow"
         return PlainTextResponse(
             content=render_hub_page_markdown(
                 heading=heading,
@@ -587,12 +617,10 @@ async def serve_company_hub_page(request: Request, company_slug: str):
                 jobs=jobs,
                 target_country=None,
                 site_origin=origin,
+                fx_rates=fx_rates,
             ),
             media_type="text/markdown; charset=utf-8",
-            headers={
-                "Vary": "Accept",
-                "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
-            },
+            headers=md_headers,
         )
 
     rendered, is_thin = render_hub_page_html(
@@ -603,6 +631,7 @@ async def serve_company_hub_page(request: Request, company_slug: str):
         target_country=None,
         template_html=_read_vite_shell_template(),
         site_origin=origin,
+        fx_rates=fx_rates,
     )
     headers = {
         "Vary": "Accept",
@@ -652,6 +681,11 @@ async def serve_changelog(request: Request):
     return _public_route_response(request, "changelog")
 
 
+@app.get("/takedown")
+async def serve_takedown(request: Request):
+    return _public_route_response(request, "takedown")
+
+
 @app.get("/contact")
 async def serve_contact(request: Request):
     return _public_route_response(request, "contact")
@@ -689,7 +723,20 @@ async def handle_search_page_navigation(request: Request, call_next):
     return response
 
 
-_PUBLIC_HTML_PATHS = frozenset({"/", "/product", "/sources", "/about", "/contact", "/privacy", "/terms"})
+_PUBLIC_HTML_PATHS = frozenset(
+    {"/", "/product", "/sources", "/about", "/changelog", "/takedown", "/contact", "/privacy", "/terms"}
+)
+
+
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    if settings.trust_proxy_headers or os.environ.get("VERCEL") == "1":
+        return (
+            request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+            == "https"
+        )
+    return False
 
 
 @app.middleware("http")
@@ -700,7 +747,20 @@ async def add_no_cache_headers(request: Request, call_next):
         existing_vary = response.headers.get("Vary", "")
         if "user-agent" not in existing_vary.lower():
             response.headers["Vary"] = f"{existing_vary}, User-Agent".lstrip(", ") if existing_vary else "User-Agent"
-    if request.url.path in ("/", "/index.html", "/app", "/product", "/sources", "/about", "/contact", "/privacy", "/terms", "/admin"):
+    if request.url.path in (
+        "/",
+        "/index.html",
+        "/app",
+        "/product",
+        "/sources",
+        "/about",
+        "/changelog",
+        "/takedown",
+        "/contact",
+        "/privacy",
+        "/terms",
+        "/admin",
+    ):
         if not (is_crawler and request.url.path in _PUBLIC_HTML_PATHS):
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response.headers["Pragma"] = "no-cache"
@@ -721,10 +781,7 @@ async def add_no_cache_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() == "https"
-    ):
+    if _is_https_request(request):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
@@ -744,7 +801,9 @@ async def health():
         "monitoring_enabled": settings.monitoring_enabled,
         "serper_mode": settings.serper_mode,
         "storage_backend": "postgres" if is_postgres_enabled() else "sqlite",
-        "frontend_built": (dist_dir / "index.html").exists(),
+        "frontend_built": (
+            (dist_dir / "index.html").exists() or (dist_dir / "_spa" / "home.html").exists()
+        ),
     }
 
 
@@ -864,7 +923,10 @@ async def search_cards(
 
     cards: list[dict[str, object]] = []
     for job in ranked:
-        if slugify(job.company_slug or job.company, "") in blocked_slugs:
+        if (
+            slugify(job.company_slug or "", "") in blocked_slugs
+            or slugify(job.company or "", "") in blocked_slugs
+        ):
             continue
         usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
         if min_salary_usd is not None:
@@ -951,22 +1013,31 @@ async def get_job_detail(
                 detail=f"Unsupported applicant_country code: {applicant_country!r}",
             )
 
-    job = await call_storage_offload(
+    job, db_status = await call_storage_offload(
         board_registry,
-        board_registry.get_monitored_job,
+        board_registry.get_monitored_job_with_status,
         job_id,
     )
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    if await call_storage_offload(
-        board_registry, _check_company_blocked, job.company_slug or job.company
+    if db_status == "blocked" or await call_storage_offload(
+        board_registry, _check_company_blocked, job.company_slug, job.company
     ):
         raise HTTPException(status_code=410, detail="Listing removed at employer request")
+
+    is_admin = verify_admin_cookie(request)
+    if not is_admin and db_status in (
+        "closed",
+        "inactive",
+        "flagged_review",
+        "flagged_confirmed",
+        "rejected",
+    ):
+        raise HTTPException(status_code=404, detail="Job not found")
 
     fx_rates, ghost_map, _ = await call_storage_offload(
         board_registry, _load_runtime_fx_and_ghost, [job]
     )
-    is_admin = verify_admin_cookie(request)
     payload = (
         job.model_dump(mode="json")
         if is_admin
@@ -1293,11 +1364,7 @@ async def admin_login(request: Request, body: AdminLoginRequest):
     if samesite not in {"lax", "strict", "none"}:
         samesite = "lax"
     token = create_session_token(settings.admin_cookie_max_age_seconds)
-    is_secure = (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto") == "https"
-        or samesite == "none"
-    )
+    is_secure = _is_https_request(request) or samesite == "none"
     response = JSONResponse(content={"authenticated": True})
     response.set_cookie(
         key=settings.admin_cookie_name,
@@ -1317,11 +1384,7 @@ async def admin_logout(request: Request, response: Response):
     samesite = (settings.admin_cookie_samesite or "lax").strip().lower()
     if samesite not in {"lax", "strict", "none"}:
         samesite = "lax"
-    is_secure = (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto") == "https"
-        or samesite == "none"
-    )
+    is_secure = _is_https_request(request) or samesite == "none"
     response.delete_cookie(
         key=settings.admin_cookie_name,
         path="/",

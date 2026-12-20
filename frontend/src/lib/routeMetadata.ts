@@ -180,6 +180,45 @@ function escapeHtmlText(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const DEFAULT_CONTACT_EMAIL = 'richmondsogo@gmail.com';
+
+const ABOUT_FAQ_ENTRIES: ReadonlyArray<{ question: string; answer: string }> = [
+  {
+    question: 'Does remote mean I can work from anywhere?',
+    answer:
+      'Not always. Plenty of remote roles only hire in a single country or timezone band, so check the eligibility label and confirm the final requirements with the employer.',
+  },
+  {
+    question: 'What do Eligible, Restricted and Unverified mean?',
+    answer:
+      'Eligible means the available listing information indicates your selected country may be accepted. Restricted means the listing indicates that country is excluded. Unverified means there is not enough reliable information to tell. These labels are guidance, not an employer decision.',
+  },
+  {
+    question: 'Why do some roles leave pay blank?',
+    answer:
+      'We only show salary details when the employer publishes them. If a listing does not include pay information, we leave it blank instead of guessing.',
+  },
+  {
+    question: 'Do I need an account?',
+    answer:
+      'No. You can search, bookmark roles, track application stages, and export your shortlist without signing up.',
+  },
+  {
+    question: 'Where do the job listings come from?',
+    answer:
+      'Bottom Pot searches 10 hiring platforms and 3 selected job boards. The hiring platforms host career pages for individual employers; they are not 10 individual employers.',
+  },
+];
+
+function serializeJsonLd(payload: unknown): string {
+  return JSON.stringify(payload)
+    .replace(/&/g, '\\u0026')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export function renderRouteMetadataTags(route: AppRoute, siteOrigin: string): string {
   const entry = ROUTE_METADATA[route];
   const canonicalUrl = buildCanonicalUrl(route, siteOrigin);
@@ -232,14 +271,25 @@ export function renderRouteMetadataTags(route: AppRoute, siteOrigin: string): st
           '@type': 'Organization',
           name: 'Bottom Pot',
           url: `${siteOrigin}/`,
+          email: DEFAULT_CONTACT_EMAIL,
         },
       ],
     };
-    const jsonLd = JSON.stringify(entityGraph)
-      .replace(/&/g, '\\u0026')
-      .replace(/</g, '\\u003c')
-      .replace(/>/g, '\\u003e');
-    lines.push(`    <script type="application/ld+json">${jsonLd}</script>`);
+    lines.push(`    <script type="application/ld+json">${serializeJsonLd(entityGraph)}</script>`);
+  } else if (route === 'about') {
+    const faqSchema = {
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: ABOUT_FAQ_ENTRIES.map((item) => ({
+        '@type': 'Question',
+        name: item.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer,
+        },
+      })),
+    };
+    lines.push(`    <script type="application/ld+json">${serializeJsonLd(faqSchema)}</script>`);
   }
 
   return lines.join('\n');

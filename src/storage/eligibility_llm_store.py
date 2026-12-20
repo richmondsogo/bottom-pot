@@ -10,7 +10,12 @@ from loguru import logger
 
 from src.core.exceptions import SafetyError
 from src.core.models import JobListing
-from src.extraction.llm_eligibility import apply_facts, fingerprint_for_job, is_candidate
+from src.extraction.llm_eligibility import (
+    apply_single_job_facts,
+    content_hash_for_job,
+    fingerprint_for_job,
+    is_candidate,
+)
 from src.storage.db_conn import DB_ERRORS
 
 CREATE_SQL = (
@@ -57,18 +62,24 @@ def merge_cached_into_jobs(conn: Any, jobs: dict[str, JobListing]) -> int:
 
     Failure-safe: uses a savepoint so a missing table can never abort the surrounding monitor upsert.
     """
-    pending = {jid: (job, fingerprint_for_job(job)) for jid, job in jobs.items() if is_candidate(job)}
+    pending = {
+        jid: (job, content_hash_for_job(job), fingerprint_for_job(job))
+        for jid, job in jobs.items()
+        if is_candidate(job)
+    }
     if not pending:
         return 0
+    lookup_keys = sorted({k for _, ch, fp in pending.values() for k in (ch, fp)})
     try:
         conn.execute("SAVEPOINT eligibility_llm_merge")
-        cached = get_many(conn, sorted({fp for _, fp in pending.values()}))
+        cached = get_many(conn, lookup_keys)
         conn.execute("RELEASE SAVEPOINT eligibility_llm_merge")
     except SafetyError:
         raise
     except DB_ERRORS as exc:  # table absent before first enrichment run, or transient DB error
         try:
             conn.execute("ROLLBACK TO SAVEPOINT eligibility_llm_merge")
+            conn.execute("RELEASE SAVEPOINT eligibility_llm_merge")
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -76,9 +87,9 @@ def merge_cached_into_jobs(conn: Any, jobs: dict[str, JobListing]) -> int:
         logger.debug(f"[llm-elig] cache merge skipped: {exc}")
         return 0
     applied = 0
-    for jid, (job, fp) in pending.items():
-        facts = cached.get(fp)
+    for jid, (job, ch, fp) in pending.items():
+        facts = cached.get(ch) or cached.get(fp)
         if facts is not None:
-            job.eligibility = apply_facts(job, facts, fp)
+            job.eligibility = apply_single_job_facts(job, facts, ch)
             applied += 1
     return applied

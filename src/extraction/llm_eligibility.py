@@ -93,8 +93,8 @@ _EEO_SENTENCE_RE = re.compile(
 )
 
 _POSITIVE_CLAIM_NEGATION_RE = re.compile(
-    r"\b(?:not\s+offer(?:ing)?|does\s+not|do\s+not|doesn't|don't|unable\s+to|cannot|can't|"
-    r"no\s+visa|without\s+(?:visa\s+)?sponsorship|not\s+sponsor(?:ing)?|not\s+provide|"
+    r"\b(?:not\s+offer(?:ing)?|does\s+not|do\s+not|doesn't|don't|unable\s+to|not\s+able\s+to|cannot|can't|"
+    r"no\s+visa|no\s+sponsorship|without\s+(?:visa\s+)?sponsorship|not\s+sponsor(?:ing)?|not\s+provide|"
     r"not\s+available|not\s+open|not\s+hiring|no\s+longer|only|except|excluding|restricted\s+to)\b",
     re.IGNORECASE,
 )
@@ -210,7 +210,11 @@ class GeminiTransientError(Exception):
 
 
 class ThinkingBudgetViolationError(RuntimeError):
-    """Raised when Gemini emits non-zero thinking tokens despite thinkingBudget=0."""
+    """Raised when Gemini emits non-zero thinking tokens despite zero-thinking config."""
+
+    def __init__(self, message: str, *, usage: dict[str, int] | None = None) -> None:
+        super().__init__(message)
+        self.usage: dict[str, int] = usage or {}
 
 
 def _norm(text: str) -> str:
@@ -496,7 +500,7 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
         employment_type = "unknown"
 
     onsite_days = raw.get("onsite_days_per_week")
-    if not isinstance(onsite_days, int) or not (1 <= onsite_days <= 7):
+    if isinstance(onsite_days, bool) or not isinstance(onsite_days, int) or not (1 <= onsite_days <= 7):
         onsite_days = None
 
     physical_cc = normalize_country_code(str(raw.get("physical_country_code") or "")) or None
@@ -534,7 +538,13 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
 
     is_global_remote: bool | None = raw.get("is_global_remote") if isinstance(raw.get("is_global_remote"), bool) else None
     if is_global_remote is True:
-        if effective_wm in {"hybrid", "onsite", "in_person"} or confidence == "low":
+        # Explicit country/region limits always beat a contradictory worldwide claim
+        if (
+            effective_wm in {"hybrid", "onsite", "in_person"}
+            or confidence == "low"
+            or allowed_cc
+            or allowed_regions
+        ):
             is_global_remote = None
         elif not _passes_positive_quote_and_negation_guard(elig_quote, haystack):
             is_global_remote = None
@@ -556,11 +566,11 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
 
     if citizenship_cc:
         c_ok, _ = _quote_exists_verbatim(quotes.get("citizenship") or elig_quote, haystack)
-        if not c_ok:
+        if not c_ok or confidence == "low":
             citizenship_cc = []
     if work_auth_cc:
         w_ok, _ = _quote_exists_verbatim(quotes.get("work_auth") or elig_quote, haystack)
-        if not w_ok:
+        if not w_ok or confidence == "low":
             work_auth_cc = []
 
     sec_clearance = raw.get("security_clearance_required")
@@ -568,7 +578,7 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
         sec_clearance = None
     elif sec_clearance is True:
         s_ok, _ = _quote_exists_verbatim(quotes.get("security_clearance") or elig_quote, haystack)
-        if not s_ok:
+        if not s_ok or confidence == "low":
             sec_clearance = None
 
     relocation = raw.get("relocation_assistance")
@@ -596,6 +606,10 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
         if sal_ok:
             s_min = raw_salary.get("min")
             s_max = raw_salary.get("max")
+            if isinstance(s_min, bool):
+                s_min = None
+            if isinstance(s_max, bool):
+                s_max = None
             s_cur = str(raw_salary.get("currency") or "").strip().upper() or None
             s_per = str(raw_salary.get("period") or "").strip().lower() or None
             if (isinstance(s_min, (int, float)) or isinstance(s_max, (int, float))) and s_cur:
@@ -846,15 +860,16 @@ def parse_gemini_single_job_response(payload: dict[str, Any]) -> tuple[dict[str,
     usage_raw = payload.get("usageMetadata") if isinstance(payload, dict) else {}
     usage_dict = usage_raw if isinstance(usage_raw, dict) else {}
     thoughts = int(usage_dict.get("thoughtsTokenCount") or 0)
-    if thoughts != 0:
-        raise ThinkingBudgetViolationError(
-            f"Expected thoughtsTokenCount == 0 with thinkingBudget=0, got {thoughts}"
-        )
     usage = {
         "promptTokenCount": int(usage_dict.get("promptTokenCount") or 0),
         "candidatesTokenCount": int(usage_dict.get("candidatesTokenCount") or 0),
         "thoughtsTokenCount": thoughts,
     }
+    if thoughts != 0:
+        raise ThinkingBudgetViolationError(
+            f"Expected thoughtsTokenCount == 0, got {thoughts}",
+            usage=usage,
+        )
     parsed = json.loads(_extract_text(payload))
     if not isinstance(parsed, dict):
         raise ValueError("Expected JSON object for single-job Gemini response")
