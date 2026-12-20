@@ -356,6 +356,12 @@ def execute_monitored_jobs_search(
     results: list[JobListing] = []
     try:
         with registry._get_connection() as conn:
+            from src.storage.companies_store import (
+                get_blocked_company_slugs,
+                normalize_company_slug,
+            )
+
+            blocked_slugs = get_blocked_company_slugs(conn)
             use_title_vec = bool(
                 use_pg and relevance_active and registry._has_pg_title_search_vector(conn)
             )
@@ -393,53 +399,93 @@ def execute_monitored_jobs_search(
 
             fuzzy_fallback_used = False
             if not candidates and query and query.strip():
-                # Multilingual (unaccent) & typo-tolerant (trigram) fallback for French/German/typos
                 narrow_where = " AND ".join(where_clauses)
-                fallback_cols = f"{_NARROW_JOB_COLS}, m.requirements" if include_description else _NARROW_JOB_COLS
-                fallback_limit = 500 if include_description else 400
-                fallback_rows = conn.execute(
-                    f"SELECT {fallback_cols} FROM monitored_jobs m "
-                    f"WHERE {narrow_where} ORDER BY m.first_discovered_at DESC LIMIT {fallback_limit}",
-                    tuple(params),
-                ).fetchall()
-                scored: list[tuple[float, _MonitoredCandidate]] = []
-                for row in fallback_rows:
-                    jid = str(row[0]).strip()
-                    if not jid or jid in seen_ids:
-                        continue
-                    score = weighted_multilingual_score(
-                        query,
-                        title=row[1],
-                        company=row[2],
-                        requirements=row[7] if len(row) > 7 else None,
-                    )
-                    if score >= 1.5:
-                        seen_ids.add(jid)
-                        posted_dt = parse_freshness_timestamp(row[3])
-                        first_dt = (
-                            datetime.fromtimestamp(float(row[4]), tz=timezone.utc)
-                            if row[4] is not None and float(row[4]) > 0
-                            else None
+                # On Postgres, query Migration 003's bp_unaccent + pg_trgm GIN indexes first.
+                if use_pg:
+                    try:
+                        conn.execute("SAVEPOINT pg_trgm_unaccent_search")
+                        pg_trgm_sql = (
+                            f"SELECT {_NARROW_JOB_COLS} FROM monitored_jobs m "
+                            f"WHERE {narrow_where} AND ("
+                            "m.weighted_search_vector @@ plainto_tsquery('simple', bp_unaccent(?)) "
+                            "OR similarity(bp_unaccent(LOWER(COALESCE(m.title, ''))), bp_unaccent(LOWER(?))) >= 0.25 "
+                            "OR similarity(bp_unaccent(LOWER(COALESCE(m.company_name, ''))), bp_unaccent(LOWER(?))) >= 0.35"
+                            ") ORDER BY GREATEST("
+                            "similarity(bp_unaccent(LOWER(COALESCE(m.title, ''))), bp_unaccent(LOWER(?))), "
+                            "similarity(bp_unaccent(LOWER(COALESCE(m.company_name, ''))), bp_unaccent(LOWER(?)))"
+                            ") DESC, m.first_discovered_at DESC LIMIT ?"
                         )
-                        scored.append(
-                            (
-                                score,
-                                _MonitoredCandidate(
-                                    id=jid,
-                                    title=row[1] or "",
-                                    company=row[2],
-                                    posted_at=posted_dt,
-                                    first_seen_at=first_dt,
-                                    first_discovered_at=float(row[4]) if row[4] is not None else None,
-                                    last_checked_at=float(row[5]) if row[5] is not None else None,
-                                    location=row[6],
-                                ),
+                        q_clean = query.strip()
+                        pg_rows = conn.execute(
+                            pg_trgm_sql,
+                            tuple([*params, q_clean, q_clean, q_clean, q_clean, q_clean, fetch_limit]),
+                        ).fetchall()
+                        conn.execute("RELEASE SAVEPOINT pg_trgm_unaccent_search")
+                        if pg_rows:
+                            _append_narrow_rows(pg_rows)
+                            fuzzy_fallback_used = True
+                    except SafetyError:
+                        raise
+                    except DB_ERRORS:
+                        try:
+                            conn.execute("ROLLBACK TO SAVEPOINT pg_trgm_unaccent_search")
+                        except SafetyError:
+                            raise
+                        except DB_ERRORS:
+                            pass
+
+                if not candidates:
+                    # Multilingual (unaccent) & typo-tolerant (trigram) fallback for SQLite or non-migrated Postgres
+                    fallback_cols = f"{_NARROW_JOB_COLS}, m.requirements" if include_description else _NARROW_JOB_COLS
+                    fallback_limit = 500 if include_description else 400
+                    fallback_rows = conn.execute(
+                        f"SELECT {fallback_cols} FROM monitored_jobs m "
+                        f"WHERE {narrow_where} ORDER BY m.first_discovered_at DESC LIMIT {fallback_limit}",
+                        tuple(params),
+                    ).fetchall()
+                    scored: list[tuple[float, _MonitoredCandidate]] = []
+                    for row in fallback_rows:
+                        jid = str(row[0]).strip()
+                        if not jid or jid in seen_ids:
+                            continue
+                        score = weighted_multilingual_score(
+                            query,
+                            title=row[1],
+                            company=row[2],
+                            requirements=row[7] if len(row) > 7 else None,
+                        )
+                        if score >= 1.5:
+                            seen_ids.add(jid)
+                            posted_dt = parse_freshness_timestamp(row[3])
+                            first_dt = (
+                                datetime.fromtimestamp(float(row[4]), tz=timezone.utc)
+                                if row[4] is not None and float(row[4]) > 0
+                                else None
                             )
-                        )
-                if scored:
-                    scored.sort(key=lambda item: item[0], reverse=True)
-                    candidates = [cand for _, cand in scored[:fetch_limit]]
-                    fuzzy_fallback_used = True
+                            scored.append(
+                                (
+                                    score,
+                                    _MonitoredCandidate(
+                                        id=jid,
+                                        title=row[1] or "",
+                                        company=row[2],
+                                        posted_at=posted_dt,
+                                        first_seen_at=first_dt,
+                                        first_discovered_at=float(row[4]) if row[4] is not None else None,
+                                        last_checked_at=float(row[5]) if row[5] is not None else None,
+                                        location=row[6],
+                                    ),
+                                )
+                            )
+                    if scored:
+                        scored.sort(key=lambda item: item[0], reverse=True)
+                        candidates = [cand for _, cand in scored[:fetch_limit]]
+                        fuzzy_fallback_used = True
+
+            if blocked_slugs and candidates:
+                candidates = [
+                    c for c in candidates if normalize_company_slug(c.company) not in blocked_slugs
+                ]
 
             if not candidates:
                 return []
@@ -520,8 +566,11 @@ def execute_monitored_jobs_search(
 
             for cand_id in selected_ids:
                 hydrated = hydrated_by_id.get(cand_id)
-                if hydrated is not None:
-                    results.append(hydrated)
+                if hydrated is None:
+                    continue
+                if blocked_slugs and normalize_company_slug(hydrated.company_slug or hydrated.company) in blocked_slugs:
+                    continue
+                results.append(hydrated)
     except SafetyError:
         raise
     except DB_ERRORS as conn_err:

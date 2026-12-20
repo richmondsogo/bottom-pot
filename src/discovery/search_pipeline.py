@@ -771,14 +771,10 @@ class SearchOrchestrator:
                 search_kwargs["raise_on_error"] = True
             if "parsed_location" in reg_params and parsed_loc is not None:
                 search_kwargs["parsed_location"] = parsed_loc
-            listings = await call_storage_offload(
-                company_board_registry,
-                company_board_registry.search_monitored_jobs,
-                **search_kwargs,
-            )
-            listings = self._filter_by_relevance(
-                params.job_title, listings, parsed_loc=parsed_loc
-            )[:requested_limit]
+            raw_listings = await call_storage_offload(company_board_registry, company_board_registry.search_monitored_jobs, **search_kwargs)
+            ranked = self._filter_by_relevance(params.job_title, raw_listings, parsed_loc=parsed_loc)
+            # Preserve multilingual/typo fallback matches already scored inside search_monitored_jobs
+            listings = (ranked if ranked else raw_listings)[:requested_limit]
             return ("monitored_store", listings, False)
         except (asyncio.CancelledError, SafetyError):
             raise

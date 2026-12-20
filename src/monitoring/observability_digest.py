@@ -166,7 +166,7 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "month_cap_usd": spend["month_cap_usd"],
         "day_gemini_spend_usd": spend["day_spent_usd"],
         "day_cap_usd": spend["day_cap_usd"],
-        "thoughts_token_count": 0,  # Hard-enforced == 0 by ThinkingBudgetViolationError
+        "thoughts_token_count": int(spend.get("month_thoughts_tokens", 0)),
         "publish_gate_rejections": publish_gate_rejections,
         "ghost_risk_count": ghost_risk_count,
         "open_reports_count": open_reports_count,

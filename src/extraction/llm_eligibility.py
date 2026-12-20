@@ -23,6 +23,7 @@ from src.core.models import (
     ApplicantEligibilityAssessment,
     JobEligibility,
     JobListing,
+    JobSalary,
 )
 from src.core.settings import settings
 from src.extraction.eligibility_extractor import (
@@ -226,7 +227,20 @@ def _norm(text: str) -> str:
 
 
 def _strip_html(text: str) -> str:
-    return re.sub(r"<[^>]+>", " ", text or "")
+    cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text or "", flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<!--.*?-->", " ", cleaned, flags=re.DOTALL)
+    return re.sub(r"<[^>]+>", " ", cleaned)
+
+
+def _has_native_salary(salary: JobSalary | str | None) -> bool:
+    """Return True when a JobListing already has a non-empty native salary (string or JobSalary)."""
+    if salary is None:
+        return False
+    if isinstance(salary, str):
+        return bool(salary.strip())
+    if isinstance(salary, JobSalary):
+        return salary.minimum is not None or salary.maximum is not None
+    return bool(str(salary).strip())
 
 
 def strip_eeo_boilerplate(text: str) -> str:
@@ -392,18 +406,26 @@ def _passes_positive_quote_and_negation_guard(
     haystack_norm: str,
     *,
     negation_window: int = NEGATION_WINDOW_CHARS,
+    trailing_window: int = 45,
 ) -> bool:
-    """Verify verbatim quote AND ensure no negation term precedes the match within 60 chars."""
+    """Verify verbatim quote AND ensure no negation term precedes or immediately follows the match."""
     ok, positions = _quote_exists_verbatim(quote, haystack_norm)
     if not ok or not quote:
         return False
-    if _HEDGE_RE.search(quote) or _POSITIVE_CLAIM_NEGATION_RE.search(quote):
+    quote_norm = _norm(quote)
+    if _HEDGE_RE.search(quote_norm) or _POSITIVE_CLAIM_NEGATION_RE.search(quote_norm):
         return False
+    needle_len = len(quote_norm)
     for pos in positions:
         prefix = haystack_norm[max(0, pos - negation_window) : pos]
-        if not _POSITIVE_CLAIM_NEGATION_RE.search(prefix):
-            return True
-    return False
+        if _POSITIVE_CLAIM_NEGATION_RE.search(prefix):
+            return False
+        raw_suffix = haystack_norm[pos + needle_len : pos + needle_len + trailing_window]
+        # Stop trailing scan at sentence boundary so the next sentence's negation doesn't false-trigger.
+        sentence_suffix = re.split(r"[.!?\n]", raw_suffix, maxsplit=1)[0]
+        if _POSITIVE_CLAIM_NEGATION_RE.search(sentence_suffix):
+            return False
+    return True
 
 
 def verify_answer(raw: dict[str, Any], job: JobListing) -> dict[str, Any]:
@@ -501,13 +523,13 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
 
     elig_quote = quotes.get("eligibility", "")
     elig_quote_valid, _ = _quote_exists_verbatim(elig_quote, haystack)
-    elig_quote_unhedged = elig_quote_valid and not _HEDGE_RE.search(elig_quote)
+    elig_quote_unhedged = elig_quote_valid and not _HEDGE_RE.search(_norm(elig_quote))
 
     # Contradiction or missing evidence -> fail closed to unknown (ADR 0001)
     if set(allowed_cc) & set(excluded_cc) or not elig_quote_unhedged or confidence == "low":
         allowed_cc = []
         allowed_regions = []
-        if not elig_quote_valid:
+        if not elig_quote_valid or confidence == "low":
             excluded_cc = []
 
     is_global_remote: bool | None = raw.get("is_global_remote") if isinstance(raw.get("is_global_remote"), bool) else None
@@ -520,12 +542,15 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
     visa_sponsorship = str(raw.get("visa_sponsorship") or "unknown").lower()
     if visa_sponsorship not in ALLOWED_VISA_STATES:
         visa_sponsorship = "unknown"
-    visa_quote = quotes.get("visa_sponsorship") or elig_quote
+    raw_visa_quote = quotes.get("visa_sponsorship") or ""
     if visa_sponsorship == "available":
-        if not _passes_positive_quote_and_negation_guard(visa_quote, haystack):
+        effective_visa_quote = raw_visa_quote or (
+            elig_quote if re.search(r"\b(?:visa|sponsor)", _norm(elig_quote)) else ""
+        )
+        if not _passes_positive_quote_and_negation_guard(effective_visa_quote, haystack):
             visa_sponsorship = "unknown"
     elif visa_sponsorship == "unavailable":
-        v_ok, _ = _quote_exists_verbatim(visa_quote, haystack)
+        v_ok, _ = _quote_exists_verbatim(raw_visa_quote or elig_quote, haystack)
         if not v_ok:
             visa_sponsorship = "unknown"
 
@@ -565,7 +590,7 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
     # Ground-truth protection: accept LLM salary ONLY if native job.salary is absent AND quote verifies
     verified_salary: dict[str, Any] | None = None
     raw_salary = raw.get("salary")
-    if not (job.salary and job.salary.strip()) and isinstance(raw_salary, dict):
+    if not _has_native_salary(job.salary) and isinstance(raw_salary, dict):
         sal_quote = quotes.get("salary", "")
         sal_ok, _ = _quote_exists_verbatim(sal_quote, haystack)
         if sal_ok:
@@ -628,36 +653,42 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
 
 
 def apply_facts(job: JobListing, facts: dict[str, Any], fp: str) -> JobEligibility:
-    """Merge a verified (or unstated) result into the job's eligibility without losing other facts."""
+    """Merge verified universal facts into the job's eligibility without corrupting field types or dropping metadata."""
     base = job.eligibility or JobEligibility(classification="unknown")
-    if facts.get("scope") in (None, "unstated"):
-        return base.model_copy(update={"llm_checked_fp": fp, "classification": base.classification or "unknown"})
+    scope = facts.get("scope")
+    update: dict[str, Any] = {"llm_checked_fp": fp}
 
-    update: dict[str, Any] = {
-        "source": "llm:gemini",
-        "confidence": 0.9 if facts.get("confidence", "high") == "high" else 0.75,
-        "evidence_excerpt": facts.get("evidence") or "",
-        "llm_checked_fp": fp,
-        "llm_verified": True,
-    }
-    if facts["scope"] == "worldwide":
-        update["global_remote_explicit"] = True
-    elif facts["scope"] == "countries":
-        codes = facts.get("countries") or facts.get("allowed_country_codes") or []
-        update["allowed_country_codes"] = codes
-        update["allowed_residence_countries"] = [country_name_for_code(c) or c for c in codes]
-        update["residence_restriction_confirmed"] = True
-        update["global_remote_explicit"] = False
-    else:
-        regions = facts.get("regions") or facts.get("allowed_regions") or []
-        update["allowed_regions"] = regions
-        update["residence_restriction_confirmed"] = True
-        update["pan_regional_remote_confirmed"] = bool(facts.get("open_across_region"))
-        update["global_remote_explicit"] = False
+    if scope not in (None, "unstated"):
+        update.update({
+            "source": "llm:gemini",
+            "confidence": 0.9 if facts.get("confidence", "high") == "high" else 0.75,
+            "evidence_excerpt": facts.get("evidence") or "",
+            "llm_verified": True,
+        })
+        if scope == "worldwide":
+            update["global_remote_explicit"] = True
+        elif scope == "countries":
+            codes = facts.get("countries") or facts.get("allowed_country_codes") or []
+            update["allowed_country_codes"] = codes
+            update["allowed_residence_countries"] = [country_name_for_code(c) or c for c in codes]
+            update["residence_restriction_confirmed"] = True
+            update["global_remote_explicit"] = False
+        else:
+            regions = facts.get("regions") or facts.get("allowed_regions") or []
+            update["allowed_regions"] = regions
+            update["residence_restriction_confirmed"] = True
+            update["pan_regional_remote_confirmed"] = bool(facts.get("open_across_region"))
+            update["global_remote_explicit"] = False
+
     excluded = facts.get("excluded") or facts.get("excluded_country_codes") or []
     if excluded:
         update["excluded_country_codes"] = excluded
         update["excluded_residence_countries"] = [country_name_for_code(c) or c for c in excluded]
+
+    phys_cc = facts.get("physical_country_code")
+    if phys_cc and not base.physical_location_country_code:
+        update["physical_location_country_code"] = phys_cc
+        update["physical_location_country"] = country_name_for_code(phys_cc) or phys_cc
 
     visa = facts.get("visa_sponsorship")
     if visa == "available":
@@ -670,39 +701,93 @@ def apply_facts(job: JobListing, facts: dict[str, Any], fp: str) -> JobEligibili
             country_name_for_code(c) or c for c in facts["citizenship_required_codes"]
         ]
     if facts.get("work_auth_required_codes"):
-        update["work_authorization_required"] = True
+        update["work_authorization_required"] = [
+            country_name_for_code(c) or c for c in facts["work_auth_required_codes"]
+        ]
     if facts.get("security_clearance_required") is True:
-        update["security_clearance_required"] = True
+        update["security_clearance_required"] = "Security clearance required"
     if facts.get("relocation_assistance") is not None:
-        update["relocation_available"] = bool(facts["relocation_assistance"])
+        update["relocation_assistance"] = bool(facts["relocation_assistance"])
     if facts.get("timezone_requirements"):
-        update["timezone_requirement"] = facts["timezone_requirements"]
+        update["timezone_requirements"] = facts["timezone_requirements"]
+
+    # Universal non-eligibility metadata stored via JobEligibility extra="allow"
+    for extra_key in (
+        "category",
+        "seniority",
+        "onsite_days_per_week",
+        "languages_required",
+        "closing_date",
+        "is_spam_or_multi_job_digest",
+    ):
+        val = facts.get(extra_key)
+        if val is not None and val != [] and val != "unknown":
+            update[extra_key] = val
 
     elig = base.model_copy(update=update)
-    elig.classification = _determine_classification(
-        global_remote_explicit=elig.global_remote_explicit,
-        allowed_codes=elig.allowed_country_codes,
-        allowed_regions=elig.allowed_regions,
-        work_model=job.work_model,
-        physical_country=elig.physical_location_country,
-        work_auth=elig.work_authorization_required,
-        citizenship=elig.citizenship_requirements,
-        clearance=elig.security_clearance_required,
-        visa_status=elig.visa_sponsorship_status,
-    )
-    elig.objective_scope_label = build_objective_scope_label(
-        elig, work_model=job.work_model, location=job.location
-    )
-    ng = evaluate_eligibility_for_country(
-        elig, "NG", work_model=job.work_model, location=job.location, provider=job.provider
-    )
-    elig.nigeria_eligible = True if ng.status == "eligible" else (False if ng.status == "restricted" else None)
-    elig.nigeria_eligibility_reason = ng.reason
+    if scope not in (None, "unstated") or any(
+        k in update
+        for k in (
+            "visa_sponsorship_status",
+            "citizenship_requirements",
+            "work_authorization_required",
+            "security_clearance_required",
+        )
+    ):
+        elig.classification = _determine_classification(
+            global_remote_explicit=elig.global_remote_explicit,
+            allowed_codes=elig.allowed_country_codes,
+            allowed_regions=elig.allowed_regions,
+            work_model=job.work_model,
+            physical_country=elig.physical_location_country,
+            work_auth=elig.work_authorization_required,
+            citizenship=elig.citizenship_requirements,
+            clearance=elig.security_clearance_required,
+            visa_status=elig.visa_sponsorship_status,
+        )
+        elig.objective_scope_label = build_objective_scope_label(
+            elig, work_model=job.work_model, location=job.location
+        )
+        ng = evaluate_eligibility_for_country(
+            elig, "NG", work_model=job.work_model, location=job.location, provider=job.provider
+        )
+        elig.nigeria_eligible = True if ng.status == "eligible" else (False if ng.status == "restricted" else None)
+        elig.nigeria_eligibility_reason = ng.reason
+    else:
+        elig.classification = elig.classification or "unknown"
     return elig
 
 
 def apply_single_job_facts(job: JobListing, facts: dict[str, Any], content_hash: str) -> JobEligibility:
-    """Apply verified single-job universal facts to a JobListing's eligibility without overwriting ground truth."""
+    """Apply verified single-job universal facts to a JobListing without overwriting native ground truth."""
+    # Backfill missing work_model / employment_type / salary ONLY when native ATS ground truth is absent.
+    llm_wm = facts.get("work_model")
+    if llm_wm in {"remote", "hybrid", "onsite"} and not (job.work_model and job.work_model not in ("", "unknown")):
+        job.work_model = llm_wm
+    llm_emp = facts.get("employment_type")
+    if llm_emp in {"full_time", "part_time", "contract", "internship", "temporary"} and not (
+        job.employment_type and job.employment_type not in ("", "unknown")
+    ):
+        job.employment_type = llm_emp
+    llm_sal = facts.get("salary")
+    if not _has_native_salary(job.salary) and isinstance(llm_sal, dict):
+        s_min = llm_sal.get("min")
+        s_max = llm_sal.get("max")
+        lo = int(round(float(s_min))) if isinstance(s_min, (int, float)) and s_min >= 0 else None
+        hi = int(round(float(s_max))) if isinstance(s_max, (int, float)) and s_max >= 0 else None
+        if lo is not None and hi is not None and lo > hi:
+            lo, hi = hi, lo
+        if lo is not None or hi is not None:
+            try:
+                job.salary = JobSalary(
+                    minimum=lo,
+                    maximum=hi,
+                    currency=llm_sal.get("currency"),
+                    period=llm_sal.get("period") or "year",
+                    source="llm:gemini",
+                )
+            except ValueError:
+                pass
     return apply_facts(job, facts, content_hash[:32])
 
 
@@ -721,12 +806,12 @@ def _wrap_untrusted_job_posting(raw_json_str: str) -> str:
 def _thinking_config_for_model(model_name: str | None) -> dict[str, Any]:
     """Return the lowest-cost zero-thinking config supported by ``model_name``.
 
-    Gemini 3.5+ models reject ``thinkingBudget: 0`` with HTTP 400 and instead require
-    ``thinkingLevel: "minimal"`` (verified live to return ``thoughtsTokenCount == 0``).
-    Gemini 2.x and 3.1 models accept ``thinkingBudget: 0``.
+    Gemini 3.x models (including 3.1-flash-lite and 3.5-flash-lite) require
+    ``thinkingLevel: "minimal"`` rather than ``thinkingBudget: 0``.
+    Gemini 2.x models accept ``thinkingBudget: 0``.
     """
     m = (model_name or settings.gemini_model or "").strip().lower()
-    if any(tag in m for tag in ("gemini-3.5", "gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-3-")):
+    if "gemini-3" in m:
         return {"thinkingLevel": "minimal"}
     return {"thinkingBudget": 0}
 
@@ -739,7 +824,7 @@ def build_single_job_request_body(job: JobListing, *, model: str | None = None) 
         "company": job.company or "",
         "location": job.location or "",
         "work_model_hint": job.work_model or "",
-        "native_salary_present": bool(job.salary and job.salary.strip()),
+        "native_salary_present": _has_native_salary(job.salary),
         "description": clean_desc,
     }
     wrapped = _wrap_untrusted_job_posting(json.dumps(payload, ensure_ascii=False))
@@ -816,13 +901,14 @@ async def classify_batch(
     if not items or not settings.gemini_api_key:
         return {}
     jobs_payload = [{"id": jid, "text": build_slice(job)} for jid, job in items]
+    wrapped_batch = _wrap_untrusted_job_posting(json.dumps(jobs_payload, ensure_ascii=False))
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": json.dumps(jobs_payload, ensure_ascii=False)}]}],
+        "contents": [{"role": "user", "parts": [{"text": wrapped_batch}]}],
         "generationConfig": {
             "temperature": 0.0,
             "maxOutputTokens": 4096,
-            "thinkingConfig": {"thinkingBudget": 0},
+            "thinkingConfig": _thinking_config_for_model(settings.gemini_model),
             "responseMimeType": "application/json",
             "responseSchema": _RESPONSE_SCHEMA,
         },

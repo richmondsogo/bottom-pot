@@ -17,10 +17,26 @@ from src.core.settings import settings
 
 MICROUSD_PER_USD = 1_000_000
 
-# Conservative Gemini Flash-Lite paid rates (USD per 1M tokens) so estimates never undercount.
-FAST_LANE_INPUT_USD_PER_1M = 0.10
-FAST_LANE_OUTPUT_USD_PER_1M = 0.40
+# Conservative per-model Gemini Flash-Lite paid rates (USD per 1M input/output tokens)
+# so budget ledger estimates never undercount real spend.
+FAST_LANE_INPUT_USD_PER_1M = 0.30
+FAST_LANE_OUTPUT_USD_PER_1M = 2.50
 BULK_LANE_DISCOUNT = 0.50
+
+_MODEL_RATES_USD_PER_1M: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("gemini-3.5-flash-lite", (0.30, 2.50)),
+    ("gemini-3.1-flash-lite", (0.25, 1.50)),
+    ("gemini-2.5-flash-lite", (0.10, 0.40)),
+)
+
+
+def _rates_for_model(model: str | None) -> tuple[float, float]:
+    m = (model or settings.gemini_model or "").strip().lower()
+    for prefix, rates in _MODEL_RATES_USD_PER_1M:
+        if prefix in m:
+            return rates
+    return FAST_LANE_INPUT_USD_PER_1M, FAST_LANE_OUTPUT_USD_PER_1M
+
 
 _CREATE_LEDGER_SQL = (
     "CREATE TABLE IF NOT EXISTS eligibility_spend_ledger ("
@@ -30,6 +46,7 @@ _CREATE_LEDGER_SQL = (
     "reserved_microusd BIGINT NOT NULL DEFAULT 0, "
     "input_tokens BIGINT NOT NULL DEFAULT 0, "
     "output_tokens BIGINT NOT NULL DEFAULT 0, "
+    "thoughts_tokens BIGINT NOT NULL DEFAULT 0, "
     "request_count BIGINT NOT NULL DEFAULT 0, "
     "updated_at DOUBLE PRECISION NOT NULL, "
     "PRIMARY KEY (period_type, period_key))"
@@ -54,6 +71,17 @@ class BudgetExhaustedError(RuntimeError):
 def ensure_budget_tables(conn: Any) -> None:
     conn.execute(_CREATE_LEDGER_SQL)
     conn.execute(_CREATE_RESERVATIONS_SQL)
+    # Additive migration for pre-existing tables without thoughts_tokens
+    if getattr(conn, "is_postgres", False):
+        conn.execute(
+            "ALTER TABLE eligibility_spend_ledger ADD COLUMN IF NOT EXISTS thoughts_tokens BIGINT NOT NULL DEFAULT 0"
+        )
+    else:
+        cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(eligibility_spend_ledger)").fetchall()}
+        if "thoughts_tokens" not in cols:
+            conn.execute(
+                "ALTER TABLE eligibility_spend_ledger ADD COLUMN thoughts_tokens BIGINT NOT NULL DEFAULT 0"
+            )
     conn.commit()
 
 
@@ -73,14 +101,16 @@ def compute_usage_microusd(
     input_tokens: int,
     output_tokens: int,
     lane: str = "fast",
+    model: str | None = None,
 ) -> int:
-    """Compute exact integer micro-USD cost from token counts and lane pricing."""
+    """Compute exact integer micro-USD cost from token counts, model rates, and lane pricing."""
     in_tok = max(0, int(input_tokens))
     out_tok = max(0, int(output_tokens))
+    in_rate, out_rate = _rates_for_model(model)
     mult = BULK_LANE_DISCOUNT if lane == "bulk" else 1.0
     usd = (
-        (in_tok / 1_000_000.0) * FAST_LANE_INPUT_USD_PER_1M
-        + (out_tok / 1_000_000.0) * FAST_LANE_OUTPUT_USD_PER_1M
+        (in_tok / 1_000_000.0) * in_rate
+        + (out_tok / 1_000_000.0) * out_rate
     ) * mult
     return max(1, math.ceil(usd * MICROUSD_PER_USD)) if (in_tok + out_tok) > 0 else 0
 
@@ -90,6 +120,7 @@ def estimate_single_job_microusd(
     input_chars: int,
     max_output_tokens: int = 1024,
     lane: str = "fast",
+    model: str | None = None,
 ) -> int:
     """Conservative worst-case pre-flight cost estimate for one single-job Gemini call."""
     # ~3.5 chars/token plus ~350 tokens system instruction & schema overhead
@@ -98,26 +129,30 @@ def estimate_single_job_microusd(
         input_tokens=est_input_tokens,
         output_tokens=max(128, int(max_output_tokens)),
         lane=lane,
+        model=model,
     )
 
 
-def _ensure_period_row(conn: Any, period_type: str, period_key: str, now: float) -> tuple[int, int]:
+def _ensure_period_row(
+    conn: Any, period_type: str, period_key: str, now: float, *, lock: bool = False
+) -> tuple[int, int]:
+    suffix = " FOR UPDATE" if (lock and getattr(conn, "is_postgres", False)) else ""
     row = conn.execute(
         "SELECT spent_microusd, reserved_microusd FROM eligibility_spend_ledger "
-        "WHERE period_type = ? AND period_key = ?",
+        f"WHERE period_type = ? AND period_key = ?{suffix}",
         (period_type, period_key),
     ).fetchone()
     if row is None:
         conn.execute(
             "INSERT INTO eligibility_spend_ledger "
-            "(period_type, period_key, spent_microusd, reserved_microusd, input_tokens, output_tokens, request_count, updated_at) "
-            "VALUES (?, ?, 0, 0, 0, 0, 0, ?) "
+            "(period_type, period_key, spent_microusd, reserved_microusd, input_tokens, output_tokens, thoughts_tokens, request_count, updated_at) "
+            "VALUES (?, ?, 0, 0, 0, 0, 0, 0, ?) "
             "ON CONFLICT(period_type, period_key) DO NOTHING",
             (period_type, period_key, now),
         )
         row = conn.execute(
             "SELECT spent_microusd, reserved_microusd FROM eligibility_spend_ledger "
-            "WHERE period_type = ? AND period_key = ?",
+            f"WHERE period_type = ? AND period_key = ?{suffix}",
             (period_type, period_key),
         ).fetchone()
     return int(row[0] or 0), int(row[1] or 0)
@@ -175,8 +210,8 @@ def reserve_budget(
         raise BudgetExhaustedError("daily budget throttle is zero or disabled")
 
     month_key, day_key = _period_keys(ts)
-    m_spent, m_res = _ensure_period_row(conn, "month", month_key, ts)
-    d_spent, d_res = _ensure_period_row(conn, "day", day_key, ts)
+    m_spent, m_res = _ensure_period_row(conn, "month", month_key, ts, lock=True)
+    d_spent, d_res = _ensure_period_row(conn, "day", day_key, ts, lock=True)
 
     if (m_spent + m_res + est) > m_cap:
         raise BudgetExhaustedError(
@@ -212,22 +247,24 @@ def reconcile_budget(
     actual_microusd: int,
     input_tokens: int = 0,
     output_tokens: int = 0,
+    thoughts_tokens: int = 0,
     now: float | None = None,
 ) -> None:
-    """Release reservation and commit actual billed micro-USD & token counters."""
+    """Release reservation and commit actual billed micro-USD & token counters (even if TTL expired)."""
     ts = time.time() if now is None else float(now)
     row = conn.execute(
         "SELECT month_key, day_key, amount_microusd, status "
         "FROM eligibility_budget_reservations WHERE reservation_id = ?",
         (reservation_id,),
     ).fetchone()
-    if row is None or row[3] != "active":
+    if row is None or row[3] in ("reconciled", "released"):
         return
-    month_key, day_key, reserved_amt, _ = row
-    reserved = max(0, int(reserved_amt or 0))
+    month_key, day_key, reserved_amt, res_status = row
+    reserved = max(0, int(reserved_amt or 0)) if res_status == "active" else 0
     actual = max(0, int(actual_microusd))
     in_tok = max(0, int(input_tokens))
     out_tok = max(0, int(output_tokens))
+    th_tok = max(0, int(thoughts_tokens))
 
     conn.execute(
         "UPDATE eligibility_budget_reservations SET status = 'reconciled' WHERE reservation_id = ?",
@@ -240,10 +277,11 @@ def reconcile_budget(
             "reserved_microusd = CASE WHEN reserved_microusd >= ? THEN reserved_microusd - ? ELSE 0 END, "
             "input_tokens = input_tokens + ?, "
             "output_tokens = output_tokens + ?, "
+            "thoughts_tokens = thoughts_tokens + ?, "
             "request_count = request_count + 1, "
             "updated_at = ? "
             "WHERE period_type = ? AND period_key = ?",
-            (actual, reserved, reserved, in_tok, out_tok, ts, ptype, pkey),
+            (actual, reserved, reserved, in_tok, out_tok, th_tok, ts, ptype, pkey),
         )
     conn.commit()
 
@@ -281,6 +319,11 @@ def get_spend_summary(conn: Any, *, now: float | None = None) -> dict[str, Any]:
     month_key, day_key = _period_keys(ts)
     m_spent, m_res = _ensure_period_row(conn, "month", month_key, ts)
     d_spent, d_res = _ensure_period_row(conn, "day", day_key, ts)
+    th_row = conn.execute(
+        "SELECT thoughts_tokens FROM eligibility_spend_ledger WHERE period_type = 'month' AND period_key = ?",
+        (month_key,),
+    ).fetchone()
+    m_thoughts = int(th_row[0] or 0) if th_row else 0
     conn.commit()
     return {
         "month_key": month_key,
@@ -288,6 +331,7 @@ def get_spend_summary(conn: Any, *, now: float | None = None) -> dict[str, Any]:
         "month_spent_microusd": m_spent,
         "month_reserved_microusd": m_res,
         "month_spent_usd": round(m_spent / MICROUSD_PER_USD, 6),
+        "month_thoughts_tokens": m_thoughts,
         "day_spent_microusd": d_spent,
         "day_reserved_microusd": d_res,
         "day_spent_usd": round(d_spent / MICROUSD_PER_USD, 6),

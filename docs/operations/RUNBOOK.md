@@ -413,7 +413,7 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 ## 13. Observability, Dead-Man's Switch & User QA Loop
 
-- **Uptime probe (`/api/health`):** Public `GET /api/health` currently returns lightweight application liveness (`200 OK`, mirroring `GET /health`); adding a Neon DB connectivity probe (`503` on outage) is tracked in follow-up hardening.
+- **Uptime probe (`/api/health`):** Public `GET /api/health` executes a lightweight `SELECT 1` DB connectivity probe (`200 OK` with `{"status": "ok", "db": "ok"}` when healthy, `503 Service Unavailable` when the database is unreachable); `GET /health` remains a fast app-only liveness check.
 - **Daily digest & failure alerts:** [`.github/workflows/daily-health-digest.yml`](../../.github/workflows/daily-health-digest.yml) calls `POST /api/cron/health-digest` once daily at `07:37 UTC` (`37 7 * * *`) and posts summaries to `DISCORD_WEBHOOK_URL` or `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`. Reports active jobs per source, 0-job scraper alarms, hydration %, MTD Gemini spend, publish-gate rejections, ghost-job count, and open user reports.
 - **User QA Loop (`job_reports`):** `POST /api/reports` records listing issue reports. Once **2 independent reporters** flag the same listing, it transitions to `flagged_review` until an administrator resolves it via `/admin` (`Confirm & Hide` feeds `GET /api/admin/reports/export-eval`; `Dismiss & Restore` returns it to live search).
 

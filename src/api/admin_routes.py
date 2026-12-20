@@ -134,10 +134,25 @@ def _require_admin(request: Request) -> None:
 
 @router.get("/api/health")
 async def api_health():
-    """Lightweight public health endpoint for Better Stack / UptimeRobot."""
-    from src.api import main as api_main
+    """Public health & DB connectivity probe for Better Stack / UptimeRobot."""
+    from fastapi.responses import JSONResponse
 
-    return await api_main.health()
+    from src.storage.db_conn import DB_ERRORS
+
+    registry = _get_registry()
+
+    def _probe() -> bool:
+        try:
+            with registry._get_connection() as conn:
+                conn.execute("SELECT 1").fetchone()
+            return True
+        except DB_ERRORS:
+            return False
+
+    db_ok = await call_storage_offload(registry, _probe)
+    if not db_ok:
+        return JSONResponse(status_code=503, content={"status": "degraded", "db": "unavailable"})
+    return {"status": "ok", "db": "ok"}
 
 
 @router.get("/takedown")
@@ -398,7 +413,13 @@ async def admin_trigger_enrich(request: Request):
     from src.monitoring.eligibility_enricher import run_enrichment
 
     registry = _get_registry()
-    stats = await run_enrichment(registry)
+    holder_id = f"admin-enrich-{secrets.token_hex(4)}"
+    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0):
+        return {"ok": True, "skipped": "lease_busy"}
+    try:
+        stats = await run_enrichment(registry)
+    finally:
+        registry.release_lease("eligibility_enricher", holder_id)
     return {"ok": True, **stats}
 
 

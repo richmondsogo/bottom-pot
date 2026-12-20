@@ -228,15 +228,23 @@ def set_company_blocked(conn: Any, slug: str, *, blocked: bool = True, now: floa
             "UPDATE companies SET is_blocked = ?, updated_at = ? WHERE slug = ?",
             (flag, ts, clean),
         )
-    if blocked:
+    # Match both exact company_slug and normalized company_name variants (e.g. underscore/space vs hyphen)
+    rows = conn.execute(
+        "SELECT job_id, company_slug, company_name FROM monitored_jobs WHERE status = ?",
+        ("active" if blocked else "blocked",),
+    ).fetchall()
+    matching_ids = [
+        str(r[0])
+        for r in rows
+        if normalize_company_slug(r[1] or r[2]) == clean or normalize_company_slug(r[2]) == clean
+    ]
+    new_status = "blocked" if blocked else "active"
+    for start in range(0, len(matching_ids), 200):
+        chunk = matching_ids[start : start + 200]
+        marks = ",".join("?" for _ in chunk)
         conn.execute(
-            "UPDATE monitored_jobs SET status = 'blocked' WHERE LOWER(company_slug) = ? AND status = 'active'",
-            (clean,),
-        )
-    else:
-        conn.execute(
-            "UPDATE monitored_jobs SET status = 'active' WHERE LOWER(company_slug) = ? AND status = 'blocked'",
-            (clean,),
+            f"UPDATE monitored_jobs SET status = ? WHERE job_id IN ({marks})",
+            (new_status, *chunk),
         )
     conn.commit()
     return True
