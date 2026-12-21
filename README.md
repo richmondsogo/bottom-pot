@@ -41,7 +41,7 @@ See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full sour
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS (`frontend/`)
 - **Backend:** FastAPI, Python 3.12, Server-Sent Events streaming (`src/`, `api/index.py`)
-- **Storage:** Neon PostgreSQL (`tsvector` + GIN) in production; SQLite FTS5 locally
+- **Storage:** Neon PostgreSQL (weighted `tsvector` + `pg_trgm` + `unaccent` GIN) in production; SQLite FTS5 locally
 - **Deployment:** Single Vercel project serving both the SPA and FastAPI serverless API, with scheduled GitHub Actions for board polling and eligibility enrichment
 
 For module layout and architecture decisions, see [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/README.md`](docs/adr/README.md).

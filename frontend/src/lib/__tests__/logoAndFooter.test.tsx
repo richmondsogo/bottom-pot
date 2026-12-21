@@ -66,7 +66,9 @@ describe('Brandmarks, Multi-Page Header, and Editorial 3-Column Footer', () => {
     const loginHtml = renderToStaticMarkup(<AdminLogin onLoginSuccess={() => {}} />);
     expect(loginHtml).toContain('viewBox="20 52 216 152"');
     expect(loginHtml).toContain('role="img"');
-    expect(loginHtml).toContain('ADMIN');
+    expect(loginHtml).toContain('Admin sign in');
+    expect(loginHtml).toContain('Sign in');
+    expect(loginHtml).not.toContain('>ADMIN<');
     expect(loginHtml).not.toContain('>BP<');
   });
 

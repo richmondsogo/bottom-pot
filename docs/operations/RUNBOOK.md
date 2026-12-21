@@ -210,10 +210,10 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `RECRUITEE_BOARD_MAX_RESPONSE_BYTES` | `16777216` (`16 MiB`) | *Omitted* | Byte limit for Recruitee `/api/offers/` full-board snapshots |
 | `PINPOINT_BOARD_MAX_RESPONSE_BYTES` | `3145728` (`3 MiB`) | *Omitted* | Byte limit for Pinpoint `/postings.json` board feeds |
 | `RATE_LIMIT_PER_HOUR` | `20` | `20` | Legacy global per-IP hourly limit |
-| `RATE_LIMIT_SEARCH` | `"20/hour"` | `20/hour` | `slowapi` rate limit for `GET /search` & `/api/search` |
+| `RATE_LIMIT_SEARCH` | `"20/hour"` | `20/hour` | `slowapi` rate limit for `GET /search`, `/api/search`, and `/api/search/cards` |
 | `RATE_LIMIT_SUBSCRIBE` | `"10/hour"` | `10/hour` | `slowapi` rate limit for `POST /subscribe`, `/api/subscriptions/unsubscribe`, and `/api/subscriptions/delete` |
 | `RATE_LIMIT_REPORTS` | `"10/hour"` | `10/hour` | `slowapi` rate limit for `POST /api/reports` |
-| `RATE_LIMIT_ELIGIBILITY` | `"60/minute"` | `60/minute` | `slowapi` rate limit for `POST /api/eligibility/evaluate` |
+| `RATE_LIMIT_ELIGIBILITY` | `"60/minute"` | `60/minute` | `slowapi` rate limit for `POST /api/eligibility/evaluate` and `GET /api/jobs/{job_id}` |
 | `RATE_LIMIT_ADMIN_LOGIN` | `"5/minute"` | `5/minute` | `slowapi` rate limit for `POST /api/admin/login` |
 | `TRUST_PROXY_HEADERS` | `False` | `false` | Honor `X-Forwarded-For` / proxy headers for rate limiting (also enabled when `VERCEL` is set) |
 | `CORS_ALLOW_ORIGINS` | `"http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"` | Same | Comma-separated allowed browser origins for CORS |
@@ -222,7 +222,20 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `ADMIN_COOKIE_NAME` | `"bp_admin_session"` | *Omitted* | Cookie name for admin HMAC session token |
 | `ADMIN_COOKIE_SAMESITE` | `"lax"` | `lax` | Cookie `SameSite` policy (`"none"` for cross-origin HTTPS deployments) |
 | `ADMIN_COOKIE_MAX_AGE_SECONDS` | `604800` (`7d`) | *Omitted* | Admin session cookie lifetime in seconds |
-| `CRON_SECRET` | `""` | `""` | Bearer secret protecting `GET`/`POST /api/cron/monitor` |
+| `CRON_SECRET` | `""` | `""` | Bearer secret protecting `/api/cron/monitor`, `/api/cron/enrich-eligibility`, `/api/cron/sync-fx`, and `/api/cron/health-digest` |
+| `GEMINI_API_KEY` | `""` | `""` | Background Gemini Flash-Lite API key (unset skips LLM calls cleanly) |
+| `GEMINI_MODEL` | `"gemini-3.5-flash-lite"` | Commented | Primary Gemini model for background eligibility verification |
+| `GEMINI_FALLBACK_MODELS` | `"gemini-3.1-flash-lite"` | Commented | Comma-separated fallback Gemini models on Free Tier `429`/`503` |
+| `GEMINI_FREE_TIER_MODE` | `False` | Commented | Enables paced `$0` Free Tier mode (`GEMINI_FREE_CALL_INTERVAL_SECONDS=7.0`, `GEMINI_FREE_MAX_CALLS_PER_RUN=30`) |
+| `GEMINI_MONTHLY_BUDGET_USD` / `GEMINI_DAILY_BUDGET_USD` | `8.00` / `0.26` | Commented | Internal Postgres spend-ledger hard halt (`$8.00/mo`) and daily throttle (`$0.26/day`) |
+| `GEMINI_BATCH_STALE_HOURS` / `GEMINI_FAST_LANE_CIRCUIT_THRESHOLD` | `48` / `5` | Commented | Batch reaper timeout (`48h`) and Fast Lane consecutive `503` circuit-breaker threshold (`5`) |
+| `ENFORCE_HARD_PUBLISH_GATE` | `False` | Commented | When `true`, filters unverified/stub/spam rows out of public search |
+| `JOBBERMAN_ENABLED`, `UNIVERSAL_FEEDS_ENABLED`, `SIMPLIFY_JOBS_ENABLED`, `STAPPLY_PARQUET_ENABLED` | `True` | Commented | Feature toggles for Stage 2 & Stage 4 background connectors |
+| `NEON_UNSEEN_JOB_RETENTION_DAYS` / `NEON_RSS_TTL_DAYS` | `7` / `21` | Commented | Daily dead-job pruning thresholds for Neon Free Tier storage hygiene |
+| `GOOGLE_INDEXING_ACCESS_TOKEN`, `GOOGLE_INDEXING_DAILY_LIMIT`, `INDEXNOW_KEY` | `""` / `200` / `""` | Commented | Optional push-indexing credentials for Google Indexing API and IndexNow |
+| `BLOCK_AI_TRAINING_CRAWLERS` | `False` | Commented | When `true`, `robots.txt` disallows training-only crawlers (`GPTBot`, `CCBot`) |
+| `SITE_SAME_AS_URLS` | `""` | Commented | Comma-separated canonical `sameAs` links for homepage `Organization` JSON-LD |
+| `DISCORD_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | `""` | Commented | Optional observability digest and dead-man's-switch alert webhooks |
 | `LOG_LEVEL` | `"INFO"` | `INFO` | Python logging level |
 
 ### Runtime & Safety Environment Flags (`os.environ`)
@@ -230,6 +243,7 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | Variable | Code Default | `.env.example` Default | Purpose |
 |---|---|---|---|
 | `POSTGRES_URL` | Unset | *Omitted* | Fallback PostgreSQL DSN checked by `src/storage/db_conn.py` after `DATABASE_URL` |
+| `SITE_URL` | Falls back to `VITE_SITE_URL` / `VERCEL_PROJECT_PRODUCTION_URL` | Commented (`# SITE_URL=`) | Canonical public origin for backend SSR HTML shells, sitemaps, `robots.txt`, and `llms.txt` |
 | `VERCEL` | Unset | *Omitted* | Disables in-process `BoardMonitor` startup and enables proxy client IP detection (`src/api/main.py`) |
 | `BOTTOM_POT_ALLOW_OPERATIONAL_DB` | Unset (deny) | *Omitted (forbidden in `.env`)* | Explicit process opt-in (`1`) permitting non-test runtime access to operational SQLite (`src/safety/db_safety.py`) |
 | `BOTTOM_POT_TEST_MODE` | Unset | *Omitted* | Forces disposable test-mode DB isolation (`src/safety/db_safety.py`, set by `scripts/verify.ps1`) |
@@ -245,7 +259,8 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `VITE_API_BASE_URL` | `""` (same-origin) | Commented (`# VITE_API_BASE_URL=`) in `frontend/.env.example` | Optional external backend origin for split-host SPA deploys (`frontend/src/lib/apiBase.ts`) |
 | `VITE_LOGO_DEV_TOKEN` | `""` | Commented (`# VITE_LOGO_DEV_TOKEN=pk_...`) in both | Optional domain-restricted publishable `pk_*` Logo.dev token (`frontend/src/lib/logo.ts`; never use `sk_*`) |
 | `VITE_REPORT_PROBLEM_URL` | Defaults to `mailto:<contactEmail>` (`reportLink.ts`) | Commented (`# VITE_REPORT_PROBLEM_URL=mailto:...`) in both | Optional `https://` or `mailto:` override for `"Report a problem with this listing"` (`frontend/src/lib/reportLink.ts`) |
-| `VITE_CONTACT_EMAIL` | `"richmondsogo@gmail.com"` (`DEFAULT_CONTACT_EMAIL`) | Commented (`# VITE_CONTACT_EMAIL=richmondsogo@gmail.com`) in `frontend/.env.example` | Optional override for public contact email on `/contact`, `/privacy`, `/terms`, and footer (`frontend/src/lib/contactConfig.ts`) |
+| `VITE_CONTACT_EMAIL` | `"richmondsogo@gmail.com"` (`DEFAULT_CONTACT_EMAIL`) | Commented (`# VITE_CONTACT_EMAIL=richmondsogo@gmail.com`) in both | Optional override for public contact email on `/contact`, `/takedown`, `/privacy`, `/terms`, and footer (`frontend/src/lib/contactConfig.ts`) |
+| `VITE_SITE_URL` | Falls back to `VERCEL_PROJECT_PRODUCTION_URL` / default origin | Commented (`# VITE_SITE_URL=...`) in `.env.example` | Canonical site origin injected at build time for canonical links, OG/Twitter tags, `robots.txt`, and `sitemap.xml` (`frontend/src/lib/routeMetadata.ts`) |
 | `VITE_ENABLE_MOCK` | `false` (`DEV` only by default) | *Omitted* | Set to `"true"` to enable persisted `bp.mock` mode in production builds (`frontend/src/lib/mock.ts`) |
 
 ---
@@ -406,7 +421,7 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 ## 12. Migration 003: Multilingual & Typo-Tolerant Search (`pg_trgm` + `unaccent`)
 
 - SQL migration: [`src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql`](../../src/storage/migrations/003_multilingual_typo_search_pg_trgm_unaccent.sql)
-- Enables Neon's built-in `pg_trgm` and `unaccent` extensions with an immutable `bp_unaccent(text)` wrapper, a weighted `tsvector` (`title` weight A > `company` weight B > `requirements` weight C), and `gin_trgm_ops` GIN indexes.
+- Applied and verified live on production Neon PostgreSQL (`pg_trgm` + `unaccent` extensions installed, immutable `bp_unaccent(text)` wrapper active, `monitored_jobs.weighted_search_vector` generated column populated, and all three GIN indexes `idx_monitored_jobs_weighted_search_vec`, `idx_monitored_jobs_title_trgm`, and `idx_monitored_jobs_company_trgm` valid and used via `BitmapOr` plans after `ANALYZE monitored_jobs`).
 - `src/storage/monitored_search.py` automatically queries `weighted_search_vector` (with `bp_unaccent`) plus `gin_trgm_ops`-backed trigram (`%`) matching when Migration 003 is present on Postgres, falling back cleanly to `title_search_vector` and `src/extraction/multilingual_search.py` on SQLite or pre-migration databases.
 
 ---
@@ -421,7 +436,7 @@ Run each statement individually in autocommit mode (never inside `BEGIN`/`COMMIT
 
 ## 14. Legal Compliance, Employer Takedowns & Email Deliverability
 
-- **10-Second Employer Takedown:** Public `/takedown` explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = true`, hiding the company's listings on `/api/search/cards`, `/api/jobs/{id}`, and returning HTTP `410 Gone` on `/companies/{slug}` and leaf `/jobs/*` pages.
+- **10-Second Employer Takedown:** Public `/takedown` explains how employers request removal. In `/admin` (Companies panel), clicking **Block (410)** sets `companies.is_blocked = 1`, hiding the company's listings across `/search`, `/api/search`, `/api/search/cards`, and `/api/jobs/{id}`, and returning HTTP `410 Gone` on `/companies/{slug}` and leaf `/jobs/*` pages.
 - **NDPA (Nigeria), GDPR (EU/France), PIPEDA (Canada):**
   - Alert sign-ups (`POST /subscribe`) require explicit `consent: true`, store an unguessable `unsubscribe_token`, and never store CVs or unconsented personal data.
   - **One-click unsubscribe:** `GET`/`POST /api/subscriptions/unsubscribe?token=<token>` deactivates alerts immediately without login (rate-limited via `RATE_LIMIT_SUBSCRIBE`).
