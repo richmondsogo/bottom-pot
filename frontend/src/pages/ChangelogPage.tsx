@@ -13,9 +13,20 @@ interface ChangelogEntry {
   items: string[];
 }
 
-const LAST_UPDATED = 'December 15, 2026';
+const LAST_UPDATED = 'December 21, 2026';
 
 const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    date: 'Dec 21, 2026',
+    isoDate: '2026-12-21',
+    title: 'Direct role and company pages, faster search, and stronger privacy',
+    items: [
+      'Launched public pages for individual roles, company directories, and role hubs with clear eligibility and pay summaries up front.',
+      'Switched search loading to lightweight job cards first, fetching full descriptions on demand so large searches open faster.',
+      'Tightened employer listing removal so blocked companies disappear across every search view and return a permanent removed status.',
+      'Added stronger alert consent checks, one-click unsubscribe, and instant alert deletion across supported regions.',
+    ],
+  },
   {
     date: 'Dec 15, 2026',
     isoDate: '2026-12-15',

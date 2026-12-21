@@ -1533,6 +1533,9 @@ export function App() {
             onLoginSuccess={() => {
               setAdminAuth('authenticated');
             }}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onNavigate={navigateTo}
           />
         </Suspense>
       );

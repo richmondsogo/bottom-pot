@@ -63,10 +63,10 @@ test.describe('Admin Authentication & Route Separation', () => {
     await page.goto('/admin');
     await page.waitForLoadState('networkidle');
 
-    // Confirm login card is rendered
+    // Confirm login screen is rendered
     const passwordInput = page.locator('#admin-password');
     await expect(passwordInput).toBeVisible();
-    await expect(page.getByRole('button', { name: /access admin workspace/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^sign in$/i })).toBeVisible();
 
     // Confirm /search was NEVER requested while anonymous
     expect(searchRequested).toBe(false);
