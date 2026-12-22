@@ -1,12 +1,10 @@
-# Backend-only persistent container image for Bottom Pot FastAPI + BoardMonitor (Option 1 split deploy)
-# Deploy frontend/ separately on Vercel with VITE_API_BASE_URL pointing to this service's HTTPS URL.
+# Backend-only persistent container image for Bottom Pot FastAPI + BoardMonitor
+# Requires DATABASE_URL pointing to PostgreSQL (e.g. Neon).
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000 \
-    BOTTOM_POT_DATA_DIR=/data \
-    BOTTOM_POT_ALLOW_OPERATIONAL_DB=1 \
     MONITORING_ENABLED=true \
     SERPER_MODE=fallback \
     TRUST_PROXY_HEADERS=true
@@ -20,9 +18,7 @@ COPY src ./src
 
 RUN groupadd --system appuser \
     && useradd --system --gid appuser --home-dir /app --no-create-home appuser \
-    && mkdir -p /data \
-    && chown -R appuser:appuser /data /app
-VOLUME ["/data"]
+    && chown -R appuser:appuser /app
 
 USER appuser
 

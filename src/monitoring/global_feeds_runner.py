@@ -41,7 +41,6 @@ from src.discovery.universal_feed_configs import (
 )
 from src.extraction.ghost_detector import ensure_repost_table, record_job_repost_fingerprints
 from src.extraction.llm_eligibility import canonical_apply_url, content_hash_for_job
-from src.safety.db_safety import cli_operational_runtime
 from src.storage.companies_store import ensure_companies_table, upsert_companies_from_jobs
 from src.storage.company_board_registry import CompanyBoardRegistry
 from src.storage.db_conn import DB_ERRORS
@@ -287,28 +286,19 @@ async def run_global_feeds_sync(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bottom Pot Stage 2 & Stage 4 Global Feeds Sync")
-    parser.add_argument(
-        "--allow-operational-db",
-        action="store_true",
-        help="Explicitly authorize opening operational SQLite outside test contexts.",
-    )
-    args = parser.parse_args()
+    parser.parse_args()
 
-    with cli_operational_runtime(
-        "src.monitoring.global_feeds_runner:main",
-        allow_operational_db=args.allow_operational_db,
-    ):
-        registry = CompanyBoardRegistry()
-        holder_id = f"gh-feeds-{os.getpid()}-{secrets.token_hex(4)}"
-        if not registry.acquire_lease("global_feeds_sync", holder_id, ttl_seconds=600.0):
-            print(json.dumps({"ok": True, "skipped": "lease_busy"}))
-            return
-        try:
-            res = asyncio.run(run_global_feeds_sync(registry))
-            logger.info(f"[global-feeds] sync complete: {res}")
-            print(json.dumps({"ok": True, **res}, default=str))
-        finally:
-            registry.release_lease("global_feeds_sync", holder_id)
+    registry = CompanyBoardRegistry()
+    holder_id = f"gh-feeds-{os.getpid()}-{secrets.token_hex(4)}"
+    if not registry.acquire_lease("global_feeds_sync", holder_id, ttl_seconds=600.0):
+        print(json.dumps({"ok": True, "skipped": "lease_busy"}))
+        return
+    try:
+        res = asyncio.run(run_global_feeds_sync(registry))
+        logger.info(f"[global-feeds] sync complete: {res}")
+        print(json.dumps({"ok": True, **res}, default=str))
+    finally:
+        registry.release_lease("global_feeds_sync", holder_id)
 
 
 if __name__ == "__main__":

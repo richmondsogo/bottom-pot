@@ -343,7 +343,7 @@ def preview_catalog_activation(
     """
     Return a strictly read-only activation status preview for every catalogued board.
 
-    Does NOT open or touch any SQLite file; distinguishes catalog verification
+    Does NOT open or touch the database; distinguishes catalog verification
     from operator-authorized production DB registration.
     """
     preview: list[dict[str, object]] = []

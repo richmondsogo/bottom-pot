@@ -1,35 +1,34 @@
-"""Authoritative backend settings and ATS platform configuration.
-
-Unifies runtime environment settings (Pydantic BaseSettings) and the active
-ATS platform registry (ATS_PLATFORMS) formerly duplicated in
-``src/project_files/config.py``.
-"""
+"""Authoritative backend settings and ATS platform configuration."""
 
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from src.core.data_dir import resolve_data_paths
 from src.core.models import ATSConfig
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # Database (PostgreSQL only)
+    database_url: str = ""
+
+    # Serper discovery fallback
     serper_api_key: str = ""
     serper_endpoint: str = "https://google.serper.dev/search"
-
-    # Search behaviour
-    max_results: int = 300
-    monitored_store_max_results: int = 200
-    nigerian_per_scraper_cap: int = 30
-    nigerian_total_cap: int = 75
-    nigerian_detail_enrichment_cap: int = 10
+    serper_daily_budget: int = 500
+    serper_mode: str = "fallback"  # "live" | "fallback" | "cache_only"
+    serper_fallback_min_results: int = 25
+    serper_cache_ttl_hours: int = 12
+    url_cache_ttl_hours: int = 24
     max_serper_queries_per_search: int = 60
     serper_max_pages: int = 5
+
+    # Search behaviour (index-first Postgres + optional live ATS probes/Serper fallback)
+    max_results: int = 300
+    monitored_store_max_results: int = 200
     direct_board_max_probes_per_request: int = 9
     direct_board_negative_cache_ttl_days: int = 7
     max_board_registrations_per_search: int = 25
@@ -63,13 +62,12 @@ class Settings(BaseSettings):
     gemini_fast_lane_circuit_threshold: int = 5
     enforce_hard_publish_gate: bool = False
 
-    # Stage 2 & Stage 4 Feed Toggles
-    jobberman_enabled: bool = True
+    # Background feed toggles
     universal_feeds_enabled: bool = True
     simplify_jobs_enabled: bool = True
     stapply_parquet_enabled: bool = True
 
-    # Neon Free Tier retention limits
+    # Neon storage retention limits
     neon_unseen_job_retention_days: int = 7
     neon_rss_ttl_days: int = 21
 
@@ -87,52 +85,35 @@ class Settings(BaseSettings):
 
     # Timeouts
     ats_request_timeout_seconds: int = 5
-    scraper_request_timeout_seconds: int = 10
     search_hard_timeout_seconds: int = 16
     provider_timeout_ats_seconds: float = 8.0
-    provider_timeout_nigerian_seconds: float = 5.0
     provider_timeout_direct_boards_seconds: float = 6.0
     provider_timeout_monitored_store_seconds: float = 6.0
     board_poll_timeout_seconds: float = 55.0
-    pinpoint_board_request_timeout_seconds: float = 25.0  # Pinpoint /postings.json feeds observed at ~16-20s
-
-    # Nigerian scraper politeness
-    scraper_delay_seconds: float = 5.0
+    pinpoint_board_request_timeout_seconds: float = 25.0
 
     # In-memory cache
-    cache_ttl_seconds: int = 300  # 5 minutes
+    cache_ttl_seconds: int = 300
     in_memory_cache_max_entries: int = 100
-
-    # Serper cost & replay
-    serper_daily_budget: int = 500
-    serper_mode: str = "live"  # "live" | "fallback" | "cache_only"
-    serper_fallback_min_results: int = 25
-    # Data storage & SQLite / Neon Postgres (Phase 7 + Step 61 dual backend)
-    bottom_pot_data_dir: str = ""
-    serper_cache_ttl_hours: int = 12
-    url_cache_ttl_hours: int = 24
-    sqlite_db_path: str = ""
-    database_url: str = ""
 
     # Concurrency & Resilience
     global_concurrency_limit: int = 20
     per_host_concurrency_limit: int = 3
     circuit_breaker_failure_threshold: int = 5
-    circuit_breaker_cooldown_seconds: int = 600  # 10 minutes
-    max_response_bytes: int = 3 * 1024 * 1024  # 3 MB
-    monitored_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board ATS API snapshots
-    greenhouse_full_content_max_bytes: int = 8 * 1024 * 1024  # 8 MiB before switching Greenhouse to metadata fallback
-    greenhouse_metadata_fallback_max_bytes: int = 28 * 1024 * 1024  # 28 MiB for bare Greenhouse /jobs fallback
-    recruitee_board_max_response_bytes: int = 16 * 1024 * 1024  # 16 MiB for full-board JSON listings
-    pinpoint_board_max_response_bytes: int = 3 * 1024 * 1024  # 3 MiB cap for Pinpoint /postings.json
+    circuit_breaker_cooldown_seconds: int = 600
+    max_response_bytes: int = 3 * 1024 * 1024
+    monitored_board_max_response_bytes: int = 16 * 1024 * 1024
+    greenhouse_full_content_max_bytes: int = 8 * 1024 * 1024
+    greenhouse_metadata_fallback_max_bytes: int = 28 * 1024 * 1024
+    recruitee_board_max_response_bytes: int = 16 * 1024 * 1024
+    pinpoint_board_max_response_bytes: int = 3 * 1024 * 1024
 
     # Rate limiting & proxy configuration
-    rate_limit_per_hour: int = 20  # per IP (legacy)
-    rate_limit_search: str = "20/hour"  # per IP on /search
-    rate_limit_subscribe: str = "10/hour"  # per IP on /subscribe
-    rate_limit_reports: str = "10/hour"  # per IP on /api/reports
-    rate_limit_eligibility: str = "60/minute"  # per IP on /api/eligibility/evaluate
-    rate_limit_admin_login: str = "5/minute"  # per IP on /api/admin/login
+    rate_limit_search: str = "20/hour"
+    rate_limit_subscribe: str = "10/hour"
+    rate_limit_reports: str = "10/hour"
+    rate_limit_eligibility: str = "60/minute"
+    rate_limit_admin_login: str = "5/minute"
     trust_proxy_headers: bool = False
     cors_allow_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
@@ -143,29 +124,15 @@ class Settings(BaseSettings):
     admin_session_secret: str = ""
     admin_cookie_name: str = "bp_admin_session"
     admin_cookie_samesite: str = "lax"
-    admin_cookie_max_age_seconds: int = 604800  # 7 days
+    admin_cookie_max_age_seconds: int = 604800
     cron_secret: str = ""
 
-    # Subscriptions
-    subscriptions_file: str = ""
-
     log_level: str = "INFO"
-
-    def __init__(self, **values: Any) -> None:
-        super().__init__(**values)
-        resolved = resolve_data_paths(
-            configured_data_dir=self.bottom_pot_data_dir,
-            configured_db_path=self.sqlite_db_path,
-            configured_subscriptions_file=self.subscriptions_file,
-        )
-        self.bottom_pot_data_dir = str(resolved.data_dir)
-        self.sqlite_db_path = str(resolved.sqlite_db_path)
-        self.subscriptions_file = str(resolved.subscriptions_file)
 
 
 settings = Settings()
 
-# Active ATS platforms used for Google site: discovery and provider reconciliation.
+# Active ATS platforms used for discovery and provider reconciliation.
 ATS_PLATFORMS: list[ATSConfig] = [
     ATSConfig(name="greenhouse", site_operator="greenhouse.io", label="Greenhouse"),
     ATSConfig(name="lever", site_operator="jobs.lever.co", label="Lever"),
@@ -183,7 +150,6 @@ ATS_PLATFORMS: list[ATSConfig] = [
     ATSConfig(name="pinpointhq", site_operator="pinpointhq.com", label="Pinpoint"),
 ]
 
-# Legacy module-level constants preserved from src/project_files/config.py.
 SERPER_ENDPOINT: str = settings.serper_endpoint
 SERPER_MAX_PAGES: int = settings.serper_max_pages
 SERPER_API_KEY: str | None = settings.serper_api_key or os.environ.get("SERPER_API_KEY") or None

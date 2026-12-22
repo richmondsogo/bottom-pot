@@ -136,7 +136,6 @@ export interface RuntimeConfig {
   gemini_free_max_calls_per_run: number;
   gemini_monthly_budget_usd: number;
   gemini_daily_budget_usd: number;
-  jobberman_enabled: boolean;
   simplify_jobs_enabled: boolean;
   stapply_parquet_enabled: boolean;
   universal_feeds_enabled: boolean;

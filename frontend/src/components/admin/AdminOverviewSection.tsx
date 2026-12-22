@@ -1,0 +1,302 @@
+import React from 'react';
+import { Button } from '../ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../ui/table';
+import {
+  formatRelativeTs,
+  type AdminSectionId,
+  type AuditEntry,
+  type BoardStatusTab,
+  type HealthSummary,
+  type JobStatusTab,
+  type RuntimeConfig,
+} from './adminTypes';
+
+export const MANUAL_TRIGGERS: Array<[string, string]> = [
+  ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
+  ['Run eligibility enricher', '/api/admin/actions/enrich'],
+  ['Sync global & RSS feeds', '/api/admin/actions/sync-feeds'],
+  ['Sync companies from jobs', '/api/admin/actions/sync-companies'],
+  ['Sync daily FX rates', '/api/admin/actions/sync-fx'],
+  ['Reap batches & prune', '/api/admin/actions/reap-prune'],
+  ['Flush search cache', '/api/admin/actions/clear-cache'],
+  ['Send health digest', '/api/admin/actions/send-digest'],
+];
+
+export interface SourceHealthRow {
+  name: string;
+  count: number;
+  share: number;
+  isAlarm: boolean;
+}
+
+interface AdminOverviewSectionProps {
+  summary: HealthSummary | null;
+  config: RuntimeConfig | null;
+  companiesCount: number;
+  sortedSources: SourceHealthRow[];
+  auditEntries: AuditEntry[];
+  busyKey: string | null;
+  lastOutput: string | null;
+  onRunAction: (label: string, path: string) => Promise<void>;
+  onSelectSection: (section: AdminSectionId) => void;
+  onOpenBoardsFor: (opts: { status?: BoardStatusTab; provider?: string }) => void;
+  onOpenJobsFor: (opts: { provider?: string; company?: string; status?: JobStatusTab; q?: string }) => void;
+  onOpenSearchWorkspace: () => void;
+  onLogout: () => void;
+}
+
+export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
+  summary,
+  config,
+  companiesCount,
+  sortedSources,
+  auditEntries,
+  busyKey,
+  lastOutput,
+  onRunAction,
+  onSelectSection,
+  onOpenBoardsFor,
+  onOpenJobsFor,
+  onOpenSearchWorkspace,
+  onLogout,
+}) => (
+  <>
+    <header className="flex flex-wrap items-baseline justify-between gap-4">
+      <div className="flex flex-col gap-1.5">
+        <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
+          Operations Control Center
+        </h1>
+        {summary && (
+          <p className="text-[14.5px] text-[var(--ink-muted)]">
+            {summary.healthy ? 'Healthy' : 'Attention required'} ·{' '}
+            {config?.gemini_free_tier_mode
+              ? 'Gemini Free Tier'
+              : summary.gemini_configured
+                ? 'Gemini paid cap active'
+                : 'Gemini key unset'}
+          </p>
+        )}
+      </div>
+
+      <div className="flex md:hidden items-center gap-3">
+        <Button type="button" variant="ghost" size="sm" onClick={onOpenSearchWorkspace}>
+          Search
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onLogout}>
+          Sign out
+        </Button>
+      </div>
+    </header>
+
+    <section aria-label="Pipeline metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-8">
+      <button
+        type="button"
+        onClick={() => onOpenJobsFor({ status: 'active' })}
+        className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+      >
+        <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+          Active jobs
+        </span>
+        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+          {summary ? summary.total_active_jobs.toLocaleString() : '—'}
+        </span>
+        <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          {summary ? `${summary.hydration_pct}% hydrated` : '—'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onOpenBoardsFor({ status: 'all' })}
+        className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+      >
+        <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+          Tracked boards
+        </span>
+        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+          {summary ? summary.total_boards.toLocaleString() : '—'}
+        </span>
+        <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          {summary ? `${summary.due_boards} due` : '—'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectSection('controls')}
+        className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+      >
+        <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+          Gemini spend
+        </span>
+        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+          {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
+        </span>
+        <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          {summary ? `$${summary.month_cap_usd.toFixed(2)} cap` : '—'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectSection('companies')}
+        className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+      >
+        <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+          Employers
+        </span>
+        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+          {companiesCount.toLocaleString()}
+        </span>
+        <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          {summary ? `${summary.open_reports_count} open reports` : '—'}
+        </span>
+      </button>
+    </section>
+
+    {summary && summary.zero_job_alarms.length > 0 && (
+      <div
+        role="alert"
+        className="px-4 py-3 rounded-xl bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[14px]"
+      >
+        <span className="text-[var(--ink)]">
+          Zero active listings on{' '}
+          <strong className="font-medium text-destructive">{summary.zero_job_alarms.join(', ')}</strong>.
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenBoardsFor({ status: 'failing', provider: summary.zero_job_alarms[0] })}
+          className="cursor-pointer"
+        >
+          Inspect failing boards
+        </Button>
+      </div>
+    )}
+
+    <section className="flex flex-col gap-4">
+      <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+        Manual triggers
+      </h2>
+      <div className="flex flex-wrap gap-2.5">
+        {MANUAL_TRIGGERS.map(([label, path]) => (
+          <Button
+            key={path}
+            type="button"
+            variant="outline"
+            disabled={busyKey !== null}
+            onClick={() => void onRunAction(label, path)}
+            className="cursor-pointer"
+          >
+            {busyKey === path ? 'Running…' : label}
+          </Button>
+        ))}
+      </div>
+      {lastOutput && (
+        <pre
+          role="status"
+          className="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed"
+        >
+          {lastOutput}
+        </pre>
+      )}
+    </section>
+
+    <section className="flex flex-col gap-4">
+      <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+        Inventory by source
+      </h2>
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Source</TableHead>
+            <TableHead>Active jobs</TableHead>
+            <TableHead>Share</TableHead>
+            <TableHead className="text-right">Health</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {sortedSources.map((src) => (
+            <TableRow
+              key={src.name}
+              onClick={() => onOpenJobsFor({ provider: src.name, status: 'active' })}
+              className="group cursor-pointer"
+            >
+              <TableCell className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+                {src.name}
+              </TableCell>
+              <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
+                {src.count.toLocaleString()}
+              </TableCell>
+              <TableCell>
+                <div className="flex items-center gap-3 min-w-[120px]">
+                  <div className="h-1 w-20 rounded-full bg-[var(--border)] overflow-hidden shrink-0">
+                    <div
+                      className="h-full rounded-full bg-[var(--neon)]"
+                      style={{ width: `${Math.min(100, src.share)}%` }}
+                    />
+                  </div>
+                  <span className="text-[13px] tabular-nums text-[var(--ink-muted)]">{src.share}%</span>
+                </div>
+              </TableCell>
+              <TableCell
+                className={`text-right text-[13.5px] font-medium ${
+                  src.isAlarm
+                    ? 'text-destructive'
+                    : src.count === 0
+                      ? 'text-[var(--ink-subtle)]'
+                      : 'text-[var(--neon-text)]'
+                }`}
+              >
+                {src.isAlarm ? '0-job alarm' : src.count === 0 ? 'No boards' : 'Healthy'}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </section>
+
+    {auditEntries.length > 0 && (
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-4">
+          <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+            Recent activity
+          </h2>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onSelectSection('audit')}
+            className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+          >
+            View full log
+          </Button>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          {auditEntries.slice(0, 5).map((entry) => (
+            <div
+              key={entry.id}
+              className="py-2 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[13.5px]"
+            >
+              <div className="flex items-baseline gap-3 min-w-0">
+                <span className="font-medium text-[var(--ink)] shrink-0">{entry.action}</span>
+                <span className="text-[var(--ink-muted)] truncate">{entry.summary}</span>
+              </div>
+              <span className="text-[13px] tabular-nums text-[var(--ink-subtle)] whitespace-nowrap">
+                {formatRelativeTs(entry.created_at)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
+  </>
+);

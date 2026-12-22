@@ -1,16 +1,12 @@
 {
   "name": "bottom-pot",
   "private": true,
+  "type": "module",
   "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
     "start": "python -m uvicorn src.api.main:app --reload",
-    "test:unit": "npm --prefix frontend run test",
-    "test:e2e": "playwright test"
-  },
-  "devDependencies": {
-    "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.65.2"
+    "test:unit": "npm --prefix frontend run test"
   }
 }

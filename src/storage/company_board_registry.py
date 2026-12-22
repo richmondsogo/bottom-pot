@@ -1,24 +1,10 @@
-"""
-Persistent Company-Board Registry.
-
-Automatically discovers, verifies, and indexes company ATS boards
-(Greenhouse, Lever, Ashby, etc.) in SQLite (data/cache.sqlite).
-
-Rules:
-- Strictly adheres to ADR 0001 ("Unknown beats wrong").
-- Never treats generic stopwords or placeholders ("personio", "icims", "apply", "careers") as valid boards.
-- Deduplicates on (ats_provider, board_token) so a company's board is only registered once.
-- Tracks verification status, monitoring capabilities, and scheduling timestamps.
-- Survives application restarts with WAL mode and atomic transactions.
-"""
+"""PostgreSQL registry of employer ATS boards, monitored jobs, and cross-worker leases."""
 
 from __future__ import annotations
 
 import random
-import sqlite3
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Any, Iterator
 
 from loguru import logger
@@ -29,168 +15,56 @@ from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.field_normalizer import humanize_slug
 from src.monitoring.monitor_scheduler import select_fair_due_boards
-from src.safety.db_safety import assert_safe_sqlite_db_path
-from src.storage.db_conn import DB_ERRORS, managed_postgres_connection, resolve_database_url
+from src.storage.board_models import (
+    BOARD_SELECT_COLS,
+    MONITORABLE_PROVIDERS,
+    PROVISIONAL_PROVIDERS,
+    CompanyBoard,
+    MonitoredJobDetailState,
+    build_canonical_board_url,
+    row_to_board,
+)
+from src.storage.db_conn import (
+    DB_ERRORS,
+    PostgresConnectionWrapper,
+    managed_postgres_connection,
+)
 from src.storage.monitored_search import execute_monitored_jobs_search
 from src.storage.registry_schema import (
     BoardCandidateInput,
     deserialize_monitored_job,
     ensure_postgres_registry_schema,
+)
+from src.storage.registry_upserts import (
     execute_company_boards_batch_upsert,
     execute_monitored_jobs_batch_upsert,
 )
-from src.storage.sqlite_conn import managed_sqlite_connection
 
-
-@dataclass
-class CompanyBoard:
-    id: int
-    company_name: str
-    company_slug: str
-    ats_provider: str
-    board_token: str
-    board_url: str
-    discovery_source: str
-    source_posting_url: str | None
-    first_discovered_at: float
-    last_discovered_at: float
-    verification_status: str  # 'candidate' | 'verified' | 'rejected'
-    monitoring_capability: str  # 'supported' | 'unsupported' | 'provisional'
-    last_successful_check: float | None = None
-    next_scheduled_check: float | None = None
-    failure_count: int = 0
-    polling_priority: int = 1
-    etag: str | None = None
-    last_modified: str | None = None
-    content_fingerprint: str | None = None
-    active_job_count: int = 0
-    company_logo_url: str | None = None
-    company_logo_source: str | None = None
-    company_logo_verified: bool = False
-    company_logo_updated_at: float | None = None
-    company_logo_checked_at: float | None = None
-
-
-@dataclass
-class MonitoredJobDetailState:
-    detail_status: str = "hydrated"  # 'hydrated' | 'widget_fallback' | 'pending_hydration' | 'transient_error' | 'invalid_detail' | 'detail_404'
-    detail_last_hydrated_at: float | None = None
-    detail_retry_count: int = 0
-    detail_next_retry_at: float | None = None
-    detail_last_error: str | None = None
-    widget_location_signature: str | None = None
-    listing_item_hash: str | None = None
-    missing_confirmation_count: int = 0
-    missing_first_seen_at: float | None = None
-
-
-_BOARD_SELECT_COLS = """
-    id, company_name, company_slug, ats_provider, board_token,
-    board_url, discovery_source, source_posting_url, first_discovered_at,
-    last_discovered_at, verification_status, monitoring_capability,
-    last_successful_check, next_scheduled_check, failure_count,
-    polling_priority, etag, last_modified, content_fingerprint, active_job_count,
-    company_logo_url, company_logo_source, company_logo_verified, company_logo_updated_at,
-    company_logo_checked_at
-"""
-
-
-def _row_to_board(row: tuple) -> CompanyBoard:
-    return CompanyBoard(
-        id=row[0],
-        company_name=row[1],
-        company_slug=row[2],
-        ats_provider=row[3],
-        board_token=row[4],
-        board_url=row[5],
-        discovery_source=row[6],
-        source_posting_url=row[7],
-        first_discovered_at=row[8],
-        last_discovered_at=row[9],
-        verification_status=row[10],
-        monitoring_capability=row[11],
-        last_successful_check=row[12],
-        next_scheduled_check=row[13],
-        failure_count=row[14],
-        polling_priority=row[15],
-        etag=row[16],
-        last_modified=row[17],
-        content_fingerprint=row[18],
-        active_job_count=row[19],
-        company_logo_url=row[20] if len(row) > 20 else None,
-        company_logo_source=row[21] if len(row) > 21 else None,
-        company_logo_verified=bool(row[22]) if len(row) > 22 else False,
-        company_logo_updated_at=row[23] if len(row) > 23 else None,
-        company_logo_checked_at=row[24] if len(row) > 24 else None,
-    )
-
-
-# Providers with verified public listing endpoints eligible for independent monitoring
-MONITORABLE_PROVIDERS: frozenset[str] = frozenset({
-    "greenhouse",
-    "lever",
-    "ashby",
-    "workable",
-    "recruitee",
-    "smartrecruiters",
-    "teamtailor",
-    "personio",
-    "pinpointhq",
-})
-
-PROVISIONAL_PROVIDERS: frozenset[str] = frozenset({
-    "bamboohr",
-})
-
-
-def build_canonical_board_url(ats_provider: str, board_token: str) -> str | None:
-    """Build canonical public board URL for a given ATS and token. Returns None if provider lacks public board route."""
-    provider = ats_provider.lower().strip()
-    token = board_token.strip()
-    if provider == "greenhouse":
-        return f"https://boards.greenhouse.io/{token}"
-    elif provider == "lever":
-        return f"https://jobs.lever.co/{token}"
-    elif provider == "ashby":
-        return f"https://jobs.ashbyhq.com/{token}"
-    elif provider == "workable":
-        return f"https://apply.workable.com/{token}"
-    elif provider == "smartrecruiters":
-        return f"https://jobs.smartrecruiters.com/{token}"
-    elif provider == "bamboohr":
-        return f"https://{token}.bamboohr.com/careers"
-    elif provider == "recruitee":
-        return f"https://{token}.recruitee.com"
-    elif provider == "jobvite":
-        return f"https://jobs.jobvite.com/{token}"
-    elif provider == "teamtailor":
-        return f"https://{token}.teamtailor.com"
-    elif provider == "personio":
-        return f"https://{token}.jobs.personio.com"
-    elif provider == "pinpointhq":
-        return f"https://{token}.pinpointhq.com"
-    elif provider == "jazzhr":
-        return f"https://{token}.applytojob.com"
-    # Unverified / non-standardized ATS formats without authentic public board routes:
-    # (workday, taleo, sap, avature, jobadder, icims) - do NOT fabricate guessed URLs
-    return None
+__all__ = [
+    "BoardCandidateInput",
+    "CompanyBoard",
+    "CompanyBoardRegistry",
+    "MONITORABLE_PROVIDERS",
+    "MonitoredJobDetailState",
+    "PROVISIONAL_PROVIDERS",
+    "build_canonical_board_url",
+    "company_board_registry",
+]
 
 
 class CompanyBoardRegistry:
-    """Persistent SQLite/PostgreSQL registry of employer boards across all ATS platforms."""
+    """PostgreSQL registry of employer ATS boards, monitored jobs, and distributed leases."""
+
+    _PERMANENT_FAILURE_KINDS: frozenset[str] = frozenset({"not_found", "gone", "unsafe_url"})
 
     def __init__(
         self,
-        db_path: str | None = None,
         *,
         database_url: str | None = None,
         _defer_init: bool = False,
         auto_migrate_postgres: bool = False,
-    ):
-        self._explicit_db_path = db_path is not None
+    ) -> None:
         self._database_url = database_url
-        self.db_path = db_path or settings.sqlite_db_path
-        self._monitored_store_version: int = 1
         self._initialized: bool = False
         self._auto_migrate_postgres: bool = auto_migrate_postgres
         self._pg_has_title_search_vector: bool | None = None
@@ -198,54 +72,14 @@ class CompanyBoardRegistry:
             self._ensure_db()
 
     def ensure_schema(self) -> None:
-        """Explicitly ensure PostgreSQL/SQLite schema (for migrations/setup, not cold starts)."""
-        if self._is_postgres():
-            self._ensure_postgres_db()
-            return
-        self._ensure_db()
-
-    def _active_pg_url(self) -> str | None:
-        if self._database_url:
-            return resolve_database_url(self._database_url)
-        if self._explicit_db_path:
-            return None
-        return resolve_database_url()
-
-    def _is_postgres(self) -> bool:
-        return self._active_pg_url() is not None
-
-    def get_monitored_store_version(self) -> int:
-        """Return the durable cross-process revision counter stored in SQLite/PostgreSQL."""
-        try:
-            with self._get_connection() as conn:
-                row = conn.execute(
-                    "SELECT value FROM registry_meta WHERE key = 'store_version'"
-                ).fetchone()
-                if row:
-                    return int(row[0])
-        except SafetyError:
-            raise
-        except DB_ERRORS as exc:
-            logger.debug(f"[registry] Error reading store_version from DB: {exc}")
-        return 1
+        """Explicitly create PostgreSQL registry tables and indexes (idempotent)."""
+        self._ensure_postgres_db()
 
     @contextmanager
-    def _get_connection(self, *, operation: str = "connect") -> Iterator[sqlite3.Connection]:
+    def _get_connection(self, *, operation: str = "connect") -> Iterator[PostgresConnectionWrapper]:
         if not self._initialized and operation != "migrate":
             self._ensure_db()
-        pg_url = self._active_pg_url()
-        if pg_url:
-            with managed_postgres_connection(pg_url) as conn:
-                yield conn  # type: ignore[misc]
-            return
-        safe_path = assert_safe_sqlite_db_path(self.db_path, operation=operation)  # type: ignore[arg-type]
-        if safe_path == ":memory:":
-            if getattr(self, "_mem_conn", None) is None:
-                self._mem_conn = sqlite3.connect(":memory:", timeout=10.0)
-            with self._mem_conn:
-                yield self._mem_conn
-            return
-        with managed_sqlite_connection(safe_path, operation=operation) as conn:  # type: ignore[arg-type]
+        with managed_postgres_connection(self._database_url) as conn:
             yield conn
 
     def _ensure_postgres_db(self) -> None:
@@ -260,223 +94,27 @@ class CompanyBoardRegistry:
             logger.warning(f"Failed to initialize PostgreSQL company_boards table: {exc}")
 
     def _ensure_db(self) -> None:
-        if self._is_postgres():
-            if not self._auto_migrate_postgres:
-                self._initialized = True
-                return
-            self._ensure_postgres_db()
-            return
-        assert_safe_sqlite_db_path(self.db_path, operation="migrate")
-        try:
-            with self._get_connection(operation="migrate") as conn:
-                # 1. Company boards registry table
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS company_boards (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        company_name TEXT NOT NULL,
-                        company_slug TEXT NOT NULL,
-                        ats_provider TEXT NOT NULL,
-                        board_token TEXT NOT NULL,
-                        board_url TEXT NOT NULL,
-                        discovery_source TEXT NOT NULL,
-                        source_posting_url TEXT,
-                        first_discovered_at REAL NOT NULL,
-                        last_discovered_at REAL NOT NULL,
-                        verification_status TEXT NOT NULL DEFAULT 'candidate',
-                        monitoring_capability TEXT NOT NULL DEFAULT 'unsupported',
-                        last_successful_check REAL,
-                        next_scheduled_check REAL,
-                        failure_count INTEGER NOT NULL DEFAULT 0,
-                        polling_priority INTEGER NOT NULL DEFAULT 1,
-                        etag TEXT,
-                        last_modified TEXT,
-                        content_fingerprint TEXT,
-                        active_job_count INTEGER DEFAULT 0,
-                        company_logo_url TEXT,
-                        company_logo_source TEXT,
-                        company_logo_verified INTEGER NOT NULL DEFAULT 0,
-                        company_logo_updated_at REAL,
-                        company_logo_checked_at REAL,
-                        UNIQUE(ats_provider, board_token)
-                    )
-                    """
-                )
-                # Safe additive schema migration for pre-Step-35/36 SQLite DBs
-                existing_cols = {
-                    r[1] for r in conn.execute("PRAGMA table_info(company_boards)").fetchall()
-                }
-                for col_name, col_ddl in (
-                    ("company_logo_url", "TEXT"),
-                    ("company_logo_source", "TEXT"),
-                    ("company_logo_verified", "INTEGER NOT NULL DEFAULT 0"),
-                    ("company_logo_updated_at", "REAL"),
-                    ("company_logo_checked_at", "REAL"),
-                ):
-                    if col_name not in existing_cols:
-                        conn.execute(f"ALTER TABLE company_boards ADD COLUMN {col_name} {col_ddl}")
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_boards_provider_token ON company_boards(ats_provider, board_token)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_boards_monitor ON company_boards(verification_status, monitoring_capability, next_scheduled_check)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_boards_company_slug ON company_boards(company_slug)"
-                )
-
-                # 2. Durable searchable monitored jobs store
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS monitored_jobs (
-                        job_id TEXT PRIMARY KEY,
-                        board_id INTEGER REFERENCES company_boards(id),
-                        ats_provider TEXT NOT NULL,
-                        company_slug TEXT NOT NULL,
-                        company_name TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        location TEXT,
-                        work_model TEXT,
-                        employment_type TEXT,
-                        salary TEXT,
-                        description TEXT,
-                        requirements TEXT,
-                        posted_at TEXT,
-                        first_discovered_at REAL NOT NULL,
-                        last_checked_at REAL NOT NULL,
-                        source_url TEXT NOT NULL,
-                        apply_url TEXT,
-                        confidence_score REAL,
-                        source_evidence TEXT,
-                        status TEXT NOT NULL DEFAULT 'active',
-                        content_fingerprint TEXT,
-                        canonical_json TEXT,
-                        detail_status TEXT NOT NULL DEFAULT 'hydrated',
-                        detail_last_hydrated_at REAL,
-                        detail_retry_count INTEGER NOT NULL DEFAULT 0,
-                        detail_next_retry_at REAL,
-                        detail_last_error TEXT,
-                        widget_location_signature TEXT,
-                        listing_item_hash TEXT,
-                        missing_confirmation_count INTEGER NOT NULL DEFAULT 0,
-                        missing_first_seen_at REAL
-                    )
-                    """
-                )
-                existing_job_cols = {
-                    r[1] for r in conn.execute("PRAGMA table_info(monitored_jobs)").fetchall()
-                }
-                for col_name, col_ddl in (
-                    ("detail_status", "TEXT NOT NULL DEFAULT 'hydrated'"),
-                    ("detail_last_hydrated_at", "REAL"),
-                    ("detail_retry_count", "INTEGER NOT NULL DEFAULT 0"),
-                    ("detail_next_retry_at", "REAL"),
-                    ("detail_last_error", "TEXT"),
-                    ("widget_location_signature", "TEXT"),
-                    ("listing_item_hash", "TEXT"),
-                    ("missing_confirmation_count", "INTEGER NOT NULL DEFAULT 0"),
-                    ("missing_first_seen_at", "REAL"),
-                ):
-                    if col_name not in existing_job_cols:
-                        conn.execute(f"ALTER TABLE monitored_jobs ADD COLUMN {col_name} {col_ddl}")
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_board ON monitored_jobs(board_id, status)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_provider ON monitored_jobs(ats_provider, status)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_status ON monitored_jobs(status)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_monitored_jobs_dates ON monitored_jobs(status, first_discovered_at DESC)"
-                )
-
-                # 3. FTS5 full-text keyword search index with synchronisation triggers
-                try:
-                    conn.execute(
-                        """
-                        CREATE VIRTUAL TABLE IF NOT EXISTS monitored_jobs_fts USING fts5(
-                            job_id UNINDEXED,
-                            title,
-                            company_name,
-                            location,
-                            description,
-                            requirements,
-                            tokenize='unicode61 remove_diacritics 2'
-                        )
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_monitored_jobs_ai AFTER INSERT ON monitored_jobs BEGIN
-                            INSERT INTO monitored_jobs_fts(job_id, title, company_name, location, description, requirements)
-                            VALUES (new.job_id, new.title, new.company_name, new.location, new.description, new.requirements);
-                        END;
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_monitored_jobs_ad AFTER DELETE ON monitored_jobs BEGIN
-                            DELETE FROM monitored_jobs_fts WHERE job_id = old.job_id;
-                        END;
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_monitored_jobs_au AFTER UPDATE ON monitored_jobs BEGIN
-                            DELETE FROM monitored_jobs_fts WHERE job_id = old.job_id;
-                            INSERT INTO monitored_jobs_fts(job_id, title, company_name, location, description, requirements)
-                            VALUES (new.job_id, new.title, new.company_name, new.location, new.description, new.requirements);
-                        END;
-                        """
-                    )
-                except sqlite3.Error as fts_exc:
-                    logger.warning(f"Failed to create FTS5 index for monitored_jobs: {fts_exc}")
-
-                # 4. Cross-process atomic leases for scheduler locking across Windows & Linux
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS monitor_leases (
-                        lease_name TEXT PRIMARY KEY,
-                        holder_id TEXT NOT NULL,
-                        acquired_at REAL NOT NULL,
-                        expires_at REAL NOT NULL
-                    )
-                    """
-                )
-
-                # 5. Cross-process durable revision metadata for whole-search cache invalidation
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS registry_meta (
-                        key TEXT PRIMARY KEY,
-                        value INTEGER NOT NULL
-                    )
-                    """
-                )
-                conn.execute(
-                    "INSERT OR IGNORE INTO registry_meta (key, value) VALUES ('store_version', 1)"
-                )
-                # Promote pre-existing 'unsupported' or legacy 'provisional' boards whose provider is now monitorable.
-                if MONITORABLE_PROVIDERS:
-                    placeholders = ",".join("?" for _ in MONITORABLE_PROVIDERS)
-                    conn.execute(
-                        f"""
-                        UPDATE company_boards
-                        SET monitoring_capability = 'supported',
-                            next_scheduled_check = COALESCE(next_scheduled_check, 0.0)
-                        WHERE ats_provider IN ({placeholders})
-                          AND monitoring_capability IN ('unsupported', 'provisional')
-                        """,
-                        tuple(sorted(MONITORABLE_PROVIDERS)),
-                    )
-                conn.commit()
+        if not self._auto_migrate_postgres:
             self._initialized = True
+            return
+        self._ensure_postgres_db()
+
+    def get_monitored_store_version(self) -> int:
+        """Return the durable cross-process revision counter stored in PostgreSQL."""
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT value FROM registry_meta WHERE key = 'store_version'"
+                ).fetchone()
+                if row:
+                    return int(row[0])
         except SafetyError:
             raise
         except DB_ERRORS as exc:
-            logger.warning(f"Failed to initialize SQLite company_boards table: {exc}")
+            logger.debug(f"[registry] Error reading store_version from DB: {exc}")
+        return 1
+
+    # ── Board Registration & Identity ───────────────────────────────────────
 
     def register_candidate(
         self,
@@ -491,36 +129,28 @@ class CompanyBoardRegistry:
         company_logo_source: str | None = None,
         company_logo_verified: bool = False,
     ) -> CompanyBoard | None:
-        """
-        Registers or updates a discovered company board candidate.
-        Returns CompanyBoard instance, or None if the board_token is an invalid placeholder.
-        """
+        """Register or update a discovered company board candidate."""
         if not ats_provider or not board_token:
             return None
 
         clean_provider = ats_provider.strip().lower()
         clean_token = board_token.strip().lower()
-
-        # Reject generic stopwords, ATS names, or non-viable board slugs
         if not is_valid_board_slug(clean_provider, clean_token):
-            logger.debug(
-                f"[registry] Rejected invalid/placeholder board token '{clean_token}' for ATS {clean_provider}"
-            )
             return None
 
-        clean_name = company_name.strip() if company_name and company_name.strip() else humanize_slug(clean_token)
+        clean_name = (
+            company_name.strip() if company_name and company_name.strip() else humanize_slug(clean_token)
+        )
         company_slug = clean_token
         resolved_board_url = (
             board_url.strip()
             if isinstance(board_url, str) and board_url.strip().startswith("https://")
             else build_canonical_board_url(clean_provider, clean_token)
         )
-        board_url = resolved_board_url
-        if not board_url:
+        if not resolved_board_url:
             return None
-        now = time.time()
 
-        # Determine monitoring capability
+        now = time.time()
         if clean_provider in MONITORABLE_PROVIDERS:
             monitoring_capability = "supported"
         elif clean_provider in PROVISIONAL_PROVIDERS:
@@ -528,24 +158,22 @@ class CompanyBoardRegistry:
         else:
             monitoring_capability = "unsupported"
 
-        clean_logo_url = company_logo_url.strip() if isinstance(company_logo_url, str) and company_logo_url.strip() else None
+        clean_logo_url = (
+            company_logo_url.strip()
+            if isinstance(company_logo_url, str) and company_logo_url.strip()
+            else None
+        )
         clean_logo_src = company_logo_source if clean_logo_url else None
         clean_logo_ver = bool(company_logo_verified) if clean_logo_url else False
 
         try:
             with self._get_connection() as conn:
-                # Check if exists
-                cursor = conn.execute(
-                    f"""
-                    SELECT {_BOARD_SELECT_COLS}
-                    FROM company_boards
-                    WHERE ats_provider = ? AND board_token = ?
-                    """,
+                row = conn.execute(
+                    f"SELECT {BOARD_SELECT_COLS} FROM company_boards WHERE ats_provider = ? AND board_token = ?",
                     (clean_provider, clean_token),
-                )
-                row = cursor.fetchone()
+                ).fetchone()
                 if row:
-                    board = _row_to_board(row)
+                    board = row_to_board(row)
                     clean_source_url = (
                         source_url.strip()
                         if isinstance(source_url, str) and source_url.strip()
@@ -560,8 +188,7 @@ class CompanyBoardRegistry:
                     ):
                         updated_company_name = clean_name
                     should_update_logo = bool(
-                        clean_logo_url
-                        and (not board.company_logo_verified or clean_logo_ver)
+                        clean_logo_url and (not board.company_logo_verified or clean_logo_ver)
                     )
                     promoted_capability = (
                         monitoring_capability
@@ -572,14 +199,9 @@ class CompanyBoardRegistry:
                         conn.execute(
                             """
                             UPDATE company_boards
-                            SET last_discovered_at = ?,
-                                company_name = ?,
-                                source_posting_url = ?,
-                                monitoring_capability = ?,
-                                company_logo_url = ?,
-                                company_logo_source = ?,
-                                company_logo_verified = ?,
-                                company_logo_updated_at = ?
+                            SET last_discovered_at = ?, company_name = ?, source_posting_url = ?,
+                                monitoring_capability = ?, company_logo_url = ?, company_logo_source = ?,
+                                company_logo_verified = ?, company_logo_updated_at = ?
                             WHERE id = ?
                             """,
                             (
@@ -602,10 +224,8 @@ class CompanyBoardRegistry:
                         conn.execute(
                             """
                             UPDATE company_boards
-                            SET last_discovered_at = ?,
-                                company_name = ?,
-                                source_posting_url = ?,
-                                monitoring_capability = ?
+                            SET last_discovered_at = ?, company_name = ?,
+                                source_posting_url = ?, monitoring_capability = ?
                             WHERE id = ?
                             """,
                             (now, updated_company_name, updated_source_url, promoted_capability, board.id),
@@ -617,8 +237,8 @@ class CompanyBoardRegistry:
                     board.last_discovered_at = now
                     return board
 
-                # New candidate: schedule initial verification check immediately
-                insert_cols = """
+                cur = conn.execute(
+                    """
                     INSERT INTO company_boards (
                         company_name, company_slug, ats_provider, board_token,
                         board_url, discovery_source, source_posting_url,
@@ -626,30 +246,27 @@ class CompanyBoardRegistry:
                         monitoring_capability, next_scheduled_check, failure_count, polling_priority,
                         company_logo_url, company_logo_source, company_logo_verified, company_logo_updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 0, 1, ?, ?, ?, ?)
-                """
-                insert_params = (
-                    clean_name,
-                    company_slug,
-                    clean_provider,
-                    clean_token,
-                    board_url,
-                    discovery_source,
-                    source_url,
-                    now,
-                    now,
-                    monitoring_capability,
-                    now,  # eligible for check immediately
-                    clean_logo_url,
-                    clean_logo_src,
-                    1 if clean_logo_ver else 0,
-                    now if clean_logo_url else None,
+                    RETURNING id
+                    """,
+                    (
+                        clean_name,
+                        company_slug,
+                        clean_provider,
+                        clean_token,
+                        resolved_board_url,
+                        discovery_source,
+                        source_url,
+                        now,
+                        now,
+                        monitoring_capability,
+                        now,
+                        clean_logo_url,
+                        clean_logo_src,
+                        1 if clean_logo_ver else 0,
+                        now if clean_logo_url else None,
+                    ),
                 )
-                if getattr(conn, "is_postgres", False):
-                    cursor = conn.execute(insert_cols + " RETURNING id", insert_params)
-                    new_id = int(cursor.fetchone()[0])
-                else:
-                    cursor = conn.execute(insert_cols, insert_params)
-                    new_id = cursor.lastrowid
+                new_id = int(cur.fetchone()[0])
                 conn.commit()
                 return CompanyBoard(
                     id=new_id,
@@ -657,7 +274,7 @@ class CompanyBoardRegistry:
                     company_slug=company_slug,
                     ats_provider=clean_provider,
                     board_token=clean_token,
-                    board_url=board_url,
+                    board_url=resolved_board_url,
                     discovery_source=discovery_source,
                     source_posting_url=source_url,
                     first_discovered_at=now,
@@ -684,10 +301,6 @@ class CompanyBoardRegistry:
         *,
         max_per_request: int | None = None,
     ) -> int:
-        """
-        Validate, dedupe in memory, bound to *max_per_request*, and persist discovered
-        employer boards in a single database transaction and single batched statement.
-        """
         if not candidates:
             return 0
         cap = (
@@ -723,21 +336,16 @@ class CompanyBoardRegistry:
         source: str | None = None,
         verified: bool = False,
     ) -> bool:
-        """
-        Safely update a board's company logo without ever overwriting an existing
-        verified logo with an unverified or empty candidate.
-        """
         clean_logo = logo_url.strip() if isinstance(logo_url, str) and logo_url.strip() else None
         if not clean_logo:
             return False
         now = time.time()
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                row = conn.execute(
                     "SELECT id, company_logo_verified FROM company_boards WHERE ats_provider = ? AND board_token = ?",
                     (ats_provider.strip().lower(), board_token.strip().lower()),
-                )
-                row = cursor.fetchone()
+                ).fetchone()
                 if not row:
                     return False
                 board_id, existing_verified = row[0], bool(row[1])
@@ -746,11 +354,8 @@ class CompanyBoardRegistry:
                 conn.execute(
                     """
                     UPDATE company_boards
-                    SET company_logo_url = ?,
-                        company_logo_source = ?,
-                        company_logo_verified = ?,
-                        company_logo_updated_at = ?,
-                        company_logo_checked_at = ?
+                    SET company_logo_url = ?, company_logo_source = ?, company_logo_verified = ?,
+                        company_logo_updated_at = ?, company_logo_checked_at = ?
                     WHERE id = ?
                     """,
                     (clean_logo, source, 1 if verified else 0, now, now, board_id),
@@ -774,10 +379,6 @@ class CompanyBoardRegistry:
         logo_verified: bool = False,
         board_url: str | None = None,
     ) -> CompanyBoard | None:
-        """
-        Persist authoritative board name and checked logo state (supporting both verified
-        logos and negative-cached empty logo checks without overwriting existing verified logos).
-        """
         clean_provider = ats_provider.strip().lower()
         clean_token = board_token.strip().lower()
         clean_name = company_name.strip() if isinstance(company_name, str) and company_name.strip() else None
@@ -804,32 +405,20 @@ class CompanyBoardRegistry:
                 if clean_name and not (clean_name == clean_token and clean_name.islower()):
                     if not board.company_name or clean_name != board.company_name:
                         new_name = clean_name
-
-                should_update_logo = bool(
-                    clean_logo and (not board.company_logo_verified or logo_verified)
-                )
+                should_update_logo = bool(clean_logo and (not board.company_logo_verified or logo_verified))
                 if should_update_logo:
                     conn.execute(
                         """
                         UPDATE company_boards
-                        SET company_name = ?,
-                            company_logo_url = ?,
-                            company_logo_source = ?,
-                            company_logo_verified = ?,
-                            company_logo_updated_at = ?,
-                            company_logo_checked_at = ?
+                        SET company_name = ?, company_logo_url = ?, company_logo_source = ?,
+                            company_logo_verified = ?, company_logo_updated_at = ?, company_logo_checked_at = ?
                         WHERE id = ?
                         """,
                         (new_name, clean_logo, logo_source, 1 if logo_verified else 0, now, now, board.id),
                     )
                 else:
                     conn.execute(
-                        """
-                        UPDATE company_boards
-                        SET company_name = ?,
-                            company_logo_checked_at = ?
-                        WHERE id = ?
-                        """,
+                        "UPDATE company_boards SET company_name = ?, company_logo_checked_at = ? WHERE id = ?",
                         (new_name, now, board.id),
                     )
                 conn.commit()
@@ -841,25 +430,18 @@ class CompanyBoardRegistry:
             return board
 
     def get_board(self, ats_provider: str, board_token: str) -> CompanyBoard | None:
-        """Fetch a board record by provider and token."""
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
-                    f"""
-                    SELECT {_BOARD_SELECT_COLS}
-                    FROM company_boards
-                    WHERE ats_provider = ? AND board_token = ?
-                    """,
+                row = conn.execute(
+                    f"SELECT {BOARD_SELECT_COLS} FROM company_boards WHERE ats_provider = ? AND board_token = ?",
                     (ats_provider.lower().strip(), board_token.lower().strip()),
-                )
-                row = cursor.fetchone()
-                if row:
-                    return _row_to_board(row)
+                ).fetchone()
+                return row_to_board(row) if row else None
         except SafetyError:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"[registry] Lookup failed: {exc}")
-        return None
+            return None
 
     def get_known_boards_for_slugs(
         self,
@@ -867,7 +449,6 @@ class CompanyBoardRegistry:
         *,
         providers: list[str] | tuple[str, ...] | None = None,
     ) -> set[tuple[str, str]]:
-        """Return known non-rejected ``(ats_provider, board_token)`` pairs for *slugs* in one query."""
         clean_slugs = list(dict.fromkeys(s.strip().lower() for s in slugs if s and s.strip()))
         if not clean_slugs:
             return set()
@@ -910,13 +491,12 @@ class CompanyBoardRegistry:
         monitoring_capability: str | None = None,
         limit: int = 100,
     ) -> list[CompanyBoard]:
-        """List registered boards with optional status filtering."""
         boards: list[CompanyBoard] = []
         try:
             with self._get_connection() as conn:
-                query = f"SELECT {_BOARD_SELECT_COLS} FROM company_boards"
-                params: list = []
-                clauses = []
+                query = f"SELECT {BOARD_SELECT_COLS} FROM company_boards"
+                params: list[Any] = []
+                clauses: list[str] = []
                 if status:
                     clauses.append("verification_status = ?")
                     params.append(status)
@@ -927,23 +507,17 @@ class CompanyBoardRegistry:
                     query += " WHERE " + " AND ".join(clauses)
                 query += " ORDER BY last_discovered_at DESC LIMIT ?"
                 params.append(limit)
-
-                cursor = conn.execute(query, tuple(params))
-                for row in cursor.fetchall():
-                    boards.append(_row_to_board(row))
+                for row in conn.execute(query, tuple(params)).fetchall():
+                    boards.append(row_to_board(row))
         except SafetyError:
             raise
         except DB_ERRORS as exc:
             logger.debug(f"[registry] list_boards failed: {exc}")
         return boards
 
+    # ── Scheduling & Board Check Outcomes ───────────────────────────────────
+
     def get_due_monitoring_boards(self, limit: int = 20) -> list[CompanyBoard]:
-        """
-        Fetch supported due boards cleanly without starving unpolled candidates:
-        - Verified or previously checked supported boards ordered oldest-due first
-        - Unpolled supported candidate boards (last_successful_check IS NULL) interleaved evenly
-        - Provisional and unsupported boards are never selected
-        """
         now = time.time()
         fetch_cap = max(limit * 3, 60)
         due_verified: list[CompanyBoard] = []
@@ -952,7 +526,7 @@ class CompanyBoardRegistry:
             with self._get_connection() as conn:
                 v_rows = conn.execute(
                     f"""
-                    SELECT {_BOARD_SELECT_COLS}
+                    SELECT {BOARD_SELECT_COLS}
                     FROM company_boards
                     WHERE monitoring_capability = 'supported'
                       AND verification_status IN ('candidate', 'verified')
@@ -967,11 +541,11 @@ class CompanyBoardRegistry:
                     """,
                     (now, fetch_cap),
                 ).fetchall()
-                due_verified = [_row_to_board(row) for row in v_rows]
+                due_verified = [row_to_board(row) for row in v_rows]
 
                 c_rows = conn.execute(
                     f"""
-                    SELECT {_BOARD_SELECT_COLS}
+                    SELECT {BOARD_SELECT_COLS}
                     FROM company_boards
                     WHERE monitoring_capability = 'supported'
                       AND verification_status = 'candidate'
@@ -984,7 +558,7 @@ class CompanyBoardRegistry:
                     """,
                     (now, fetch_cap),
                 ).fetchall()
-                due_candidates = [_row_to_board(row) for row in c_rows]
+                due_candidates = [row_to_board(row) for row in c_rows]
         except SafetyError:
             raise
         except DB_ERRORS as exc:
@@ -999,14 +573,11 @@ class CompanyBoardRegistry:
         content_fingerprint: str | None = None,
         etag: str | None = None,
         last_modified: str | None = None,
-        interval_seconds: int = 1800,  # 30 min default
+        interval_seconds: int = 1800,
     ) -> None:
-        """Records a successful board check, marks board verified, resets failures, and schedules next check with jitter."""
         now = time.time()
-        # Apply +/- 10% jitter (min 30s) to avoid thundering herd polling spikes
         jitter_range = max(30, interval_seconds // 10)
-        jitter = random.randint(-jitter_range, jitter_range)
-        next_check = now + max(300, interval_seconds + jitter)
+        next_check = now + max(300, interval_seconds + random.randint(-jitter_range, jitter_range))
         try:
             with self._get_connection() as conn:
                 conn.execute(
@@ -1031,32 +602,24 @@ class CompanyBoardRegistry:
         except DB_ERRORS as exc:
             logger.warning(f"[registry] Failed to record check success for board {board_id}: {exc}")
 
-    _PERMANENT_FAILURE_KINDS: frozenset[str] = frozenset({"not_found", "gone", "unsafe_url"})
-
     def record_check_failure(
         self,
         board_id: int,
         *,
         error: str,
         failure_kind: str | None = None,
-        base_backoff_seconds: int = 900,  # 15 mins base
+        base_backoff_seconds: int = 900,
     ) -> None:
-        """Records a failed check, applies exponential backoff, and rejects fast on permanent errors."""
         now = time.time()
         norm_kind = (failure_kind or "").strip().lower()
         reject_threshold = 2 if norm_kind in self._PERMANENT_FAILURE_KINDS else 5
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute("SELECT failure_count FROM company_boards WHERE id = ?", (board_id,))
-                row = cursor.fetchone()
-                current_failures = row[0] if row else 0
-                new_failures = current_failures + 1
-
-                # Backoff: 15m * (2 ^ failures), capped at 24 hours (86400s)
+                row = conn.execute("SELECT failure_count FROM company_boards WHERE id = ?", (board_id,)).fetchone()
+                new_failures = (row[0] if row else 0) + 1
                 backoff = min(86400, base_backoff_seconds * (2 ** min(new_failures, 6)))
                 next_check = now + backoff
                 new_status = "rejected" if new_failures >= reject_threshold else "candidate"
-
                 conn.execute(
                     """
                     UPDATE company_boards
@@ -1076,6 +639,8 @@ class CompanyBoardRegistry:
         except DB_ERRORS as exc:
             logger.warning(f"[registry] Failed to record check failure for board {board_id}: {exc}")
 
+    # ── Monitored Jobs CRUD & Search ────────────────────────────────────────
+
     def upsert_monitored_jobs_batch(
         self,
         jobs: list[JobListing],
@@ -1085,17 +650,9 @@ class CompanyBoardRegistry:
         refreshed_job_ids: set[str] | None = None,
         detail_states: dict[str, MonitoredJobDetailState] | None = None,
     ) -> int:
-        """
-        Persist multiple canonical job listings in a single transaction, bumping
-        ``registry_meta.store_version`` once per non-empty batch.
-        """
-        deduped_jobs: dict[str, JobListing] = {}
-        for job in jobs:
-            if job and job.id:
-                deduped_jobs[job.id.strip()] = job
+        deduped_jobs = {job.id.strip(): job for job in jobs if job and job.id}
         if not deduped_jobs:
             return 0
-
         now = time.time()
         try:
             with self._get_connection() as conn:
@@ -1123,10 +680,6 @@ class CompanyBoardRegistry:
         preserve_last_checked_at: bool = False,
         detail_state: MonitoredJobDetailState | None = None,
     ) -> bool:
-        """
-        Inserts or updates a discovered canonical job listing in the persistent monitored store.
-        Survives application restarts and tracks full provenance and lifecycle status.
-        """
         if not job or not job.id:
             return False
         job_id = job.id.strip()
@@ -1144,15 +697,13 @@ class CompanyBoardRegistry:
         )
 
     def get_monitored_job_with_status(self, job_id: str) -> tuple[JobListing | None, str]:
-        """Fetch a single monitored job listing and its current DB status by canonical ID."""
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                row = conn.execute(
                     "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at, status "
                     "FROM monitored_jobs WHERE job_id = ?",
                     (job_id,),
-                )
-                row = cursor.fetchone()
+                ).fetchone()
                 if row and row[0]:
                     job = deserialize_monitored_job(
                         row[0],
@@ -1169,23 +720,18 @@ class CompanyBoardRegistry:
         return None, "missing"
 
     def get_monitored_job(self, job_id: str) -> JobListing | None:
-        """Fetch a single monitored job listing from the durable store by canonical ID."""
         job, _ = self.get_monitored_job_with_status(job_id)
         return job
 
     def get_known_publication_dates(self, board_id: int) -> dict[str, str]:
-        """Returns mapping of provider_job_id (and full job_id) to ISO posted_at string
-
-        for monitored jobs on this board that have an authoritative publication date.
-        """
         dates: dict[str, str] = {}
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                rows = conn.execute(
                     "SELECT job_id, posted_at FROM monitored_jobs WHERE board_id = ? AND posted_at IS NOT NULL",
                     (board_id,),
-                )
-                for job_id, posted_at in cursor.fetchall():
+                ).fetchall()
+                for job_id, posted_at in rows:
                     if posted_at:
                         dates[job_id] = str(posted_at)
                         parts = job_id.split(":")
@@ -1197,14 +743,7 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] get_known_publication_dates failed: {exc}")
         return dates
 
-    def get_monitored_jobs_for_board(
-        self,
-        board_id: int,
-    ) -> dict[str, tuple[JobListing, float]]:
-        """
-        Return active monitored listings keyed by job_id along with their
-        `last_checked_at` epoch timestamp for incremental/rotating revalidation.
-        """
+    def get_monitored_jobs_for_board(self, board_id: int) -> dict[str, tuple[JobListing, float]]:
         jobs: dict[str, tuple[JobListing, float]] = {}
         try:
             with self._get_connection() as conn:
@@ -1223,9 +762,9 @@ class CompanyBoardRegistry:
                     try:
                         listing = deserialize_monitored_job(
                             raw_json,
-                            description=row[3] if len(row) > 3 else None,
-                            requirements=row[4] if len(row) > 4 else None,
-                            first_discovered_at=row[5] if len(row) > 5 else None,
+                            description=row[3],
+                            requirements=row[4],
+                            first_discovered_at=row[5],
                             last_checked_at=last_checked_val,
                         )
                     except (ValueError, TypeError):
@@ -1237,11 +776,7 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] get_monitored_jobs_for_board failed: {exc}")
         return jobs
 
-    def get_monitored_job_detail_states(
-        self,
-        board_id: int,
-    ) -> dict[str, MonitoredJobDetailState]:
-        """Return persisted per-job detail hydration & retry states for active jobs on a board."""
+    def get_monitored_job_detail_states(self, board_id: int) -> dict[str, MonitoredJobDetailState]:
         states: dict[str, MonitoredJobDetailState] = {}
         try:
             with self._get_connection() as conn:
@@ -1265,9 +800,9 @@ class CompanyBoardRegistry:
                         detail_next_retry_at=(float(row[4]) if row[4] is not None else None),
                         detail_last_error=(str(row[5]) if row[5] is not None else None),
                         widget_location_signature=(str(row[6]) if row[6] is not None else None),
-                        listing_item_hash=(str(row[7]) if len(row) > 7 and row[7] is not None else None),
-                        missing_confirmation_count=int(row[8] or 0) if len(row) > 8 else 0,
-                        missing_first_seen_at=(float(row[9]) if len(row) > 9 and row[9] is not None else None),
+                        listing_item_hash=(str(row[7]) if row[7] is not None else None),
+                        missing_confirmation_count=int(row[8] or 0),
+                        missing_first_seen_at=(float(row[9]) if row[9] is not None else None),
                     )
         except SafetyError:
             raise
@@ -1276,7 +811,6 @@ class CompanyBoardRegistry:
         return states
 
     def _has_pg_title_search_vector(self, conn: Any) -> bool:
-        """Return whether Postgres ``monitored_jobs`` exposes ``title_search_vector``."""
         if self._pg_has_title_search_vector is not None:
             return self._pg_has_title_search_vector
         try:
@@ -1311,10 +845,6 @@ class CompanyBoardRegistry:
         parsed_location: Any = None,
         include_description: bool = True,
     ) -> list[JobListing]:
-        """
-        Queries persistent monitored jobs matching keyword, location, remote, platform,
-        and date filters using two-phase narrow candidate ranking and top-N hydration.
-        """
         return execute_monitored_jobs_search(
             self,
             query,
@@ -1329,6 +859,8 @@ class CompanyBoardRegistry:
             include_description=include_description,
         )
 
+    # ── Job Lifecycle & Closing ─────────────────────────────────────────────
+
     def reconcile_missing_jobs(
         self,
         board_id: int,
@@ -1336,22 +868,6 @@ class CompanyBoardRegistry:
         *,
         confirm_threshold: int = 1,
     ) -> tuple[int, int]:
-        """
-        Reconcile active jobs on ``board_id`` against ``active_job_ids`` from a
-        complete snapshot.
-
-        When ``confirm_threshold <= 1`` (default for single-snapshot providers),
-        missing jobs close immediately. When ``confirm_threshold > 1`` (e.g. 2 for
-        SmartRecruiters offset-pagination safety), a job missing from one valid
-        complete snapshot increments its durable ``missing_confirmation_count``
-        while remaining ``active``; seeing it again resets the counter, and
-        reaching ``confirm_threshold`` consecutive independent missing observations
-        marks it ``closed``.
-
-        Returns ``(closed_count, remaining_missing_candidates_count)``.
-        Raises on persistence failure when ``confirm_threshold > 1`` so callers
-        do not treat a failed lifecycle reconciliation as a successful poll.
-        """
         threshold = max(1, int(confirm_threshold))
         if threshold <= 1:
             return self.mark_missing_jobs_closed(board_id, active_job_ids), 0
@@ -1364,10 +880,8 @@ class CompanyBoardRegistry:
                     conn.execute(
                         f"""
                         UPDATE monitored_jobs
-                        SET missing_confirmation_count = 0,
-                            missing_first_seen_at = NULL
-                        WHERE board_id = ?
-                          AND status = 'active'
+                        SET missing_confirmation_count = 0, missing_first_seen_at = NULL
+                        WHERE board_id = ? AND status = 'active'
                           AND job_id IN ({placeholders})
                           AND (missing_confirmation_count != 0 OR missing_first_seen_at IS NOT NULL)
                         """,
@@ -1385,46 +899,31 @@ class CompanyBoardRegistry:
                     SET missing_confirmation_count = missing_confirmation_count + 1,
                         missing_first_seen_at = COALESCE(missing_first_seen_at, ?),
                         last_checked_at = ?
-                    WHERE board_id = ?
-                      AND status = 'active'
-                      {missing_filter}
+                    WHERE board_id = ? AND status = 'active' {missing_filter}
                     """,
                     missing_params,
                 )
-
                 cur_close = conn.execute(
                     """
                     UPDATE monitored_jobs
-                    SET status = 'closed',
-                        last_checked_at = ?
-                    WHERE board_id = ?
-                      AND status = 'active'
-                      AND missing_confirmation_count >= ?
+                    SET status = 'closed', last_checked_at = ?
+                    WHERE board_id = ? AND status = 'active' AND missing_confirmation_count >= ?
                     """,
                     (now, board_id, threshold),
                 )
                 closed_count = max(0, cur_close.rowcount or 0)
                 if closed_count > 0:
-                    conn.execute(
-                        "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
-                    )
+                    conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
 
                 cand_row = conn.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM monitored_jobs
-                    WHERE board_id = ?
-                      AND status = 'active'
-                      AND missing_confirmation_count > 0
-                    """,
+                    "SELECT COUNT(*) FROM monitored_jobs WHERE board_id = ? AND status = 'active' AND missing_confirmation_count > 0",
                     (board_id,),
                 ).fetchone()
                 candidate_count = int(cand_row[0] or 0) if cand_row else 0
                 conn.commit()
             if closed_count > 0:
                 logger.info(
-                    f"[registry] Confirmed and marked {closed_count} jobs closed for board {board_id} "
-                    f"(threshold={threshold})"
+                    f"[registry] Confirmed and marked {closed_count} jobs closed for board {board_id} (threshold={threshold})"
                 )
             return closed_count, candidate_count
         except SafetyError:
@@ -1434,29 +933,23 @@ class CompanyBoardRegistry:
             raise
 
     def mark_missing_jobs_closed(self, board_id: int, active_job_ids: set[str]) -> int:
-        """
-        Marks active jobs belonging to a board that are missing from the latest check as 'closed'.
-        Preserves complete history without deleting rows (ADR 0001).
-        """
         now = time.time()
         try:
             with self._get_connection() as conn:
                 if not active_job_ids:
-                    cursor = conn.execute(
+                    cur = conn.execute(
                         "UPDATE monitored_jobs SET status = 'closed', last_checked_at = ? WHERE board_id = ? AND status = 'active'",
                         (now, board_id),
                     )
                 else:
                     placeholders = ",".join("?" for _ in active_job_ids)
-                    cursor = conn.execute(
+                    cur = conn.execute(
                         f"UPDATE monitored_jobs SET status = 'closed', last_checked_at = ? WHERE board_id = ? AND status = 'active' AND job_id NOT IN ({placeholders})",
                         (now, board_id, *active_job_ids),
                     )
-                closed_count = cursor.rowcount
+                closed_count = max(0, cur.rowcount or 0)
                 if closed_count > 0:
-                    conn.execute(
-                        "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
-                    )
+                    conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
                 conn.commit()
             if closed_count > 0:
                 logger.info(f"[registry] Marked {closed_count} jobs closed for board {board_id}")
@@ -1474,7 +967,6 @@ class CompanyBoardRegistry:
         job_id: str | None = None,
         url: str | None = None,
     ) -> int:
-        """Mark an active monitored job closed by canonical job_id or URL without deleting it."""
         now = time.time()
         provider = ats_provider.strip().lower()
         closed_count = 0
@@ -1482,29 +974,21 @@ class CompanyBoardRegistry:
             with self._get_connection() as conn:
                 if job_id:
                     cur = conn.execute(
-                        """
-                        UPDATE monitored_jobs
-                        SET status = 'closed', last_checked_at = ?
-                        WHERE job_id = ? AND ats_provider = ? AND status = 'active'
-                        """,
+                        "UPDATE monitored_jobs SET status = 'closed', last_checked_at = ? "
+                        "WHERE job_id = ? AND ats_provider = ? AND status = 'active'",
                         (now, job_id.strip(), provider),
                     )
                     closed_count += max(0, cur.rowcount or 0)
                 if closed_count == 0 and url:
                     clean_url = url.strip()
                     cur = conn.execute(
-                        """
-                        UPDATE monitored_jobs
-                        SET status = 'closed', last_checked_at = ?
-                        WHERE (source_url = ? OR apply_url = ?) AND ats_provider = ? AND status = 'active'
-                        """,
+                        "UPDATE monitored_jobs SET status = 'closed', last_checked_at = ? "
+                        "WHERE (source_url = ? OR apply_url = ?) AND ats_provider = ? AND status = 'active'",
                         (now, clean_url, clean_url, provider),
                     )
                     closed_count += max(0, cur.rowcount or 0)
                 if closed_count > 0:
-                    conn.execute(
-                        "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
-                    )
+                    conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
                     conn.commit()
             return closed_count
         except SafetyError:
@@ -1513,18 +997,17 @@ class CompanyBoardRegistry:
             logger.warning(f"[registry] Failed to mark monitored job closed ({provider}): {exc}")
             return 0
 
+    # ── Distributed Leases & Status ─────────────────────────────────────────
+
     def acquire_lease(self, lease_name: str, holder_id: str, ttl_seconds: float = 60.0) -> bool:
-        """
-        Cross-process atomic lease acquisition in SQLite.
-        Works across Windows, Linux, FastAPI workers, and CLI daemons without PID signals.
-        """
         now = time.time()
         expires_at = now + ttl_seconds
         try:
             with self._get_connection() as conn:
                 conn.execute("DELETE FROM monitor_leases WHERE expires_at < ?", (now,))
                 conn.execute(
-                    "INSERT INTO monitor_leases (lease_name, holder_id, acquired_at, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (lease_name) DO NOTHING",
+                    "INSERT INTO monitor_leases (lease_name, holder_id, acquired_at, expires_at) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (lease_name) DO NOTHING",
                     (lease_name, holder_id, now, expires_at),
                 )
                 conn.execute(
@@ -1532,9 +1015,10 @@ class CompanyBoardRegistry:
                     (expires_at, lease_name, holder_id),
                 )
                 conn.commit()
-
-                cursor = conn.execute("SELECT holder_id FROM monitor_leases WHERE lease_name = ?", (lease_name,))
-                row = cursor.fetchone()
+                row = conn.execute(
+                    "SELECT holder_id FROM monitor_leases WHERE lease_name = ?",
+                    (lease_name,),
+                ).fetchone()
                 return bool(row and row[0] == holder_id)
         except SafetyError:
             raise
@@ -1543,17 +1027,16 @@ class CompanyBoardRegistry:
             return False
 
     def renew_lease(self, lease_name: str, holder_id: str, ttl_seconds: float = 60.0) -> bool:
-        """Heartbeat renewal for an active lease."""
         now = time.time()
         expires_at = now + ttl_seconds
         try:
             with self._get_connection() as conn:
-                cursor = conn.execute(
+                cur = conn.execute(
                     "UPDATE monitor_leases SET expires_at = ? WHERE lease_name = ? AND holder_id = ?",
                     (expires_at, lease_name, holder_id),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return (cur.rowcount or 0) > 0
         except SafetyError:
             raise
         except DB_ERRORS as exc:
@@ -1561,7 +1044,6 @@ class CompanyBoardRegistry:
             return False
 
     def release_lease(self, lease_name: str, holder_id: str) -> None:
-        """Explicit graceful release of a lease."""
         try:
             with self._get_connection() as conn:
                 conn.execute(
@@ -1575,13 +1057,12 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] Error releasing lease '{lease_name}': {exc}")
 
     def get_monitoring_status(self) -> dict[str, Any]:
-        """Provides status metrics on registered boards, scheduling latency, throughput limits, and monitored jobs."""
         now = time.time()
         hourly_capacity = int((3600 / max(1, settings.monitoring_interval_seconds)) * settings.monitoring_batch_size)
         checks_per_board_hour = 3600.0 / max(1, settings.monitoring_board_interval_seconds)
         sustainable_boards = int(hourly_capacity / max(0.01, checks_per_board_hour))
 
-        stats = {
+        stats: dict[str, Any] = {
             "total_boards": 0,
             "verified_boards": 0,
             "candidate_boards": 0,
@@ -1659,20 +1140,13 @@ class CompanyBoardRegistry:
         return stats
 
     def clear(self) -> None:
-        """Clear registry table (used in tests)."""
+        """Clear registry tables (for disposable test databases)."""
         try:
             with self._get_connection() as conn:
                 conn.execute("DELETE FROM monitored_jobs")
                 conn.execute("DELETE FROM company_boards")
-                if not getattr(conn, "is_postgres", False):
-                    try:
-                        conn.execute("DELETE FROM monitored_jobs_fts")
-                    except sqlite3.Error:
-                        pass
                 conn.execute("DELETE FROM monitor_leases")
-                conn.execute(
-                    "UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'"
-                )
+                conn.execute("UPDATE registry_meta SET value = value + 1 WHERE key = 'store_version'")
                 conn.commit()
             self._pg_has_title_search_vector = None
         except SafetyError:

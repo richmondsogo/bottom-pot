@@ -1,4 +1,4 @@
-"""Two-phase narrow candidate ranking and hydration for ``monitored_jobs`` searches."""
+"""PostgreSQL two-phase narrow candidate ranking and hydration for ``monitored_jobs`` searches."""
 
 from __future__ import annotations
 
@@ -26,13 +26,12 @@ from src.extraction.freshness import (
 from src.extraction.multilingual_search import weighted_multilingual_score
 from src.extraction.relevance_classifier import extract_query_units, filter_and_rank_by_relevance
 from src.storage.db_conn import DB_ERRORS
-from src.storage.registry_schema import build_monitored_search_plan, deserialize_monitored_job
+from src.storage.registry_schema import deserialize_monitored_job
+from src.storage.search_query_plan import build_monitored_search_plan
 
 
 @dataclass
 class _MonitoredCandidate:
-    """Narrow candidate row for two-phase ranking prior to ``canonical_json`` hydration."""
-
     id: str
     title: str
     company: str | None
@@ -90,20 +89,13 @@ def execute_monitored_jobs_search(
     parsed_location: ParsedQueryLocation | None = None,
     include_description: bool = True,
 ) -> list[JobListing]:
-    """
-    Query persistent ``monitored_jobs`` using two-phase narrow ranking and top-N hydration.
-
-    Falls back to the legacy ``search_vector`` + compound ``ILIKE`` query when Postgres
-    ``title_search_vector`` is missing or raises a column-lookup error.
-    """
+    """Query PostgreSQL ``monitored_jobs`` using two-phase narrow ranking and top-N hydration."""
     candidates: list[_MonitoredCandidate] = []
     seen_ids: set[str] = set()
     relevance_active = settings.relevance_mode.strip().lower() != "off"
     fetch_limit = max(limit * 3, 1) if relevance_active else limit * 2
     query_units = _filter_query_units(query, relevance_active)
 
-    use_pg = registry._is_postgres()
-    like_op = "ILIKE" if use_pg else "LIKE"
     where_clauses = ["m.status = 'active'"]
     params: list[Any] = []
 
@@ -119,7 +111,7 @@ def execute_monitored_jobs_search(
         )
 
     if location and location.strip():
-        where_clauses.append(f"(m.location {like_op} ? OR m.description {like_op} ?)")
+        where_clauses.append("(m.location ILIKE ? OR m.description ILIKE ?)")
         loc_param = f"%{location.strip()}%"
         params.extend([loc_param, loc_param])
 
@@ -128,9 +120,9 @@ def execute_monitored_jobs_search(
             "("
             "m.work_model = 'remote' OR ("
             "(m.work_model IS NULL OR m.work_model NOT IN ('remote', 'hybrid', 'onsite')) "
-            f"AND m.location {like_op} '%remote%' "
-            f"AND m.location NOT {like_op} '%not remote%' "
-            f"AND m.location NOT {like_op} '%hybrid%'"
+            "AND m.location ILIKE '%remote%' "
+            "AND m.location NOT ILIKE '%not remote%' "
+            "AND m.location NOT ILIKE '%hybrid%'"
             ")"
             ")"
         )
@@ -139,7 +131,7 @@ def execute_monitored_jobs_search(
             "("
             "m.work_model IN ('hybrid', 'onsite') OR ("
             "(m.work_model IS NULL OR m.work_model NOT IN ('remote', 'hybrid', 'onsite')) "
-            f"AND (m.location IS NULL OR (m.location NOT {like_op} '%remote%' OR m.location {like_op} '%not remote%' OR m.location {like_op} '%hybrid%'))"
+            "AND (m.location IS NULL OR (m.location NOT ILIKE '%remote%' OR m.location ILIKE '%not remote%' OR m.location ILIKE '%hybrid%'))"
             ")"
             ")"
         )
@@ -192,102 +184,38 @@ def execute_monitored_jobs_search(
         title_order_params = plan["title_order_params"]
         branch_where_sql = " AND ".join(branch_clauses)
         fts_success = False
-        if plan["has_terms"]:
-            if use_pg and plan["pg_tsquery"]:
-                if use_title_vec:
-                    try:
-                        sql = (
-                            f"SELECT {_NARROW_JOB_COLS} "
-                            "FROM monitored_jobs m "
-                            f"WHERE m.title_search_vector @@ to_tsquery('simple', ?) AND {branch_where_sql}"
-                            f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_narrow_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["pg_tsquery"]] + branch_params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                        if plan["pg_or_tsquery"] and len(candidates) < fetch_limit:
-                            or_ts_sql = (
-                                f"SELECT {_NARROW_JOB_COLS} "
-                                "FROM monitored_jobs m "
-                                f"WHERE m.title_search_vector @@ to_tsquery('simple', ?) AND {branch_where_sql}"
-                                f" ORDER BY {title_order_sql} LIMIT ?"
-                            )
-                            _append_narrow_rows(
-                                conn.execute(
-                                    or_ts_sql,
-                                    tuple([plan["pg_or_tsquery"]] + branch_params + title_order_params + [fetch_limit]),
-                                ).fetchall()
-                            )
-                        fts_success = True
-                    except SafetyError:
-                        raise
-                    except DB_ERRORS as title_err:
-                        logger.debug(
-                            f"[registry] title_search_vector query failed, falling back to search_vector: {title_err}"
-                        )
-                        _safe_rollback(conn)
-                        registry._pg_has_title_search_vector = False
-                        use_title_vec = False
-                        candidates.clear()
-                        seen_ids.clear()
 
-                if not fts_success:
-                    try:
-                        sql = (
-                            f"SELECT {_NARROW_JOB_COLS} "
-                            "FROM monitored_jobs m "
-                            f"WHERE m.search_vector @@ to_tsquery('simple', ?) AND {branch_where_sql}"
-                            f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_narrow_rows(
-                            conn.execute(
-                                sql,
-                                tuple([plan["pg_tsquery"]] + branch_params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                        fts_success = True
-                    except SafetyError:
-                        raise
-                    except DB_ERRORS as fts_err:
-                        logger.debug(f"[registry] Postgres GIN search failed, falling back to ILIKE: {fts_err}")
-                        _safe_rollback(conn)
-                        fts_success = False
-            elif not use_pg and plan["fts_query_str"]:
-                try:
-                    sql = (
-                        f"SELECT {_NARROW_JOB_COLS} "
-                        "FROM monitored_jobs m JOIN monitored_jobs_fts f ON m.job_id = f.job_id "
-                        f"WHERE monitored_jobs_fts MATCH ? AND {branch_where_sql}"
-                        f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
+        if plan["has_terms"] and plan["pg_tsquery"] and use_title_vec:
+            try:
+                sql = (
+                    f"SELECT {_NARROW_JOB_COLS} "
+                    "FROM monitored_jobs m "
+                    f"WHERE m.title_search_vector @@ to_tsquery('simple', ?) AND {branch_where_sql}"
+                    f" ORDER BY {title_order_sql} LIMIT ?"
+                )
+                _append_narrow_rows(
+                    conn.execute(
+                        sql,
+                        tuple([plan["pg_tsquery"]] + branch_params + title_order_params + [fetch_limit]),
+                    ).fetchall()
+                )
+                if plan["pg_or_tsquery"] and len(candidates) < fetch_limit:
                     _append_narrow_rows(
                         conn.execute(
                             sql,
-                            tuple([plan["fts_query_str"]] + branch_params + title_order_params + [fetch_limit]),
+                            tuple([plan["pg_or_tsquery"]] + branch_params + title_order_params + [fetch_limit]),
                         ).fetchall()
                     )
-                    if plan.get("fts_or_query_str") and len(candidates) < fetch_limit:
-                        or_fts_sql = (
-                            f"SELECT {_NARROW_JOB_COLS} "
-                            "FROM monitored_jobs m JOIN monitored_jobs_fts f ON m.job_id = f.job_id "
-                            f"WHERE monitored_jobs_fts MATCH ? AND {branch_where_sql}"
-                            f" ORDER BY {title_order_sql} LIMIT ?"
-                        )
-                        _append_narrow_rows(
-                            conn.execute(
-                                or_fts_sql,
-                                tuple([plan["fts_or_query_str"]] + branch_params + title_order_params + [fetch_limit]),
-                            ).fetchall()
-                        )
-                    fts_success = True
-                except SafetyError:
-                    raise
-                except DB_ERRORS as fts_err:
-                    logger.debug(f"[registry] FTS5 search failed, falling back to LIKE: {fts_err}")
-                    fts_success = False
+                fts_success = True
+            except SafetyError:
+                raise
+            except DB_ERRORS as title_err:
+                logger.debug(f"[registry] title_search_vector query failed, falling back to ILIKE: {title_err}")
+                _safe_rollback(conn)
+                registry._pg_has_title_search_vector = False
+                use_title_vec = False
+                candidates.clear()
+                seen_ids.clear()
 
         if not fts_success:
             like_clauses = branch_clauses + plan["like_clauses"]
@@ -309,8 +237,7 @@ def execute_monitored_jobs_search(
                 if raise_on_error:
                     raise
 
-        # Catch hyphen/space-collapsed title/company compounds unless title_search_vector GIN handles them
-        if relevance_active and plan["compound_clauses"] and not (use_pg and use_title_vec):
+        if relevance_active and plan["compound_clauses"] and not use_title_vec:
             comp_clauses = branch_clauses + plan["compound_clauses"]
             comp_params = branch_params + plan["compound_params"]
             try:
@@ -323,20 +250,6 @@ def execute_monitored_jobs_search(
                 _append_narrow_rows(
                     conn.execute(sql, tuple(comp_params + title_order_params + [fetch_limit])).fetchall()
                 )
-                if len(plan["compound_clauses"]) >= 2 and len(candidates) < fetch_limit:
-                    or_clause = "(" + " OR ".join(plan["compound_clauses"]) + ")"
-                    or_sql = (
-                        f"SELECT {_NARROW_JOB_COLS} "
-                        "FROM monitored_jobs m WHERE "
-                        + " AND ".join(branch_clauses + [or_clause])
-                        + f" ORDER BY {title_order_sql} LIMIT ?"
-                    )
-                    _append_narrow_rows(
-                        conn.execute(
-                            or_sql,
-                            tuple(branch_params + plan["compound_params"] + title_order_params + [fetch_limit]),
-                        ).fetchall()
-                    )
             except SafetyError:
                 raise
             except DB_ERRORS as comp_err:
@@ -345,12 +258,7 @@ def execute_monitored_jobs_search(
                     raise
         return use_title_vec
 
-    plan = build_monitored_search_plan(
-        query,
-        query_units,
-        relevance_active=relevance_active,
-        like_op=like_op,
-    )
+    plan = build_monitored_search_plan(query, query_units, relevance_active=relevance_active)
     alt = parsed_location.ambiguous_place_reading if parsed_location is not None else None
 
     results: list[JobListing] = []
@@ -362,13 +270,11 @@ def execute_monitored_jobs_search(
             )
 
             blocked_slugs = get_blocked_company_slugs(conn)
-            use_title_vec = bool(
-                use_pg and relevance_active and registry._has_pg_title_search_vector(conn)
-            )
+            use_title_vec = bool(relevance_active and registry._has_pg_title_search_vector(conn))
             use_title_vec = _run_plan_fetch(conn, plan, where_clauses, params, use_title_vec)
 
             if alt is not None:
-                place_sql, place_params = ambiguous_place_sql_clause(alt.location, use_pg=use_pg)
+                place_sql, place_params = ambiguous_place_sql_clause(alt.location, use_pg=True)
                 alt_clauses = [*where_clauses, place_sql]
                 alt_params = [*params, *place_params]
                 if alt.is_location_only:
@@ -390,55 +296,50 @@ def execute_monitored_jobs_search(
                 else:
                     alt_units = _filter_query_units(alt.role_query, relevance_active)
                     alt_plan = build_monitored_search_plan(
-                        alt.role_query,
-                        alt_units,
-                        relevance_active=relevance_active,
-                        like_op=like_op,
+                        alt.role_query, alt_units, relevance_active=relevance_active
                     )
                     _run_plan_fetch(conn, alt_plan, alt_clauses, alt_params, use_title_vec)
 
             fuzzy_fallback_used = False
             if not candidates and query and query.strip():
                 narrow_where = " AND ".join(where_clauses)
-                # On Postgres, query Migration 003's weighted_search_vector + gin_trgm_ops (%) indexes
-                # matching exact index expression nesting: lower(bp_unaccent(coalesce(..., ''))).
-                if use_pg:
+                try:
+                    conn.execute("SAVEPOINT pg_trgm_unaccent_search")
+                    pg_trgm_sql = (
+                        f"SELECT {_NARROW_JOB_COLS} FROM monitored_jobs m "
+                        f"WHERE {narrow_where} AND ("
+                        "m.weighted_search_vector @@ plainto_tsquery('simple', bp_unaccent(?)) "
+                        "OR lower(bp_unaccent(coalesce(m.title, ''))) % lower(bp_unaccent(?)) "
+                        "OR lower(bp_unaccent(coalesce(m.company_name, ''))) % lower(bp_unaccent(?))"
+                        ") ORDER BY GREATEST("
+                        "similarity(lower(bp_unaccent(coalesce(m.title, ''))), lower(bp_unaccent(?))), "
+                        "similarity(lower(bp_unaccent(coalesce(m.company_name, ''))), lower(bp_unaccent(?)))"
+                        ") DESC, m.first_discovered_at DESC LIMIT ?"
+                    )
+                    q_clean = query.strip()
+                    pg_rows = conn.execute(
+                        pg_trgm_sql,
+                        tuple([*params, q_clean, q_clean, q_clean, q_clean, q_clean, fetch_limit]),
+                    ).fetchall()
+                    conn.execute("RELEASE SAVEPOINT pg_trgm_unaccent_search")
+                    if pg_rows:
+                        _append_narrow_rows(pg_rows)
+                        fuzzy_fallback_used = True
+                except SafetyError:
+                    raise
+                except DB_ERRORS:
                     try:
-                        conn.execute("SAVEPOINT pg_trgm_unaccent_search")
-                        pg_trgm_sql = (
-                            f"SELECT {_NARROW_JOB_COLS} FROM monitored_jobs m "
-                            f"WHERE {narrow_where} AND ("
-                            "m.weighted_search_vector @@ plainto_tsquery('simple', bp_unaccent(?)) "
-                            "OR lower(bp_unaccent(coalesce(m.title, ''))) % lower(bp_unaccent(?)) "
-                            "OR lower(bp_unaccent(coalesce(m.company_name, ''))) % lower(bp_unaccent(?))"
-                            ") ORDER BY GREATEST("
-                            "similarity(lower(bp_unaccent(coalesce(m.title, ''))), lower(bp_unaccent(?))), "
-                            "similarity(lower(bp_unaccent(coalesce(m.company_name, ''))), lower(bp_unaccent(?)))"
-                            ") DESC, m.first_discovered_at DESC LIMIT ?"
-                        )
-                        q_clean = query.strip()
-                        pg_rows = conn.execute(
-                            pg_trgm_sql,
-                            tuple([*params, q_clean, q_clean, q_clean, q_clean, q_clean, fetch_limit]),
-                        ).fetchall()
+                        conn.execute("ROLLBACK TO SAVEPOINT pg_trgm_unaccent_search")
                         conn.execute("RELEASE SAVEPOINT pg_trgm_unaccent_search")
-                        if pg_rows:
-                            _append_narrow_rows(pg_rows)
-                            fuzzy_fallback_used = True
                     except SafetyError:
                         raise
                     except DB_ERRORS:
-                        try:
-                            conn.execute("ROLLBACK TO SAVEPOINT pg_trgm_unaccent_search")
-                            conn.execute("RELEASE SAVEPOINT pg_trgm_unaccent_search")
-                        except SafetyError:
-                            raise
-                        except DB_ERRORS:
-                            pass
+                        pass
 
                 if not candidates:
-                    # Multilingual (unaccent) & typo-tolerant (trigram) fallback for SQLite or non-migrated Postgres
-                    fallback_cols = f"{_NARROW_JOB_COLS}, m.requirements" if include_description else _NARROW_JOB_COLS
+                    fallback_cols = (
+                        f"{_NARROW_JOB_COLS}, m.requirements" if include_description else _NARROW_JOB_COLS
+                    )
                     fallback_limit = 500 if include_description else 400
                     fallback_rows = conn.execute(
                         f"SELECT {fallback_cols} FROM monitored_jobs m "
@@ -458,7 +359,6 @@ def execute_monitored_jobs_search(
                         )
                         if score >= 1.5:
                             seen_ids.add(jid)
-                            posted_dt = parse_freshness_timestamp(row[3])
                             first_dt = (
                                 datetime.fromtimestamp(float(row[4]), tz=timezone.utc)
                                 if row[4] is not None and float(row[4]) > 0
@@ -471,7 +371,7 @@ def execute_monitored_jobs_search(
                                         id=jid,
                                         title=row[1] or "",
                                         company=row[2],
-                                        posted_at=posted_dt,
+                                        posted_at=parse_freshness_timestamp(row[3]),
                                         first_seen_at=first_dt,
                                         first_discovered_at=float(row[4]) if row[4] is not None else None,
                                         last_checked_at=float(row[5]) if row[5] is not None else None,
@@ -488,7 +388,6 @@ def execute_monitored_jobs_search(
                 candidates = [
                     c for c in candidates if normalize_company_slug(c.company) not in blocked_slugs
                 ]
-
             if not candidates:
                 return []
 
@@ -519,6 +418,7 @@ def execute_monitored_jobs_search(
                 ranked_candidates = candidates
             else:
                 ranked_candidates = sort_jobs_by_freshness(candidates)
+
             if not ranked_candidates:
                 return []
 
@@ -536,8 +436,7 @@ def execute_monitored_jobs_search(
                         else "m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at"
                     )
                     rows = conn.execute(
-                        f"SELECT {hydrate_cols} "
-                        f"FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
+                        f"SELECT {hydrate_cols} FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
                         tuple(chunk),
                     ).fetchall()
                     for row in rows:
@@ -586,28 +485,22 @@ def execute_monitored_jobs_search(
 
     if exclude_keywords:
         ex_low = [ek.strip().lower() for ek in exclude_keywords if ek and ek.strip()]
-        filtered: list[JobListing] = []
-        for j in results:
-            t_low = (j.title or "").lower()
-            d_low = (j.description or "").lower()
-            if any(ek in t_low or ek in d_low for ek in ex_low):
-                continue
-            filtered.append(j)
-        results = filtered
+        results = [
+            j
+            for j in results
+            if not any(
+                ek in (j.title or "").lower() or ek in (j.description or "").lower()
+                for ek in ex_low
+            )
+        ]
 
     if relevance_active and not fuzzy_fallback_used:
         results = (
             filter_and_rank_with_location_reading(
-                parsed_location,
-                results,
-                mode=settings.relevance_mode,
+                parsed_location, results, mode=settings.relevance_mode
             )
             if alt is not None and parsed_location is not None
-            else filter_and_rank_by_relevance(
-                query,
-                results,
-                mode=settings.relevance_mode,
-            )
+            else filter_and_rank_by_relevance(query, results, mode=settings.relevance_mode)
         )
         return results[:limit]
 

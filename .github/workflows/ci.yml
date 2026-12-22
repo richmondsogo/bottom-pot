@@ -9,90 +9,52 @@ permissions:
   contents: read
 
 jobs:
-  backend-and-db-safety:
+  backend-checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bottom_pot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
-      BOTTOM_POT_TEST_MODE: "1"
-      TESTING: "1"
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bottom_pot_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bottom_pot_test
+      MONITORING_ENABLED: "false"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
+          cache: pip
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
-      - name: Install root Playwright package for config isolation tests
-        run: npm install --no-save @playwright/test
-      - name: Run Ruff lint check (including BLE001 on safety packages)
+      - name: Run Ruff lint check
         run: python -m ruff check src/ tests/ scripts/
       - name: Run secret scan
         run: python scripts/check_secrets.py
-      - name: Run database safety static & policy check
-        run: python scripts/check_db_safety.py
-      - name: Run repository hygiene & docs link check
-        run: python scripts/check_repo_hygiene.py
-      - name: Run offline beta smoke check
-        run: python scripts/smoke.py
-      - name: Run database safety & Playwright isolation regression tests
-        run: |
-          python -m pytest tests/test_operational_db_safety.py tests/test_playwright_isolation.py -v
-      - name: Run full Python backend test suite
-        run: python -m pytest -q
-
-  windows-safety:
-    runs-on: windows-latest
-    env:
-      BOTTOM_POT_TEST_MODE: "1"
-      TESTING: "1"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      - name: Verify Windows PowerShell 5.1 Desktop
-        shell: powershell
-        run: |
-          $PSVersionTable | Out-String | Write-Host
-          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSEdition -ne "Desktop") {
-            throw "Expected Windows PowerShell 5.1 Desktop"
-          }
-      - name: Install Python dependencies
-        shell: powershell
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
-      - name: Install root Playwright package for config isolation tests
-        shell: powershell
-        run: npm install --no-save @playwright/test
-      - name: Run database safety static & policy check
-        shell: powershell
-        run: python scripts/check_db_safety.py
-      - name: Run repository hygiene check
-        shell: powershell
-        run: python scripts/check_repo_hygiene.py
-      - name: Run Windows DB safety, Playwright isolation, and PowerShell 5.1 launcher tests
-        shell: powershell
-        run: |
-          python -m pytest tests/test_operational_db_safety.py tests/test_playwright_isolation.py tests/test_run_prod_launcher.py -v
-      - name: Run full Python backend test suite on Windows
-        shell: powershell
-        run: python -m pytest -q
+      - name: Run Python tests against real PostgreSQL
+        run: python -m pytest -v
 
   frontend-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
       - name: CSS cascade lint

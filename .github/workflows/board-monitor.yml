@@ -40,7 +40,6 @@ jobs:
       - name: Run Board Monitor (Direct Neon DATABASE_URL or Vercel Cron fallback)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          BOTTOM_POT_ALLOW_TEST_POSTGRES: '1'
           BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
           SITE_URL: ${{ vars.SITE_URL || vars.BOTTOM_POT_URL || '' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -51,7 +50,7 @@ jobs:
         run: |
           if [ -n "${DATABASE_URL:-}" ]; then
             pip install -q -r requirements.txt
-            python -m src.monitoring.board_monitor --seed-catalog --run-once --limit "${MAX_BOARDS}"
+            python -m src.monitoring.board_monitor --seed-catalog --run-once --limit "${MAX_BOARDS}" --budget 900
             exit 0
           fi
 

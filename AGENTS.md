@@ -8,30 +8,29 @@ Authoritative working agreement for autonomous and human contributors. Read this
 - Read [`docs/LESSONS.md`](docs/LESSONS.md) first so past mistakes do not recur.
 - Restate the owner's phase/step scope at the top of every PR body (no silent scope substitution).
 - Obey the **Scoped Provider Freeze** (§6): add zero new ATS providers or curated employer boards without explicit owner approval, and keep new universal RSS/Sitemap feeds disabled until permission review passes.
-- Never open, move, migrate, or modify operational `data/` files or `subscriptions.csv` (`ADR 0030` / `ADR 0032`).
+- Never run destructive database tests against production `DATABASE_URL` — always point `pytest` at a dedicated local Postgres DB or disposable Neon branch via `TEST_DATABASE_URL`.
 
 **Before you finish:**
 - Never write commit SHAs into any active committed doc (record PR number + merge SHA in the PR description after merge).
 - Never allow real network/DNS calls in offline tests (mark true live tests `@pytest.mark.live`).
 - If you fix a bug class, add a `docs/LESSONS.md` entry and an automated check in the same PR.
 - Update any active docs (`README.md`, `AGENTS.md`, `SECURITY.md`, `docs/`) invalidated by your changes before finishing (keep edits minimal and factual).
-- Run `ruff`, `check_secrets.py`, `check_db_safety.py`, `check_repo_hygiene.py`, `smoke.py`, `node scripts/lint_css_cascade.js`, and `.\scripts\verify.ps1`.
+- Run `ruff`, `check_secrets.py`, `pytest -v` (against real Postgres), `node scripts/lint_css_cascade.js`, and frontend `lint`/`test`/`build`.
 
 ---
 
-## 1. Critical Operational Data Safety (`ADR 0030`, `ADR 0032`)
+## 1. PostgreSQL-Only Storage & Data Safety
 
-1. **Operational SQLite is never test data:** Never open, migrate, checkpoint, move, or delete `<repo>/data/cache.sqlite`, `-wal`/`-shm`/`-journal` sidecars, `cache.sqlite.bak-*`, `.cache.sqlite.restore-staging-*`, `<repo>/subscriptions.csv`, the outside-repo default production dir, or `BOTTOM_POT_DATA_DIR`.
-2. **Disposable workspaces only:** Tests (`pytest`), Playwright E2E, `scripts/smoke.py`, and temporary servers must isolate to a fresh temp directory (`OwnedDisposableWorkspace` / `tmp_path` / `mkdtempSync`) and fail closed (`UnsafeDatabasePathError`) on protected paths.
-3. **Default-deny operational runtime:** Only documented entrypoints (`scripts/run_prod.ps1`, `board_monitor:main`, `scripts.db_backup:main`, cache repair CLIs) may touch operational DBs with explicit `BOTTOM_POT_ALLOW_OPERATIONAL_DB=1` / `--allow-operational-db` outside test/CI contexts. Never put `BOTTOM_POT_ALLOW_OPERATIONAL_DB=1` in `.env` or `.env.example`.
-4. **Never swallow `SafetyError`:** `SafetyError` and `UnsafeDatabasePathError` must always propagate uncaught (`docs/exception-audit.md`). `UnsafeRedirectError` converts fail-closed at explicit network boundary adapters.
+1. **Single storage backend:** PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`) is the sole database backend. SQLite and CSV operational fallbacks have been removed.
+2. **Test isolation:** Run `pytest` only against a dedicated local Postgres instance or disposable Neon branch via `TEST_DATABASE_URL`, never production `DATABASE_URL`.
+3. **Never swallow `SafetyError`:** `SafetyError` must always propagate uncaught. `UnsafeRedirectError` converts fail-closed at explicit network boundary adapters.
 
 ---
 
 ## 2. Precedence, Hosting Scope & Git Workflow
 
 1. **Precedence:** Active user prompt -> `AGENTS.md` & [`BUILD_PROTOCOL.md`](BUILD_PROTOCOL.md) -> [`CONTEXT.md`](CONTEXT.md) & [`DESIGN.md`](DESIGN.md) -> `.agents/skills/` -> defaults.
-2. **Hosting scope (Unified Vercel + Neon Postgres, optional container self-host):** Production deploys inside **one Vercel project** ([`vercel.json`](vercel.json), `frontend/dist` static SPA + [`api/index.py`](api/index.py) FastAPI entrypoint) backed by serverless **Neon PostgreSQL** (`DATABASE_URL`), a daily Hobby safety cron (`/api/cron/monitor`), and off-the-hour GitHub Actions workers running directly against Neon `DATABASE_URL` when configured ([`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml) every 3h `:17`, [`.github/workflows/eligibility-enrich.yml`](.github/workflows/eligibility-enrich.yml) every 4h `:23`, [`.github/workflows/global-feeds-sync.yml`](.github/workflows/global-feeds-sync.yml) every 4h `:43`, plus daily FX sync `:13` and health digest `:37`). When `DATABASE_URL` is unset (local dev or root `Dockerfile`), FastAPI runs with an in-process `BoardMonitor` backed by persistent WAL SQLite and `subscriptions.csv` on `BOTTOM_POT_DATA_DIR`.
+2. **Hosting scope (Unified Vercel + Neon Postgres, optional container self-host):** Production deploys inside **one Vercel project** ([`vercel.json`](vercel.json), `frontend/dist` static SPA + [`api/index.py`](api/index.py) FastAPI entrypoint) backed by serverless **Neon PostgreSQL** (`DATABASE_URL`), a daily Hobby safety cron (`/api/cron/monitor`), and off-the-hour GitHub Actions workers running directly against Neon `DATABASE_URL` ([`.github/workflows/board-monitor.yml`](.github/workflows/board-monitor.yml) every 3h `:17`, [`.github/workflows/eligibility-enrich.yml`](.github/workflows/eligibility-enrich.yml) every 4h `:23`, [`.github/workflows/global-feeds-sync.yml`](.github/workflows/global-feeds-sync.yml) every 4h `:43`, plus daily FX sync `:13` and health digest `:37`). Local development and self-hosted containers also connect directly to PostgreSQL via `DATABASE_URL`.
 3. **Primary branch protection:** Never commit directly to `main`. Work on isolated step/feature branches and merge via standard merge commits (`--no-ff`) only after CI is green. Delete merged branches locally and on `origin` immediately after merging.
 4. **Provenance tracking:** Git history and merged PRs own provenance. Never write commit SHAs inside committed active markdown files (`scripts/check_repo_hygiene.py` fails on SHAs outside `docs/history/`).
 
@@ -40,7 +39,7 @@ Authoritative working agreement for autonomous and human contributors. Read this
 ## 3. Product Direction & Extraction Invariants
 
 - **Global by design (`CONTEXT.md`):** Serve applicants worldwide while treating Nigeria and wider Africa as first-class validation markets. Never assume every applicant is Nigerian or convert `"Remote"` / missing eligibility into `"Worldwide"`.
-- **Two-phase monitored-first discovery (`SERPER_MODE=fallback`) & daemon safety:** Production runs prefer `MONITORING_ENABLED=true` and `SERPER_MODE=fallback`, querying monitored boards, direct company probes, and Nigerian scrapers in Phase 1 before falling back to Serper below `serper_fallback_min_results` (unless `live_discovery=true`). `BoardMonitor` startup in `src/api/main.py` is strictly gated on `not is_test_or_disposable_context()`.
+- **Index-first discovery (`SERPER_MODE=fallback`):** Production runs prefer `SERPER_MODE=fallback`, querying the indexed PostgreSQL store first in Phase 1 before falling back to Serper below `serper_fallback_min_results` (unless `live_discovery=true`). Live HTML scraping is never executed in the `/search` request path; Nigerian job boards (`MyJobMag`, `HotNigerianJobs`) are hydrated in the background via `global-feeds-sync.yml`.
 - **Keep four dimensions separate:** `Work arrangement` (`onsite`/`hybrid`/`remote`/`unknown`), `Source geography`, `Job geography`, and `Applicant eligibility` (`eligible`/`restricted`/`unknown` per ISO-2 country).
 - **Unknown beats wrong (`ADR 0001`) & backend owns parsing (`ADR 0003`, `ADR 0034`):** Structured data precedes DOM heuristics (zero LLMs when deterministic data exists). Frontend consumes backend `FreshnessTier`, `company_domain` (including post-enrichment `apply_url`/corporate `mailto:` refreshes), and `POST /api/eligibility/evaluate` without re-parsing raw snippets.
 - **Real fixtures & budgets:** Parser changes require real fixtures; tracked images or fixtures exceeding `500 KB` must be justified in [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
@@ -61,7 +60,7 @@ Authoritative working agreement for autonomous and human contributors. Read this
 
 ## 5. Verification Gates Before Completion
 
-Run all automated checks (`python -m ruff check src/ tests/ scripts/`, `python scripts/check_secrets.py`, `python scripts/check_db_safety.py`, `python scripts/check_repo_hygiene.py`, `python scripts/smoke.py`, `python -m pytest -q`, `node scripts/lint_css_cascade.js`, `npm --prefix frontend run lint`, `npm --prefix frontend run test`, `npm --prefix frontend run build`, Playwright E2E, `.\scripts\verify.ps1`), review `git status` and `git diff`, check protected-asset hashes, and verify UI changes across `1920`, `1440`, `1024`, `768`, and `390` viewports. Configuration reference lives in [`src/core/settings.py`](src/core/settings.py) and [`docs/operations/RUNBOOK.md`](docs/operations/RUNBOOK.md).
+Run `python -m ruff check src/ tests/ scripts/`, `python scripts/check_secrets.py`, `python -m pytest -v` (against real PostgreSQL), `node scripts/lint_css_cascade.js`, `npm --prefix frontend run lint`, `npm --prefix frontend run test`, and `npm --prefix frontend run build`, then review `git status` and `git diff`. Configuration reference lives in [`src/core/settings.py`](src/core/settings.py) and [`docs/operations/RUNBOOK.md`](docs/operations/RUNBOOK.md).
 
 ---
 

@@ -30,7 +30,7 @@ Bottom Pot cuts that out:
 |---|---|---|
 | **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Continuously polled into a full-text index for instant search |
 | **Enterprise ATS (1)** | Workday | On-demand live discovery and page enrichment |
-| **Nigerian Job Boards (3)** | Jobberman, MyJobMag, HotNigerianJobs | Direct extraction preserving company domains, logos, and descriptions (plus background RSS hydration for MyJobMag and HotNigerianJobs) |
+| **Nigerian Job Boards (RSS)** | MyJobMag, HotNigerianJobs | Background RSS ingestion and detail hydration into the Postgres index via `global-feeds-sync.yml` (zero live HTML scraping during `/search`) |
 | **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, config-driven RSS / Sitemap + JSON-LD templates | Scheduled background ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
 
 See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full source catalog and lifecycle policy.
@@ -41,7 +41,7 @@ See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full sour
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS (`frontend/`)
 - **Backend:** FastAPI, Python 3.12, Server-Sent Events streaming (`src/`, `api/index.py`)
-- **Storage:** Neon PostgreSQL (weighted `tsvector` + `pg_trgm` + `unaccent` GIN) in production; SQLite FTS5 locally
+- **Storage:** PostgreSQL (Neon in production; weighted `tsvector` + `pg_trgm` + `unaccent` GIN) via `DATABASE_URL`
 - **Deployment:** Single Vercel project serving both the SPA and FastAPI serverless API, with scheduled GitHub Actions for board polling and eligibility enrichment
 
 For module layout and architecture decisions, see [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/README.md`](docs/adr/README.md).
@@ -73,22 +73,10 @@ cp .env.example .env
 cp frontend/.env.example frontend/.env.local
 ```
 
-Run the offline smoke check (uses a disposable DB, zero external API calls):
+Set `DATABASE_URL` in `.env` (a local PostgreSQL instance or Neon branch), then start the server:
 
 ```bash
-python scripts/smoke.py
-```
-
-Start the local server:
-
-```powershell
-# Windows (PowerShell)
-.\scripts\run_prod.ps1
-```
-
-```bash
-# macOS / Linux
-BOTTOM_POT_ALLOW_OPERATIONAL_DB=1 python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
 ```
 
 - `http://127.0.0.1:8000/` — Home
@@ -96,11 +84,13 @@ BOTTOM_POT_ALLOW_OPERATIONAL_DB=1 python -m uvicorn src.api.main:app --host 127.
 
 ### Running Tests
 
-All unit and integration tests run 100% offline with network access blocked by default:
+Backend integration tests run against real PostgreSQL (`TEST_DATABASE_URL` or `DATABASE_URL`):
 
 ```bash
 python -m ruff check src/ tests/ scripts/
-python -m pytest -q
+python scripts/check_secrets.py
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/bottom_pot_test python -m pytest -v
+node scripts/lint_css_cascade.js
 npm --prefix frontend run lint
 npm --prefix frontend run test
 npm --prefix frontend run build
