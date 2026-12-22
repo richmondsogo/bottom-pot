@@ -1,6 +1,6 @@
 """Backend storage queries and mutations for the Admin Command Center.
 
-Supports both SQLite (dev/test) and Neon PostgreSQL (prod) with zero broad exception
+Supports Neon PostgreSQL with zero broad exception
 handlers so ``SafetyError`` always propagates uncaught.
 """
 

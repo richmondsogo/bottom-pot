@@ -1,4 +1,4 @@
-"""Fail-closed $8.00/month hard cap & ~$0.26/day throttle spend ledger (SQLite & Neon Postgres).
+"""Fail-closed $8.00/month hard cap & ~$0.26/day throttle spend ledger (PostgreSQL).
 
 All monetary math uses exact integer micro-USD (``$1.00 == 1_000_000`` micro-USD)
 to prevent floating-point drift. Every LLM request reserves worst-case estimated
@@ -71,17 +71,9 @@ class BudgetExhaustedError(RuntimeError):
 def ensure_budget_tables(conn: Any) -> None:
     conn.execute(_CREATE_LEDGER_SQL)
     conn.execute(_CREATE_RESERVATIONS_SQL)
-    # Additive migration for pre-existing tables without thoughts_tokens
-    if getattr(conn, "is_postgres", False):
-        conn.execute(
-            "ALTER TABLE eligibility_spend_ledger ADD COLUMN IF NOT EXISTS thoughts_tokens BIGINT NOT NULL DEFAULT 0"
-        )
-    else:
-        cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(eligibility_spend_ledger)").fetchall()}
-        if "thoughts_tokens" not in cols:
-            conn.execute(
-                "ALTER TABLE eligibility_spend_ledger ADD COLUMN thoughts_tokens BIGINT NOT NULL DEFAULT 0"
-            )
+    conn.execute(
+        "ALTER TABLE eligibility_spend_ledger ADD COLUMN IF NOT EXISTS thoughts_tokens BIGINT NOT NULL DEFAULT 0"
+    )
     conn.commit()
 
 
@@ -136,7 +128,7 @@ def estimate_single_job_microusd(
 def _ensure_period_row(
     conn: Any, period_type: str, period_key: str, now: float, *, lock: bool = False
 ) -> tuple[int, int]:
-    suffix = " FOR UPDATE" if (lock and getattr(conn, "is_postgres", False)) else ""
+    suffix = " FOR UPDATE" if lock else ""
     row = conn.execute(
         "SELECT spent_microusd, reserved_microusd FROM eligibility_spend_ledger "
         f"WHERE period_type = ? AND period_key = ?{suffix}",

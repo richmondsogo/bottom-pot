@@ -116,9 +116,8 @@ async def call_storage_offload(
     *args: Any,
     **kwargs: Any,
 ) -> Any:
-    """Offload blocking DB store calls off the event loop except on ``:memory:`` SQLite."""
-    if str(getattr(store, "db_path", "")) == ":memory:":
-        return fn(*args, **kwargs)
+    """Offload blocking PostgreSQL store calls off the asyncio event loop."""
+    _ = store
     return await asyncio.to_thread(fn, *args, **kwargs)
 
 

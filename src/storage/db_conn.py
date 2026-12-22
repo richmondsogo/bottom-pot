@@ -1,42 +1,30 @@
-"""Dual-backend connection helpers for SQLite (local/tests) and Neon PostgreSQL."""
+"""PostgreSQL connection pooling and transaction management."""
 
 from __future__ import annotations
 
 import atexit
 import os
-import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+import psycopg2
+import psycopg2.extras
+from psycopg2.pool import ThreadedConnectionPool
+
 from src.core.exceptions import SafetyError
 from src.core.settings import settings
-from src.safety.db_safety import is_test_or_disposable_context
-
-try:
-    import psycopg2
-    import psycopg2.extras
-    from psycopg2.pool import ThreadedConnectionPool
-
-    PG_AVAILABLE = True
-    _PG_ERROR_TYPES: tuple[type[BaseException], ...] = (psycopg2.Error,)
-except ImportError:  # pragma: no cover - psycopg2-binary expected in prod/dev
-    psycopg2 = None  # type: ignore[assignment]
-    ThreadedConnectionPool = None  # type: ignore[assignment, misc]
-    PG_AVAILABLE = False
-    _PG_ERROR_TYPES = ()
 
 DB_ERRORS: tuple[type[BaseException], ...] = (
-    sqlite3.Error,
-    *_PG_ERROR_TYPES,
+    psycopg2.Error,
     OSError,
     ValueError,
     TypeError,
 )
 
 _PG_POOLS_LOCK = threading.RLock()
-_PG_POOLS: dict[str, Any] = {}
+_PG_POOLS: dict[str, ThreadedConnectionPool] = {}
 _PG_LAST_OK: dict[int, float] = {}
 _PG_HEALTHCHECK_INTERVAL_S = 30.0
 
@@ -49,19 +37,9 @@ def _is_pg_dsn(value: str | None) -> bool:
 
 
 def resolve_database_url(explicit_url: str | None = None) -> str | None:
-    """
-    Resolve an active PostgreSQL DSN or return ``None`` to use local SQLite.
-
-    Fail-closed inside automated test/CI contexts unless either an explicit URL
-    was supplied directly or ``BOTTOM_POT_ALLOW_TEST_POSTGRES=1`` is set.
-    """
+    """Resolve the active PostgreSQL DSN from explicit arg, settings, or environment."""
     if isinstance(explicit_url, str) and explicit_url.strip():
         return explicit_url.strip() if _is_pg_dsn(explicit_url) else None
-
-    if is_test_or_disposable_context():
-        allow_test_pg = os.environ.get("BOTTOM_POT_ALLOW_TEST_POSTGRES", "").strip().lower()
-        if allow_test_pg not in {"1", "true", "yes"}:
-            return None
 
     for candidate in (
         settings.database_url,
@@ -73,19 +51,23 @@ def resolve_database_url(explicit_url: str | None = None) -> str | None:
     return None
 
 
+def require_database_url(explicit_url: str | None = None) -> str:
+    """Return a valid PostgreSQL DSN or fail fast with a clear configuration error."""
+    dsn = resolve_database_url(explicit_url)
+    if not dsn:
+        raise RuntimeError(
+            "DATABASE_URL (PostgreSQL) is required. Set DATABASE_URL in your environment or .env."
+        )
+    return dsn
+
+
 def is_postgres_enabled(explicit_url: str | None = None) -> bool:
-    """Return True when runtime persistence targets PostgreSQL instead of SQLite."""
+    """Return True when a PostgreSQL DSN is configured."""
     return resolve_database_url(explicit_url) is not None
 
 
 def qmark_to_pyformat(sql: str, *, has_params: bool = True) -> str:
-    """
-    Translate SQLite ``?`` placeholders into psycopg2 ``%s`` placeholders.
-
-    Respects single-quoted SQL literals (including ``''`` escapes) and doubles literal
-    ``%`` characters whenever ``has_params`` is True so ``LIKE '%remote%'`` filters do
-    not confuse ``psycopg2`` parameter interpolation.
-    """
+    """Translate ``?`` placeholders into psycopg2 ``%s`` placeholders safely."""
     out: list[str] = []
     in_quote = False
     i = 0
@@ -112,7 +94,7 @@ def qmark_to_pyformat(sql: str, *, has_params: bool = True) -> str:
 
 
 class PostgresConnectionWrapper:
-    """SQLite-compatible thin adapter over a psycopg2 connection."""
+    """Thin psycopg2 connection wrapper with cursor tracking and ``execute_values``."""
 
     is_postgres: bool = True
 
@@ -140,8 +122,6 @@ class PostgresConnectionWrapper:
     ) -> None:
         if not rows:
             return
-        if not PG_AVAILABLE or psycopg2 is None:
-            raise RuntimeError("psycopg2-binary is required for PostgreSQL connections")
         cur = self._conn.cursor()
         self._cursors.append(cur)
         psycopg2.extras.execute_values(cur, sql, rows, page_size=page_size)
@@ -161,11 +141,7 @@ class PostgresConnectionWrapper:
         self._cursors.clear()
 
 
-def _get_or_create_pool(db_url: str) -> Any:
-    if not PG_AVAILABLE or ThreadedConnectionPool is None:
-        raise RuntimeError(
-            "DATABASE_URL is configured for PostgreSQL, but psycopg2-binary is not installed."
-        )
+def _get_or_create_pool(db_url: str) -> ThreadedConnectionPool:
     with _PG_POOLS_LOCK:
         pool = _PG_POOLS.get(db_url)
         if pool is None or getattr(pool, "closed", False):
@@ -179,8 +155,8 @@ def _get_or_create_pool(db_url: str) -> Any:
         return pool
 
 
-def _acquire_healthy_pg_conn(pool: Any) -> Any:
-    """Borrow a live connection from the pool, validating stale/idle handles periodically."""
+def _acquire_healthy_pg_conn(pool: ThreadedConnectionPool) -> Any:
+    """Borrow a live connection from the pool, revalidating idle handles periodically."""
     now = time.monotonic()
     for attempt in range(2):
         conn = pool.getconn()
@@ -209,14 +185,10 @@ def _acquire_healthy_pg_conn(pool: Any) -> Any:
 
 
 @contextmanager
-def managed_postgres_connection(db_url: str) -> Iterator[PostgresConnectionWrapper]:
-    """
-    Borrow a pooled psycopg2 connection wrapped for uniform ``execute`` usage.
-
-    Commits cleanly on block exit, rolls back on errors, and discards broken sockets
-    so Neon scale-to-zero reconnects remain transparent.
-    """
-    pool = _get_or_create_pool(db_url)
+def managed_postgres_connection(db_url: str | None = None) -> Iterator[PostgresConnectionWrapper]:
+    """Borrow a pooled psycopg2 connection, commit on success, and discard broken sockets."""
+    resolved = require_database_url(db_url)
+    pool = _get_or_create_pool(resolved)
     raw_conn = _acquire_healthy_pg_conn(pool)
     wrapper = PostgresConnectionWrapper(raw_conn)
     committed = False

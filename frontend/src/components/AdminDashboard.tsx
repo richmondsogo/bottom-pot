@@ -4,28 +4,14 @@ import { toast } from 'sonner';
 import { apiUrl } from '../lib/apiBase';
 import { matchesTokenQuery } from '../lib/filter';
 import { LogoSymbol } from './BottomPotLogo';
-import { AdminBoardsSection, AdminJobsSection } from './admin/AdminBoardsAndJobs';
+import { AdminBoardsSection } from './admin/AdminBoardsSection';
+import { AdminCompaniesSection } from './admin/AdminCompaniesSection';
 import { AdminAuditSection, AdminControlsSection } from './admin/AdminControlsAndAudit';
+import { AdminJobsSection } from './admin/AdminJobsSection';
+import { AdminOverviewSection } from './admin/AdminOverviewSection';
+import { AdminReportsSection } from './admin/AdminReportsSection';
 import { Button } from './ui/button';
-import { Input } from './ui/input';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './ui/select';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from './ui/table';
-import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
-import {
-  formatRelativeTs,
   type AdminJobRow,
   type AdminSectionId,
   type AuditEntry,
@@ -65,24 +51,6 @@ const SYSTEM_NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: stri
 const NAV_ITEMS = [...PRIMARY_NAV_ITEMS, ...SYSTEM_NAV_ITEMS];
 
 const COMPANY_PAGE_SIZE = 50;
-
-const COMPANY_SORT_LABELS: Record<'jobs' | 'name' | 'remote' | 'blocked', string> = {
-  jobs: 'Sort: Most jobs',
-  name: 'Sort: Name A–Z',
-  remote: 'Sort: Highest remote',
-  blocked: 'Sort: Blocked first',
-};
-
-const MANUAL_TRIGGERS: Array<[string, string]> = [
-  ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
-  ['Run eligibility enricher', '/api/admin/actions/enrich'],
-  ['Sync global & RSS feeds', '/api/admin/actions/sync-feeds'],
-  ['Sync companies from jobs', '/api/admin/actions/sync-companies'],
-  ['Sync daily FX rates', '/api/admin/actions/sync-fx'],
-  ['Reap batches & prune', '/api/admin/actions/reap-prune'],
-  ['Flush search cache', '/api/admin/actions/clear-cache'],
-  ['Send health digest', '/api/admin/actions/send-digest'],
-];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenSearchWorkspace,
@@ -795,261 +763,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-14 pt-10 sm:pt-12 lg:pt-14 pb-24">
         <div className="max-w-[1040px] mx-auto flex flex-col gap-14">
           {section === 'overview' && (
-            <>
-              <header className="flex flex-wrap items-baseline justify-between gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
-                    Operations Control Center
-                  </h1>
-                  {summary && (
-                    <p className="text-[14.5px] text-[var(--ink-muted)]">
-                      {summary.healthy ? 'Healthy' : 'Attention required'} ·{' '}
-                      {config?.gemini_free_tier_mode
-                        ? 'Gemini Free Tier'
-                        : summary.gemini_configured
-                          ? 'Gemini paid cap active'
-                          : 'Gemini key unset'}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex md:hidden items-center gap-3">
-                  <Button type="button" variant="ghost" size="sm" onClick={onOpenSearchWorkspace}>
-                    Search
-                  </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={onLogout}>
-                    Sign out
-                  </Button>
-                </div>
-              </header>
-
-              {/* Open Typographic KPI Strip */}
-              <section
-                aria-label="Pipeline metrics"
-                className="grid grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-8"
-              >
-                <button
-                  type="button"
-                  onClick={() => openJobsFor({ status: 'active' })}
-                  className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
-                >
-                  <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
-                    Active jobs
-                  </span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                    {summary ? summary.total_active_jobs.toLocaleString() : '—'}
-                  </span>
-                  <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-                    {summary ? `${summary.hydration_pct}% hydrated` : '—'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openBoardsFor({ status: 'all' })}
-                  className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
-                >
-                  <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
-                    Tracked boards
-                  </span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                    {summary ? summary.total_boards.toLocaleString() : '—'}
-                  </span>
-                  <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-                    {summary ? `${summary.due_boards} due` : '—'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSection('controls')}
-                  className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
-                >
-                  <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
-                    Gemini spend
-                  </span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                    {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
-                  </span>
-                  <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-                    {summary ? `$${summary.month_cap_usd.toFixed(2)} cap` : '—'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSection('companies')}
-                  className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
-                >
-                  <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
-                    Employers
-                  </span>
-                  <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                    {companies.length.toLocaleString()}
-                  </span>
-                  <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-                    {summary ? `${summary.open_reports_count} open reports` : '—'}
-                  </span>
-                </button>
-              </section>
-
-              {summary && summary.zero_job_alarms.length > 0 && (
-                <div
-                  role="alert"
-                  className="px-4 py-3 rounded-xl bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[14px]"
-                >
-                  <span className="text-[var(--ink)]">
-                    Zero active listings on{' '}
-                    <strong className="font-medium text-destructive">
-                      {summary.zero_job_alarms.join(', ')}
-                    </strong>
-                    .
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      openBoardsFor({ status: 'failing', provider: summary.zero_job_alarms[0] })
-                    }
-                    className="cursor-pointer"
-                  >
-                    Inspect failing boards
-                  </Button>
-                </div>
-              )}
-
-              {/* Compact Manual Triggers */}
-              <section className="flex flex-col gap-4">
-                <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                  Manual triggers
-                </h2>
-
-                <div className="flex flex-wrap gap-2.5">
-                  {MANUAL_TRIGGERS.map(([label, path]) => (
-                    <Button
-                      key={path}
-                      type="button"
-                      variant="outline"
-                      disabled={busyKey !== null}
-                      onClick={() => void runAction(label, path)}
-                      className="cursor-pointer"
-                    >
-                      {busyKey === path ? 'Running…' : label}
-                    </Button>
-                  ))}
-                </div>
-
-                {lastOutput && (
-                  <pre
-                    role="status"
-                    className="p-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed"
-                  >
-                    {lastOutput}
-                  </pre>
-                )}
-              </section>
-
-              {/* Source Distribution Table */}
-              <section className="flex flex-col gap-4">
-                <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                  Inventory by source
-                </h2>
-
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Source</TableHead>
-                      <TableHead>Active jobs</TableHead>
-                      <TableHead>Share</TableHead>
-                      <TableHead className="text-right">Health</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {sortedSources.map((src) => (
-                      <TableRow
-                        key={src.name}
-                        onClick={() => openJobsFor({ provider: src.name, status: 'active' })}
-                        className="group cursor-pointer"
-                      >
-                        <TableCell className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                          {src.name}
-                        </TableCell>
-                        <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
-                          {src.count.toLocaleString()}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-3 min-w-[120px]">
-                            <div className="h-1 w-20 rounded-full bg-[var(--border)] overflow-hidden shrink-0">
-                              <div
-                                className="h-full rounded-full bg-[var(--neon)]"
-                                style={{ width: `${Math.min(100, src.share)}%` }}
-                              />
-                            </div>
-                            <span className="text-[13px] tabular-nums text-[var(--ink-muted)]">
-                              {src.share}%
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell
-                          className={`text-right text-[13.5px] font-medium ${
-                            src.isAlarm
-                              ? 'text-destructive'
-                              : src.count === 0
-                                ? 'text-[var(--ink-subtle)]'
-                                : 'text-[var(--neon-text)]'
-                          }`}
-                        >
-                          {src.isAlarm
-                            ? '0-job alarm'
-                            : src.count === 0
-                              ? 'No boards'
-                              : 'Healthy'}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </section>
-
-              {/* Recent Activity */}
-              {auditEntries.length > 0 && (
-                <section className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-4">
-                    <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
-                      Recent activity
-                    </h2>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSection('audit')}
-                      className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
-                    >
-                      View full log
-                    </Button>
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {auditEntries.slice(0, 5).map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="py-2 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[13.5px]"
-                      >
-                        <div className="flex items-baseline gap-3 min-w-0">
-                          <span className="font-medium text-[var(--ink)] shrink-0">
-                            {entry.action}
-                          </span>
-                          <span className="text-[var(--ink-muted)] truncate">{entry.summary}</span>
-                        </div>
-                        <span className="text-[13px] tabular-nums text-[var(--ink-subtle)] whitespace-nowrap">
-                          {formatRelativeTs(entry.created_at)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </>
+            <AdminOverviewSection
+              summary={summary}
+              config={config}
+              companiesCount={companies.length}
+              sortedSources={sortedSources}
+              auditEntries={auditEntries}
+              busyKey={busyKey}
+              lastOutput={lastOutput}
+              onRunAction={runAction}
+              onSelectSection={setSection}
+              onOpenBoardsFor={openBoardsFor}
+              onOpenJobsFor={openJobsFor}
+              onOpenSearchWorkspace={onOpenSearchWorkspace}
+              onLogout={onLogout}
+            />
           )}
 
           {section === 'boards' && (
@@ -1184,338 +912,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
 
           {section === 'companies' && (
-            <div className="flex flex-col gap-10">
-              <header className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-baseline gap-3">
-                  <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
-                    Employer directory
-                  </h1>
-                  <span className="text-[14px] tabular-nums text-[var(--ink-muted)]">
-                    {companies.length.toLocaleString()}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  size="lg"
-                  disabled={busyKey !== null}
-                  onClick={() =>
-                    void runAction('Sync companies from jobs', '/api/admin/actions/sync-companies')
-                  }
-                  className="rounded-full px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
-                >
-                  {busyKey === '/api/admin/actions/sync-companies' ? 'Syncing…' : 'Sync from jobs'}
-                </Button>
-              </header>
-
-              <div className="flex flex-col gap-5">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <Tabs
-                    value={companyFilter}
-                    onValueChange={(val) => {
-                      setCompanyFilter(val as 'all' | 'active' | 'blocked');
-                      setCompanyPage(0);
-                    }}
-                  >
-                    <TabsList variant="line" aria-label="Filter companies" className="gap-5 p-0">
-                      {(['all', 'active', 'blocked'] as const).map((tab) => (
-                        <TabsTrigger key={tab} value={tab} className="px-0.5 capitalize cursor-pointer">
-                          {tab}
-                        </TabsTrigger>
-                      ))}
-                    </TabsList>
-                  </Tabs>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <Input
-                      ref={searchInputRef}
-                      type="search"
-                      value={companyQuery}
-                      onChange={(e) => {
-                        setCompanyQuery(e.target.value);
-                        setCompanyPage(0);
-                      }}
-                      placeholder="Search company, domain, -exclude"
-                      aria-label="Filter companies"
-                      className="h-9 max-md:h-11 w-60"
-                    />
-                    <Select
-                      value={companyProvider || 'all'}
-                      onValueChange={(val) => {
-                        setCompanyProvider(val === 'all' || !val ? '' : val);
-                        setCompanyPage(0);
-                      }}
-                    >
-                      <SelectTrigger aria-label="Filter companies by source" className="h-9 max-md:h-11">
-                        <SelectValue>{companyProvider || 'All sources'}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent align="start">
-                        <SelectItem value="all">All sources</SelectItem>
-                        {companyProviders.map((prov) => (
-                          <SelectItem key={prov} value={prov}>
-                            {prov}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Select
-                      value={companySort}
-                      onValueChange={(val) => {
-                        if (val) {
-                          setCompanySort(val as 'jobs' | 'name' | 'remote' | 'blocked');
-                          setCompanyPage(0);
-                        }
-                      }}
-                    >
-                      <SelectTrigger aria-label="Sort companies" className="h-9 max-md:h-11">
-                        <SelectValue>{COMPANY_SORT_LABELS[companySort]}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent align="start">
-                        <SelectItem value="jobs">Sort: Most jobs</SelectItem>
-                        <SelectItem value="name">Sort: Name A–Z</SelectItem>
-                        <SelectItem value="remote">Sort: Highest remote</SelectItem>
-                        <SelectItem value="blocked">Sort: Blocked first</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Company</TableHead>
-                      <TableHead>Source</TableHead>
-                      <TableHead>Jobs</TableHead>
-                      <TableHead>Remote</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pagedCompanies.length === 0 ? (
-                      <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={6} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
-                          No employers match this filter.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      pagedCompanies.map((c) => (
-                        <TableRow
-                          key={c.slug}
-                          onClick={() => openJobsFor({ company: c.canonical_name, status: 'all' })}
-                          className="group cursor-pointer"
-                        >
-                          <TableCell>
-                            <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                              {c.canonical_name}
-                            </div>
-                            <div className="text-[12.5px] text-[var(--ink-subtle)] mt-0.5">
-                              {c.domain || c.slug}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
-                            {c.ats_provider ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openJobsFor({ provider: c.ats_provider ?? '', status: 'active' });
-                                }}
-                                className="hover:text-[var(--ink)] hover:underline underline-offset-4 cursor-pointer"
-                              >
-                                {c.ats_provider}
-                              </button>
-                            ) : (
-                              '—'
-                            )}
-                          </TableCell>
-                          <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
-                            {c.active_job_count.toLocaleString()}
-                          </TableCell>
-                          <TableCell className="text-[14px] tabular-nums text-[var(--ink-muted)]">
-                            {Math.round((c.remote_rate || 0) * 100)}%
-                          </TableCell>
-                          <TableCell
-                            className={`text-[13.5px] font-medium ${
-                              c.is_blocked ? 'text-destructive' : 'text-[var(--neon-text)]'
-                            }`}
-                          >
-                            {c.is_blocked ? 'Blocked (410)' : 'Active'}
-                          </TableCell>
-                          <TableCell
-                            className="text-right space-x-1"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => openJobsFor({ company: c.canonical_name, status: 'all' })}
-                              className="text-[var(--ink)] hover:text-[var(--neon-text)] cursor-pointer"
-                            >
-                              View jobs
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={busyKey === `co:${c.slug}`}
-                              onClick={() => void handleToggleCompanyBlock(c.slug, !c.is_blocked)}
-                              className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
-                            >
-                              {c.is_blocked ? 'Restore' : 'Block (410)'}
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-
-                {visibleCompanies.length > COMPANY_PAGE_SIZE && (
-                  <div className="pt-4 flex items-center justify-between text-[13.5px] text-[var(--ink-muted)]">
-                    <span className="tabular-nums">
-                      {safeCompanyPage * COMPANY_PAGE_SIZE + 1}–
-                      {Math.min(visibleCompanies.length, (safeCompanyPage + 1) * COMPANY_PAGE_SIZE)}{' '}
-                      of {visibleCompanies.length.toLocaleString()}
-                    </span>
-                    <div className="flex items-center gap-2.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={safeCompanyPage <= 0}
-                        onClick={() => setCompanyPage(Math.max(0, safeCompanyPage - 1))}
-                        className="cursor-pointer"
-                      >
-                        Previous
-                      </Button>
-                      <span className="text-[13px] tabular-nums text-[var(--ink-subtle)] px-1">
-                        {safeCompanyPage + 1} / {companyTotalPages}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={safeCompanyPage + 1 >= companyTotalPages}
-                        onClick={() => setCompanyPage(safeCompanyPage + 1)}
-                        className="cursor-pointer"
-                      >
-                        Next
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+            <AdminCompaniesSection
+              companiesCount={companies.length}
+              visibleCompanies={visibleCompanies}
+              pagedCompanies={pagedCompanies}
+              companyFilter={companyFilter}
+              setCompanyFilter={setCompanyFilter}
+              companyQuery={companyQuery}
+              setCompanyQuery={setCompanyQuery}
+              companyProvider={companyProvider}
+              setCompanyProvider={setCompanyProvider}
+              companyProviders={companyProviders}
+              companySort={companySort}
+              setCompanySort={setCompanySort}
+              safeCompanyPage={safeCompanyPage}
+              companyTotalPages={companyTotalPages}
+              companyPageSize={COMPANY_PAGE_SIZE}
+              setCompanyPage={setCompanyPage}
+              busyKey={busyKey}
+              searchInputRef={searchInputRef}
+              onRunAction={runAction}
+              onToggleCompanyBlock={handleToggleCompanyBlock}
+              onOpenJobsFor={openJobsFor}
+            />
           )}
 
           {section === 'reports' && (
-            <div className="flex flex-col gap-10">
-              <header className="flex flex-wrap items-center justify-between gap-4">
-                <h1 className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.03em] leading-[1.1] text-[var(--ink)]">
-                  User QA reports
-                </h1>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="lg"
-                  onClick={() => void handleExportEval()}
-                  className="rounded-full px-5 cursor-pointer"
-                >
-                  Export golden eval JSON
-                </Button>
-              </header>
-
-              <div className="flex flex-col gap-5">
-                <Tabs
-                  value={reportFilter}
-                  onValueChange={(val) =>
-                    setReportFilter(val as 'all' | 'open' | 'confirmed' | 'dismissed')
-                  }
-                >
-                  <TabsList variant="line" aria-label="Filter QA reports" className="gap-5 p-0">
-                    {(['all', 'open', 'confirmed', 'dismissed'] as const).map((tab) => (
-                      <TabsTrigger key={tab} value={tab} className="px-0.5 capitalize cursor-pointer">
-                        {tab}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Listing</TableHead>
-                      <TableHead>Reports</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Decision</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleReports.length === 0 ? (
-                      <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={5} className="py-12 text-[14.5px] text-[var(--ink-muted)]">
-                          No user reports in queue.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      visibleReports.map((r) => (
-                        <TableRow
-                          key={r.job_id}
-                          onClick={() => openJobsFor({ q: r.job_id, status: 'all' })}
-                          className="group cursor-pointer"
-                        >
-                          <TableCell>
-                            <div className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                              {r.title || r.job_id}
-                            </div>
-                            <div className="text-[13px] text-[var(--ink-muted)] mt-0.5">
-                              {r.company}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
-                            {r.report_count}
-                          </TableCell>
-                          <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
-                            <span className="font-medium text-[var(--ink)]">{r.latest_reason}</span>
-                            {r.latest_details ? ` · ${r.latest_details}` : ''}
-                          </TableCell>
-                          <TableCell className="text-[13.5px] capitalize text-[var(--ink-muted)]">
-                            {r.status}
-                          </TableCell>
-                          <TableCell
-                            className="text-right space-x-1"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={busyKey === `rep:${r.job_id}`}
-                              onClick={() => void handleResolveReport(r.job_id, 'confirm')}
-                              className="text-[var(--ink)] hover:text-[var(--neon-text)] cursor-pointer"
-                            >
-                              Confirm &amp; hide
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={busyKey === `rep:${r.job_id}`}
-                              onClick={() => void handleResolveReport(r.job_id, 'dismiss')}
-                              className="text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
-                            >
-                              Dismiss
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </div>
+            <AdminReportsSection
+              visibleReports={visibleReports}
+              reportFilter={reportFilter}
+              setReportFilter={setReportFilter}
+              busyKey={busyKey}
+              onExportEval={handleExportEval}
+              onResolveReport={handleResolveReport}
+              onOpenJobsFor={openJobsFor}
+            />
           )}
 
           {section === 'controls' && (

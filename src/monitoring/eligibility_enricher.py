@@ -490,45 +490,35 @@ def main() -> None:
     import os
     import secrets
 
-    from src.safety.db_safety import cli_operational_runtime
     from src.storage.company_board_registry import CompanyBoardRegistry
 
     parser = argparse.ArgumentParser(description="Bottom Pot Universal Eligibility Enricher")
     parser.add_argument("--max-runs", type=int, default=6, help="Sequential enrichment batches per run")
-    parser.add_argument(
-        "--allow-operational-db",
-        action="store_true",
-        help="Explicitly authorize opening operational SQLite outside test contexts.",
-    )
     args = parser.parse_args()
 
-    with cli_operational_runtime(
-        "src.monitoring.eligibility_enricher:main",
-        allow_operational_db=args.allow_operational_db,
-    ):
-        registry = CompanyBoardRegistry()
-        holder_id = f"gh-enrich-{os.getpid()}-{secrets.token_hex(4)}"
-        if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=600.0):
-            print(json.dumps({"ok": True, "skipped": "lease_busy"}))
-            return
-        try:
-            runs = []
-            for _ in range(max(1, args.max_runs)):
-                res = asyncio.run(run_enrichment(registry))
-                runs.append(res)
-                if (
-                    res.get("skipped")
-                    or res.get("rate_limited")
-                    or res.get("budget_exhausted")
-                    or res.get("circuit_open")
-                    or res.get("thinking_violation")
-                    or int(res.get("candidates") or 0) == 0
-                    or int(res.get("llm_calls") or 0) == 0
-                ):
-                    break
-            print(json.dumps({"ok": True, "runs": len(runs), "summary": runs[-1] if runs else {}}, default=str))
-        finally:
-            registry.release_lease("eligibility_enricher", holder_id)
+    registry = CompanyBoardRegistry()
+    holder_id = f"gh-enrich-{os.getpid()}-{secrets.token_hex(4)}"
+    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=600.0):
+        print(json.dumps({"ok": True, "skipped": "lease_busy"}))
+        return
+    try:
+        runs = []
+        for _ in range(max(1, args.max_runs)):
+            res = asyncio.run(run_enrichment(registry))
+            runs.append(res)
+            if (
+                res.get("skipped")
+                or res.get("rate_limited")
+                or res.get("budget_exhausted")
+                or res.get("circuit_open")
+                or res.get("thinking_violation")
+                or int(res.get("candidates") or 0) == 0
+                or int(res.get("llm_calls") or 0) == 0
+            ):
+                break
+        print(json.dumps({"ok": True, "runs": len(runs), "summary": runs[-1] if runs else {}}, default=str))
+    finally:
+        registry.release_lease("eligibility_enricher", holder_id)
 
 
 if __name__ == "__main__":

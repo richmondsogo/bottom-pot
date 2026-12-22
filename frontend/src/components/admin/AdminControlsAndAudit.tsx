@@ -46,11 +46,6 @@ const TOGGLE_CONTROLS: Array<{
     hint: '8.5 RPM pacing with 3.5 to 3.1 fallback',
   },
   {
-    key: 'jobberman_enabled',
-    title: 'Jobberman scraper',
-    hint: 'Nigerian board discovery',
-  },
-  {
     key: 'simplify_jobs_enabled',
     title: 'SimplifyJobs feed',
     hint: 'Fast Lane internships and new grad roles',

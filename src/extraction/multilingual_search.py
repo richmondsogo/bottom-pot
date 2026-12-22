@@ -3,7 +3,7 @@
 Complements Neon Postgres ``pg_trgm`` + ``unaccent`` + weighted ``tsvector``
 (Migration 003) so French/German accents (``infirmière`` vs ``infirmier``,
 ``München`` vs ``munchen``) and typos (``frontned`` vs ``frontend``) work
-identically on both local SQLite and Neon PostgreSQL.
+cleanly alongside PostgreSQL ``pg_trgm`` + ``unaccent``.
 """
 
 from __future__ import annotations

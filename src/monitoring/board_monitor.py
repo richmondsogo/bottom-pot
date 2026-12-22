@@ -33,7 +33,6 @@ from src.providers.contract import (
     detect_id_drift,
     get_reconciliation_policy,
 )
-from src.safety.db_safety import cli_operational_runtime
 from src.safety.url_safety import create_ssrf_safe_async_client
 from src.storage.cache_store import CacheStore
 from src.storage.cache_store import cache_store as _default_cache_store
@@ -349,7 +348,7 @@ class BoardMonitor:
         stop_event: asyncio.Event | None = None,
         holder_id: str | None = None,
     ) -> None:
-        """Continuous polling daemon with graceful shutdown and SQLite lease heartbeats."""
+        """Continuous polling daemon with graceful shutdown and PostgreSQL lease heartbeats."""
         poll_interval = interval_seconds or interval or settings.monitoring_interval_seconds
         actual_holder_id = holder_id or f"proc-{os.getpid()}-{int(time.time())}"
         logger.info(f"[monitor] Starting continuous monitoring loop (interval={poll_interval}s, holder={actual_holder_id})")
@@ -407,14 +406,15 @@ def main() -> None:
     parser.add_argument(
         "--preview-catalog",
         action="store_true",
-        help="Read-only preview of catalogued direct employer boards without touching operational SQLite",
+        help="Read-only preview of catalogued direct employer boards",
     )
     parser.add_argument("--interval", type=int, default=300, help="Interval in seconds between polling rounds")
     parser.add_argument("--limit", type=int, default=25, help="Maximum boards to check per round")
     parser.add_argument(
-        "--allow-operational-db",
-        action="store_true",
-        help="Explicitly authorize opening operational data/cache.sqlite outside test contexts.",
+        "--budget",
+        type=float,
+        default=900.0,
+        help="Hard time budget in seconds for --run-once (default 900s)",
     )
     args = parser.parse_args()
 
@@ -431,8 +431,6 @@ def main() -> None:
             _json.dumps(
                 {
                     "catalogued_boards": len(entries),
-                    "operational_db_opened": False,
-                    "operationally_registered": False,
                     "activation_command": CATALOG_ACTIVATION_COMMAND,
                     "boards": entries,
                 },
@@ -441,33 +439,36 @@ def main() -> None:
         )
         return
 
-    with cli_operational_runtime(
-        "src.monitoring.board_monitor:main",
-        allow_operational_db=args.allow_operational_db,
-    ):
-        monitor = BoardMonitor()
-        holder_id = f"cli-{os.getpid()}-{int(time.time())}"
+    monitor = BoardMonitor()
+    holder_id = f"cli-{os.getpid()}-{int(time.time())}"
+    lease_ttl = max(120.0, float(args.budget) + 60.0) if args.run_once else max(60.0, args.interval * 1.5)
+    if not monitor.registry.acquire_lease("board_monitor", holder_id, ttl_seconds=lease_ttl):
+        logger.error("Another monitor instance is currently running with active lease. Exiting.")
+        sys.exit(0)
 
-        # Use cross-process SQLite lease (fully Windows and Linux compatible)
-        if not monitor.registry.acquire_lease("board_monitor", holder_id, ttl_seconds=max(60.0, args.interval * 1.5)):
-            logger.error("Another monitor instance is currently running with active lease. Exiting.")
-            sys.exit(0)
-
-        try:
-            if args.seed_catalog:
-                seeded = monitor.seed_curated_boards()
-                logger.info(f"Seeded {len(seeded)} verified direct employer boards into registry.")
-                if not args.run_once and not args.daemon:
-                    return
-            if args.run_once:
-                logger.info("Executing single monitoring check round...")
-                jobs = asyncio.run(monitor.poll_due_boards(max_boards=args.limit))
-                logger.info(f"Single check complete. Discovered/updated {len(jobs)} listings.")
-            else:
-                logger.info(f"Starting monitoring daemon (holder={holder_id})...")
-                asyncio.run(monitor.run_loop(interval_seconds=args.interval, holder_id=holder_id))
-        finally:
-            monitor.registry.release_lease("board_monitor", holder_id)
+    try:
+        if args.seed_catalog:
+            seeded = monitor.seed_curated_boards()
+            logger.info(f"Seeded {len(seeded)} verified direct employer boards into registry.")
+            if not args.run_once and not args.daemon:
+                return
+        if args.run_once:
+            logger.info("Executing single monitoring check round...")
+            jobs = asyncio.run(
+                monitor.poll_due_boards(
+                    max_boards=args.limit,
+                    run_budget_seconds=args.budget,
+                )
+            )
+            logger.info(
+                f"Single check complete. Discovered/updated {len(jobs)} listings "
+                f"(summary={monitor.last_run_summary})."
+            )
+        else:
+            logger.info(f"Starting monitoring daemon (holder={holder_id})...")
+            asyncio.run(monitor.run_loop(interval_seconds=args.interval, holder_id=holder_id))
+    finally:
+        monitor.registry.release_lease("board_monitor", holder_id)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Neon Free Tier storage pruning & TTL retention (SQLite & PostgreSQL compatible).
+"""Neon Free Tier storage pruning & TTL retention (PostgreSQL).
 
 Keeps Neon comfortably inside free-tier storage (0.5-1 GB) and egress limits by:
 - Pruning inactive/unseen monitored_jobs older than 7 days

@@ -2,9 +2,9 @@
 
 ## Supported Scope & Data Classification
 
-Bottom Pot combines a FastAPI backend (`src/`, deployed via `api/index.py` or `uvicorn`) and a React/Vite frontend (`frontend/`). It runs locally with SQLite (`BOTTOM_POT_DATA_DIR`) and deploys on Vercel Serverless (`vercel.json`) backed by Neon PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`) with scheduled `/api/cron/monitor` refreshes.
+Bottom Pot combines a FastAPI backend (`src/`, deployed via `api/index.py` or `uvicorn`) and a React/Vite frontend (`frontend/`). All environments (production Vercel Serverless, GitHub Actions workers, containers, and local dev) run exclusively against PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`, hosted on Neon in production).
 
-- **Operational data:** `cache.sqlite` (and its `-wal`/`-shm` sidecars) and `subscriptions.csv` store local search caches, board polling state, and email subscriptions. They live outside the repo by default (`BOTTOM_POT_DATA_DIR`, `ADR 0032`) or in legacy `<repo>/data/` and are never committed. Cloud deployments store board/cache/subscription tables in Neon PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`).
+- **Operational data:** Monitored boards, indexed jobs, caches, moderation records, and email subscriptions live exclusively in PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`). No local SQLite files or CSVs are created or committed.
 - **Public client config vs. server secrets:**
   - `VITE_API_BASE_URL`, `VITE_LOGO_DEV_TOKEN` (`pk_*`), `VITE_REPORT_PROBLEM_URL`, `VITE_CONTACT_EMAIL`, `VITE_SITE_URL`, and `VITE_ENABLE_MOCK` are build/client configuration. Restrict `pk_*` tokens by domain in the Logo.dev dashboard.
   - `SERPER_API_KEY`, `DATABASE_URL`, `POSTGRES_URL`, `CRON_SECRET`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `GEMINI_API_KEY`, `GOOGLE_INDEXING_ACCESS_TOKEN`, `INDEXNOW_KEY`, `DISCORD_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and any `sk_*` token are server secrets. They belong **only** in local gitignored `.env` files, Vercel Project Settings, or GitHub Actions Secrets.
@@ -16,9 +16,9 @@ Bottom Pot combines a FastAPI backend (`src/`, deployed via `api/index.py` or `u
    - Only `https://` targets resolving exclusively to globally routable public IPv4/IPv6 addresses are permitted across ATS providers, Nigerian scrapers, Stage 2/4 RSS/Sitemap/SimplifyJobs/Stapply connectors, and daily FX fetches (`fetch_public_https_bytes`). Private, loopback, link-local, carrier-grade NAT, multicast, and reserved ranges are rejected before connection and on every HTTP redirect hop (`follow_redirects=False`).
    - Outbound Discord alert webhooks enforce an explicit Discord hostname + `/api/webhooks/` path allowlist (`src/monitoring/observability_digest.py`).
    - Streaming downloads enforce fail-closed byte limits (`MAX_RESPONSE_BYTES`, `RECRUITEE_BOARD_MAX_RESPONSE_BYTES`, `PINPOINT_BOARD_MAX_RESPONSE_BYTES`, and connector-specific caps).
-2. **Operational Database Protection (`src/safety/db_safety.py`, `ADR 0030`, `ADR 0032`):**
-   - Test suites, Playwright E2E runners, and read-only utilities fail closed (`SafetyError` / `UnsafeDatabasePathError`) if any path resolves to `<repo>/data/` or the configured `BOTTOM_POT_DATA_DIR` / default OS data directory without explicit non-test operational authorization.
-   - `SafetyError` must propagate uncaught across `src/` (`docs/exception-audit.md`, verified by `scripts/check_db_safety.py`).
+2. **Safety Error Propagation & Test Isolation:**
+   - `SafetyError` must propagate uncaught across `src/` (`src/core/exceptions.py`).
+   - Automated tests must run against a dedicated Postgres test database (`TEST_DATABASE_URL` or CI's ephemeral `postgres:16` service), never production `DATABASE_URL`.
 3. **Cron & Admin Authentication (`src/api/main.py`, `src/api/admin_routes.py`, `src/api/auth.py`):**
    - `/api/cron/monitor`, `/api/cron/enrich-eligibility`, `/api/cron/sync-fx`, and `/api/cron/health-digest` check `Authorization: Bearer <CRON_SECRET>` using `secrets.compare_digest` (`503` if `CRON_SECRET` is unset, `401` on mismatch).
    - `POST /api/admin/login`, `POST /api/admin/logout`, `GET /api/admin/verify`, and `/api/admin/*` operational endpoints use an HMAC-SHA256 signed `HttpOnly` cookie (`ADMIN_COOKIE_NAME`, default `bp_admin_session`, configurable `ADMIN_COOKIE_SAMESITE`, 7-day TTL), enforce an `Origin` allowlist on mutating admin requests (`POST`/`PATCH`/`PUT`/`DELETE`), validate `gemini_model` patterns and canonical-origin `push-index` URLs, and return `503` if `ADMIN_PASSWORD` is unset.

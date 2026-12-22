@@ -91,7 +91,6 @@ class AdminRuntimeConfigPatch(BaseModel):
     gemini_free_tier_mode: Optional[bool] = None
     gemini_model: Optional[str] = Field(default=None, max_length=80, pattern="^[A-Za-z0-9._-]+$")
     gemini_fallback_models: Optional[str] = Field(default=None, max_length=200, pattern="^[A-Za-z0-9._,\\s-]*$")
-    jobberman_enabled: Optional[bool] = None
     simplify_jobs_enabled: Optional[bool] = None
     stapply_parquet_enabled: Optional[bool] = None
     universal_feeds_enabled: Optional[bool] = None
@@ -711,7 +710,6 @@ def _snapshot_runtime_config() -> dict[str, Any]:
         "gemini_free_max_calls_per_run": settings.gemini_free_max_calls_per_run,
         "gemini_monthly_budget_usd": settings.gemini_monthly_budget_usd,
         "gemini_daily_budget_usd": settings.gemini_daily_budget_usd,
-        "jobberman_enabled": bool(settings.jobberman_enabled),
         "simplify_jobs_enabled": bool(settings.simplify_jobs_enabled),
         "stapply_parquet_enabled": bool(settings.stapply_parquet_enabled),
         "universal_feeds_enabled": bool(settings.universal_feeds_enabled),

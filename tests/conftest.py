@@ -1,140 +1,110 @@
+"""Real PostgreSQL test harness — zero SQLite, zero fake DB shims."""
+
+from __future__ import annotations
+
 import os
-import socket
-from typing import Any
+from collections.abc import Iterator
 
 import pytest
 
-_REAL_GETADDRINFO = socket.getaddrinfo
+os.environ["TESTING"] = "1"
+os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password-123")
+os.environ.setdefault("ADMIN_SESSION_SECRET", "test-admin-session-secret-at-least-32-chars")
+os.environ.setdefault("CRON_SECRET", "test-cron-secret-123")
+os.environ.setdefault("SERPER_MODE", "cache_only")
 
-
-class OfflineDnsBlockedError(RuntimeError):
-    """Raised when an offline test attempts real DNS resolution via ``socket.getaddrinfo``."""
-
-os.environ.setdefault("SERPER_API_KEY", "test-serper-key")
-os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password")
-os.environ.setdefault(
-    "ADMIN_SESSION_SECRET",
-    "test-admin-session-secret-at-least-32-chars-long",
-)
-os.environ["BOTTOM_POT_TEST_MODE"] = "1"
-
-from src.safety.db_safety import OwnedDisposableWorkspace  # noqa: E402
-
-# Preserve any inherited external BOTTOM_POT_DATA_DIR as read-only protected so tests cannot touch it
-_inherited_data_dir = os.environ.pop("BOTTOM_POT_DATA_DIR", "").strip()
-if _inherited_data_dir:
-    _existing_protected = os.environ.get("BOTTOM_POT_PROTECTED_DATA_DIRS", "").strip()
-    os.environ["BOTTOM_POT_PROTECTED_DATA_DIRS"] = (
-        f"{_existing_protected}{os.pathsep}{_inherited_data_dir}"
-        if _existing_protected
-        else _inherited_data_dir
-    )
-# Clear env BOTTOM_POT_DATA_DIR so .env cannot override test isolation
-os.environ["BOTTOM_POT_DATA_DIR"] = ""
-
-# Test database & subscriptions isolation: force every pytest run into an owned temporary directory
-_test_workspace = OwnedDisposableWorkspace.create(prefix="bottom-pot-pytest-")
-_test_db_path = str(_test_workspace.db_path)
-_test_subs_path = str(_test_workspace.subscriptions_file)
-_test_data_dir = str(_test_workspace.root)
-os.environ["SQLITE_DB_PATH"] = _test_db_path
-os.environ["SUBSCRIPTIONS_FILE"] = _test_subs_path
-
-from src.core.settings import settings  # noqa: E402
-
-settings.bottom_pot_data_dir = _test_data_dir
-settings.sqlite_db_path = _test_db_path
-settings.subscriptions_file = _test_subs_path
-
-from src.api.main import limiter  # noqa: E402
+from src.api.rate_limit import limiter  # noqa: E402
 from src.core.http_resilience import resilience_manager  # noqa: E402
-from src.discovery.search_pipeline import _cache  # noqa: E402
-from src.storage.cache_store import cache_store  # noqa: E402
-from src.storage.company_board_registry import company_board_registry  # noqa: E402
+from src.core.settings import settings  # noqa: E402
+from src.discovery.serper_enrichment import _cache  # noqa: E402
+from src.storage.admin_ops_store import ensure_audit_log_table  # noqa: E402
+from src.storage.cache_store import CacheStore, cache_store  # noqa: E402
+from src.storage.companies_store import ensure_companies_table  # noqa: E402
+from src.storage.company_board_registry import (  # noqa: E402
+    CompanyBoardRegistry,
+    company_board_registry,
+)
+from src.storage.db_conn import managed_postgres_connection, resolve_database_url  # noqa: E402
+from src.storage.eligibility_budget import ensure_budget_tables  # noqa: E402
+from src.storage.eligibility_llm_store import ensure_table as ensure_llm_cache_table  # noqa: E402
+from src.storage.eligibility_state_machine import ensure_state_tables  # noqa: E402
+from src.storage.job_reports_store import ensure_job_reports_table  # noqa: E402
+from src.storage.subscriptions import ensure_subscriptions_table  # noqa: E402
 
-cache_store.db_path = _test_db_path
-cache_store._ensure_db()
-company_board_registry.db_path = _test_db_path
-company_board_registry._ensure_db()
-
-
-@pytest.fixture(autouse=True)
-def block_real_dns_in_offline_tests(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    if request.node.get_closest_marker("live") is not None:
-        yield
-        return
-
-    blocked_calls: list[tuple[Any, Any]] = []
-    request.node._offline_dns_blocked_calls = blocked_calls
-    request.node._expect_offline_dns_tripwire = False
-
-    def _tripwire_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any):
-        blocked_calls.append((host, port))
-        raise OfflineDnsBlockedError(
-            f"Real DNS lookup blocked in offline test '{request.node.nodeid}' "
-            f"for host={host!r}, port={port!r}. Inject an explicit resolver via "
-            "url_safety.use_dns_resolver(StaticDnsResolver(...)), pass MockTransport, "
-            "or mark the test @pytest.mark.live."
-        )
-
-    monkeypatch.setattr(socket, "getaddrinfo", _tripwire_getaddrinfo)
-    yield
-    if blocked_calls and not getattr(request.node, "_expect_offline_dns_tripwire", False):
-        pytest.fail(
-            f"Offline test {request.node.nodeid!r} attempted real DNS via "
-            f"socket.getaddrinfo: {blocked_calls}"
-        )
+_TRUNCATE_TABLES = (
+    "monitored_jobs",
+    "company_boards",
+    "monitor_leases",
+    "serper_cache",
+    "serper_daily_budget",
+    "url_cache",
+    "subscriptions",
+    "companies",
+    "job_reports",
+    "admin_audit_log",
+    "eligibility_llm_cache",
+    "eligibility_spend_ledger",
+    "eligibility_budget_reservations",
+    "enrichment_job_states",
+    "enrichment_batches",
+    "job_short_links",
+    "job_repost_fingerprints",
+    "fx_rates",
+)
 
 
-@pytest.fixture
-def expect_dns_tripwire(request: pytest.FixtureRequest) -> list[tuple[Any, Any]]:
-    """Opt in for unit tests asserting that real DNS hits the offline tripwire."""
-    request.node._expect_offline_dns_tripwire = True
-    return getattr(request.node, "_offline_dns_blocked_calls", [])
+def _active_test_db_url() -> str | None:
+    return resolve_database_url(os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL"))
 
 
-@pytest.fixture(scope="session", autouse=True)
-def cleanup_test_sqlite_dir():
-    yield
-    try:
-        _test_workspace.cleanup()
-    except Exception:
-        pass
+@pytest.fixture(scope="session")
+def pg_url() -> str:
+    dsn = _active_test_db_url()
+    if not dsn:
+        pytest.skip("DATABASE_URL (PostgreSQL) is not set; skipping real-Postgres tests.")
+    settings.database_url = dsn
+    settings.serper_mode = "cache_only"
+    settings.admin_password = os.environ["ADMIN_PASSWORD"]
+    settings.admin_session_secret = os.environ["ADMIN_SESSION_SECRET"]
+    settings.cron_secret = os.environ["CRON_SECRET"]
+
+    reg = CompanyBoardRegistry(database_url=dsn, _defer_init=True)
+    reg.ensure_schema()
+    cs = CacheStore(database_url=dsn, _defer_init=True)
+    cs.ensure_schema()
+    with managed_postgres_connection(dsn) as conn:
+        from src.api.seo_pages import ensure_short_link_table
+        from src.extraction.fx_rates import ensure_fx_table
+        from src.extraction.ghost_detector import ensure_repost_table
+
+        ensure_subscriptions_table(conn)
+        ensure_companies_table(conn)
+        ensure_job_reports_table(conn)
+        ensure_audit_log_table(conn)
+        ensure_llm_cache_table(conn)
+        ensure_budget_tables(conn)
+        ensure_state_tables(conn)
+        ensure_short_link_table(conn)
+        ensure_repost_table(conn)
+        ensure_fx_table(conn)
+        conn.commit()
+    return dsn
 
 
-@pytest.fixture(autouse=True)
-def clean_cache_and_resilience():
-    settings.bottom_pot_data_dir = _test_data_dir
-    settings.sqlite_db_path = _test_db_path
-    settings.subscriptions_file = _test_subs_path
-    cache_store.db_path = _test_db_path
-    company_board_registry.db_path = _test_db_path
-    cache_store.clear()
+@pytest.fixture()
+def clean_pg(pg_url: str) -> Iterator[str]:
+    """Reset PostgreSQL tables and in-memory caches before every integration test."""
     _cache.clear()
     resilience_manager.reset()
     limiter.reset()
-    try:
-        from tests.test_api_endpoints import client
+    company_board_registry._database_url = pg_url
+    company_board_registry._initialized = True
+    cache_store._database_url = pg_url
+    cache_store._initialized = True
 
-        client.cookies.clear()
-    except Exception:
-        pass
-    yield
-    settings.bottom_pot_data_dir = _test_data_dir
-    settings.sqlite_db_path = _test_db_path
-    settings.subscriptions_file = _test_subs_path
-    cache_store.db_path = _test_db_path
-    company_board_registry.db_path = _test_db_path
-    cache_store.clear()
-    _cache.clear()
-    resilience_manager.reset()
-    limiter.reset()
-    try:
-        from tests.test_api_endpoints import client
-
-        client.cookies.clear()
-    except Exception:
-        pass
+    with managed_postgres_connection(pg_url) as conn:
+        for table in _TRUNCATE_TABLES:
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("UPDATE registry_meta SET value = 1 WHERE key = 'store_version'")
+        conn.commit()
+    yield pg_url

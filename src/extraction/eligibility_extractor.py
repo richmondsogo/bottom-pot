@@ -22,322 +22,79 @@ from typing import Any
 from src.core.countries import (
     ISO2_TO_COUNTRY,
     UNIFORM_CAPABLE_REGIONS,
-    country_name_for_code,
-    is_country_in_region,
     normalize_country_code,
-    normalize_geo_label,
     normalize_region_name,
 )
 from src.core.models import (
-    ApplicantEligibilityAssessment,
     EligibilityClassification,
     EligibilityFact,
     EligibilityFactDimension,
-    EligibilityStatus,
     EmploymentArrangement,
     ExtractionMethod,
     JobEligibility,
-    JobListing,
     VisaSponsorshipStatus,
-    WorkArrangement,
+)
+from src.extraction.eligibility_evaluator import (
+    _infer_physical_country_code,
+    _normalize_work_arrangement,
+    apply_applicant_country_assessment,
+    evaluate_eligibility_for_country,
 )
 from src.extraction.eligibility_labels import (
-    _build_summary_label,
     build_objective_scope_label,
 )
-
-NIGERIAN_BOARD_PROVIDERS: frozenset[str] = frozenset({
-    "jobberman",
-    "myjobmag",
-    "hotnigerianjobs",
-})
-_NG_BOARD_ELIGIBLE_REASON = "Listed on a Nigerian job board (workable from Nigeria)."
-
-_US_STATE_CODES: frozenset[str] = frozenset({
-    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA",
-    "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA",
-    "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
-    "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX",
-    "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-})
-
-_CANADIAN_PROVINCE_TOKENS: frozenset[str] = frozenset({
-    "ON", "BC", "QC", "AB", "MB", "SK", "NS", "NB", "PE", "NL", "YT", "NT", "NU",
-    "ontario", "quebec", "british columbia", "alberta", "manitoba", "saskatchewan", "nova scotia", "new brunswick",
-})
-
-_PERKS_CULTURE_HEADING_RE = re.compile(
-    r"(?:perks?|benefits?|our\s+(?:values|culture|benefits)|what['\u2019]?s\s+in\s+it\s+for\s+you|what\s+we\s+offer)",
-    re.IGNORECASE,
-)
-_HEADING_SCAN_RE = re.compile(
-    r"^\s*(?:#{1,6}\s+([^\n]+)|\*\*([^*\n]{2,80})\*\*[:\s]*|"
-    r"((?:WHAT\s+WE\s+OFFER|PERKS(?:\s*&\s*BENEFITS)?|BENEFITS(?:\s*&\s*PERKS)?|OUR\s+(?:VALUES|CULTURE|BENEFITS)|WHAT['\u2019]?S\s+IN\s+IT\s+FOR\s+YOU))[:\s]*)\s*$",
-    re.MULTILINE | re.IGNORECASE,
-)
-
-
-def _is_perks_or_culture_context(text: str, pos: int) -> bool:
-    """Return True when pos sits on a culture/perks slogan or under a Perks/Benefits heading."""
-    line_start = text.rfind("\n", 0, pos) + 1
-    line_end = text.find("\n", pos)
-    if line_end == -1:
-        line_end = len(text)
-    line_text = text[line_start:line_end]
-    if re.search(r"\bremote[- ]first\s+culture\b", line_text, re.IGNORECASE):
-        return True
-    last_heading: str | None = None
-    for hm in _HEADING_SCAN_RE.finditer(text[:pos]):
-        last_heading = (hm.group(1) or hm.group(2) or hm.group(3) or "").strip()
-    if last_heading and _PERKS_CULTURE_HEADING_RE.search(last_heading):
-        return True
-    return False
-
-
-def _is_product_marketing_context(text: str, pos: int) -> bool:
-    """Return True when pos refers to product/platform capabilities or mission delivery rather than job eligibility."""
-    window = text[max(0, pos - 160):min(len(text), pos + 100)]
-    return bool(
-        re.search(
-            r"\b(?:empowers?|enables?|allows?|helps?|supports?|platform|software|tools?|products?|customers?|users?|schools?|districts?|clients?|brands?|organizations?|disaster[- ]affected|communit(?:y|ies)|recipients?|beneficiar(?:y|ies)|crisis)\b[^.\n]{0,90}\b(?:teams?\s+to\s+)?(?:work\s+(?:together\s+)?(?:in\s+real\s+time\s+)?(?:from\s+)?)?",
-            window,
-            re.IGNORECASE,
-        )
-    )
-
-
-def _is_privacy_or_legal_disclaimer(text: str, pos: int) -> bool:
-    """Return True when pos sits inside privacy notices, candidate retention disclosures, or CCPA boilerplate."""
-    window = text[max(0, pos - 200):min(len(text), pos + 200)]
-    return bool(
-        re.search(
-            r"\b(?:privacy\s+policy|personal\s+information|ccpa|california\s+consumer|recording\s+of\s+your\s+interview|"
-            r"evaluate\s+your\s+application\s+for\s+employment\s+or\s+an\s+independent\s+contractor|as\s+applicable)\b",
-            window,
-            re.IGNORECASE,
-        )
-    )
-
-
-_EEO_SENTENCE_RE = re.compile(
-    r"(?:equal\s+opportunity\s+employer|without\s+regard\s+to|non-?discriminatory\s+basis\s+without\s+regard\s+to|"
-    r"regardless\s+of\s+(?:race|color|religion|sex|gender|national\s+origin|citizenship))",
-    re.IGNORECASE,
+from src.extraction.eligibility_patterns import (
+    _CANADIAN_PROVINCE_TOKENS,
+    _CITIZENSHIP_RE,
+    _CLEARANCE_RE,
+    _CONTRACTOR_RE,
+    _EMPLOYEE_PAYROLL_RE,
+    _EOR_RE,
+    _EXCLUDED_RESIDENCE_RE,
+    _EXPLICIT_ROLE_GLOBAL_EXEC_RE,
+    _GEO_SCOPE,
+    _GEO_TOKEN,
+    _GLOBAL_NEGATIVE_RE,
+    _GLOBAL_REMOTE_RE,
+    _HYBRID_ATTENDANCE_RE,
+    _LOCAL_MODE_PARENS_RE,
+    _LOCAL_MODE_PREFIX_RE,
+    _LOCATION_HEADER_LINE_RE,
+    _MAJOR_CITY_TO_COUNTRY_CODE,
+    _MORE_SUFFIX_RE,
+    _NON_COUNTRY_REGIONS,
+    _PAN_REGIONAL_REMOTE_RE,
+    _PAYROLL_RE,
+    _RELOCATION_ASSISTANCE_RE,
+    _RELOCATION_REQUIRED_RE,
+    _RESIDENCE_PATTERNS,
+    _SPONSORSHIP_AVAILABLE_RE,
+    _SPONSORSHIP_CONDITIONAL_RE,
+    _SPONSORSHIP_UNAVAILABLE_RE,
+    _TIMEZONE_RE,
+    _US_STATE_CODES,
+    _WORK_ANYWHERE_SCOPED_RE,
+    _WORK_AUTH_RE,
+    NIGERIAN_BOARD_PROVIDERS,
+    _is_perks_or_culture_context,
+    _is_privacy_or_legal_disclaimer,
+    _is_product_marketing_context,
+    _strip_eeo_sentences,
+    normalize_country_name,
 )
 
-_GLOBAL_REMOTE_RE = re.compile(
-    r"\b(?:work\s+(?:remotely\s+)?(?:from\s+)?anywhere(?:\s+in\s+the\s+world)?|anywhere\s+in\s+the\s+world|"
-    r"can\s+be\s+executed\s+globally|can\s+be\s+executed\s+from\s+anywhere|"
-    r"open\s+to\s+(?:remote\s+)?(?:candidates|applicants)\s+(?:worldwide|globally)|"
-    r"engaged\s+globally|hir(?:e|ed|ing)\s+(?:globally|worldwide)|global\s+remote|"
-    r"remote\s*[\(\[\-–,/\s]+\s*worldwide\s*[\)\]]?|"
-    r"worldwide\s+(?:remote|applicants|candidates))\b",
-    re.IGNORECASE,
-)
-_EXPLICIT_ROLE_GLOBAL_EXEC_RE = re.compile(
-    r"\bthis\s+role\s+is\s+remote(?:[- ]first)?[^.\n]{0,40}\b"
-    r"(?:can\s+be\s+executed\s+globally|"
-    r"can\s+be\s+executed\s+from\s+anywhere(?![ \t]+(?:in|within|across|between|on)\b))",
-    re.IGNORECASE,
-)
-_GLOBAL_NEGATIVE_RE = re.compile(
-    r"\b(?:not\s+(?:available\s+)?(?:worldwide|global)|"
-    r"based\s+in\s+one\s+of\s+the\s+(?:listed\s+|following\s+)?countries|"
-    r"countries\s+on\s+(?:this|our)\s+list)\b",
-    re.IGNORECASE,
-)
-
-_GEO_TOKEN = (
-    r"United\s+States(?:\s+of\s+America)?|U\.S\.A?\.?|USA|(?-i:\bUS\b)|"
-    r"United\s+Kingdom|U\.K\.?|(?-i:\bUK\b)|Great\s+Britain|"
-    r"United\s+Arab\s+Emirates|(?-i:\bUAE\b)|Saudi\s+Arabia|South\s+Africa|South\s+Korea|New\s+Zealand|"
-    r"Sub-Saharan\s+Africa|(?-i:\bSSA\b)|Latin\s+America|North\s+America|European\s+Union|Czech\s+Republic|"
-    r"Canada|Germany|Deutschland|France|Spain|España|Tunisia|Nigeria|Ghana|Kenya|Egypt|Morocco|"
-    r"Uganda|Rwanda|Tanzania|Senegal|Ethiopia|Cameroon|India|Ireland|Netherlands|"
-    r"Poland|Brazil|Brasil|Sweden|Pakistan|Malaysia|Bulgaria|Thailand|Argentina|Malta|Denmark|"
-    r"Estonia|Lithuania|Latvia|Norway|Finland|Switzerland|Iceland|Portugal|Italy|Austria|Belgium|"
-    r"Singapore|Australia|Mexico|Colombia|Chile|Peru|Uruguay|Philippines|Vietnam|Indonesia|Japan|"
-    r"Israel|Jordan|Czechia|Hungary|Romania|Greece|Croatia|Ukraine|"
-    r"(?-i:\bEU\b|\bEEA\b|\bEMEA\b|\bAPAC\b|\bMENA\b|\bAMER\b|\bNAMER\b|\bNORAM\b)|LATAM|Europe|Africa|Americas"
-)
-
-_GEO_SCOPE = rf"(?:(?:{_GEO_TOKEN})(?:\s*(?:,?\s*\b(?:and|or)\b|[,/])\s*(?:the\s+)?(?:{_GEO_TOKEN}))*)"
-_GEO_SCOPE_FOOTNOTE = rf"(?:(?:{_GEO_TOKEN})\*?(?:\s*(?:,?\s*\b(?:and|or)\b|[,/])\s*(?:the\s+)?(?:{_GEO_TOKEN})\*?)*)"
-
-_WORK_ANYWHERE_SCOPED_RE = re.compile(
-    rf"\b(?:work\s+(?:remotely\s+)?(?:from\s+)?anywhere|can\s+be\s+executed\s+(?:from\s+)?anywhere)\s+(?:in|within|across)\s+(?:the\s+)?(?P<scope>{_GEO_SCOPE})",
-    re.IGNORECASE,
-)
-
-_RESIDENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        rf"\bcan\s+be\s+executed\s+(?:from\s+)?(?:anywhere\s+(?:in|within|across)|from)\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})(?![ \t]+(?:East|West)\s+Coast\b)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\b(?:successful\s+)?(?:candidates?|applicants?)\s+(?:must\s+|should\s+|currently\s+)?(?:reside|live|be\s+located|be\s+based)\s+in\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\brequire\s+(?:successful\s+)?(?:candidates?|applicants?)\s+to\s+(?:reside|live|be\s+located|be\s+based)\s+in\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\bopen\s+(?:only\s+)?to\s+(?:remote\s+)?(?:candidates|applicants)\s+(?:who\s+are\s+)?(?:(?:based|located|residing|living)\s+in|in|within|across|from)\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\bresiding\s+in\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})(?=\s+(?:only|with\s+full\s+working\s+rights)\b|[.,;)\n]|$)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\b(?:must|required\s+to)\s+(?:reside|live|be\s+located|be\s+based)\s+(?:in|within)\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\b(?:remote\s+(?:role|position|job)?\s*(?:only\s+)?(?:based|located|available)?\s*(?:in|within|across)|work\s+(?:remotely\s+)?from\s+(?:anywhere\s+in|within|across)|open\s+only\s+to\s+residents\s+of)\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"(?:100%\s+)?\bremote\s*\(\s*(?P<geo>{_GEO_SCOPE})\s*\)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"(?:\bcurrently\s+able\s+to\s+hire\s+in\s+the\s+following[^:\n]*:[^\n]*\n\s*|^\s*\*{{0,2}}Countries(?:\s*:\s*\*{{0,2}}|\*{{0,2}}\s*:)\s*)(?P<geo>{_GEO_SCOPE_FOOTNOTE})",
-        re.IGNORECASE | re.MULTILINE,
-    ),
-    re.compile(
-        r"^\s*\*{0,2}(?P<geo>US)\s+States(?:\s*:\s*\*{0,2}|\*{0,2}\s*:)\s*",
-        re.IGNORECASE | re.MULTILINE,
-    ),
-    re.compile(
-        rf"\b(?:residents|citizens\s+or\s+permanent\s+residents|permanent\s+residents)\s+of\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})(?:\s+only)?\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\blimited\s+to\s+(?:permanent\s+)?residents\s+of\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-        re.IGNORECASE,
-    ),
-)
-
-_PAN_REGIONAL_REMOTE_RE = re.compile(
-    r"\b(?:work\s+(?:remotely\s+)?(?:from\s+)?anywhere\s+(?:in|within|across)|"
-    r"open\s+to\s+(?:remote\s+)?(?:candidates|applicants)\s+(?:in|within|across|from)|"
-    r"remote\s+(?:across|throughout|anywhere\s+in|within)|"
-    r"remotely\s+(?:from|in|across|within))\s+(?:the\s+)?(?:[A-Za-z]+\s+(?:and|or)\s+(?:the\s+)?)?"
-    r"(?:Africa|Sub-Saharan\s+Africa|EU|European\s+Union|EEA)\b",
-    re.IGNORECASE,
-)
-
-_LOCATION_HEADER_LINE_RE = re.compile(
-    r"^\s*\*{0,2}(?:job\s+)?location\*{0,2}\s*[:\-–]\s*(?P<line>[^\n]{3,160})$",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-_EXCLUDED_RESIDENCE_RE = re.compile(
-    rf"\b(?:unable\s+to\s+hire|cannot\s+hire|excludes?|not\s+available|not\s+hiring)\s+(?:candidates\s+|applicants\s+)?in\s+(?:the\s+)?(?P<geo>{_GEO_SCOPE})\b",
-    re.IGNORECASE,
-)
-
-_CITIZENSHIP_RE = re.compile(
-    rf"\bmust\s+be\s+(?:a\s+)?(?P<geo>{_GEO_TOKEN})\s+citizen(?:\s+or\s+national)?\b|"
-    rf"\b(?P<geo2>{_GEO_TOKEN})\s+citizenship\s+(?:is\s+)?required\b",
-    re.IGNORECASE,
-)
-
-_CLEARANCE_RE = re.compile(
-    r"\b(?:TS/SCI(?:\s+clearance)?(?:\s+with\s+(?:a\s+)?polygraph)?|"
-    r"Top\s+Secret(?:/SCI)?\s+clearance|"
-    r"(?:active|current|ability\s+to\s+obtain\s+(?:a\s+)?)(?:security|secret|public\s+trust)\s+clearance|"
-    r"security\s+clearance\s+(?:is\s+)?required)\b",
-    re.IGNORECASE,
-)
-
-_WORK_AUTH_RE = re.compile(
-    rf"\b(?:legally\s+)?(?:authorized|authorised|eligible|eligibility)\s+to\s+work\s+in\s+(?:the\s+)?(?P<geo>{_GEO_TOKEN})\b|"
-    rf"\bright\s+to\s+work\s+in\s+(?:the\s+)?(?P<geo2>{_GEO_TOKEN})\b|"
-    rf"\bwork\s+authori[sz]ation\s+(?:in|for)\s+(?:the\s+)?(?P<geo3>{_GEO_TOKEN})\b",
-    re.IGNORECASE,
-)
-
-_SPONSORSHIP_UNAVAILABLE_RE = re.compile(
-    r"\b(?:visa\s+sponsorship\s+(?:is\s+)?not\s+available|"
-    r"without\s+(?:visa\s+)?sponsorship|"
-    r"no\s+visa\s+sponsorship|"
-    r"(?:unable|not\s+able|will\s+not|does\s+not|cannot)\s+to?\s*sponsor(?:\s+(?:work\s+)?visas?)?)\b",
-    re.IGNORECASE,
-)
-_SPONSORSHIP_CONDITIONAL_RE = re.compile(
-    r"\b(?:limited\s+(?:visa\s+)?sponsorship|may\s+(?:consider\s+)?sponsor(?:ing)?\s+case[-\s]by[-\s]case)\b",
-    re.IGNORECASE,
-)
-_SPONSORSHIP_AVAILABLE_RE = re.compile(
-    r"\b(?:(?:work\s+)?visa\s+sponsorship\s+(?:is\s+)?available|will\s+consider\s+sponsoring|offer(?:s|ing)?\s+(?:work\s+)?visa\s+sponsorship)\b",
-    re.IGNORECASE,
-)
-
-_PAYROLL_RE = re.compile(
-    rf"\b(?:must\s+be\s+(?:on|hired\s+on)|hired\s+on|paid\s+(?:via|through|on)\s+(?:a\s+)?|require[sd]?\s+(?:to\s+be\s+on\s+)?)\s*(?P<geo>{_GEO_TOKEN})\s*(?:W-?2\s+)?payroll\b",
-    re.IGNORECASE,
-)
-
-_RELOCATION_REQUIRED_RE = re.compile(
-    r"\b(?:must\s+relocate|relocation\s+(?:is\s+)?required|required\s+to\s+relocate|willingness\s+to\s+relocate\s+(?:is\s+)?required)\b",
-    re.IGNORECASE,
-)
-_RELOCATION_ASSISTANCE_RE = re.compile(
-    r"\b(?:relocation\s+(?:assistance|support|package|stipend)\s+(?:is\s+)?(?:available|provided|offered)|assistance\s+with\s+relocation)\b",
-    re.IGNORECASE,
-)
-
-_CONTRACTOR_RE = re.compile(
-    r"\b(?:independent\s+contractor|contractor\s+arrangement|b2b\s+contract|\bb2b\s+(?:contract|agreement|invoicing|arrangements?)\b|\b1099\b|\bc2c\b|consultancy\s+contract)\b",
-    re.IGNORECASE,
-)
-_EOR_RE = re.compile(
-    r"\b(?:employer\s+of\s+record|\beor\b|(?:via|through|using)\s+(?:Deel|Remote\.com|Oyster|Papaya\s+Global))\b",
-    re.IGNORECASE,
-)
-_EMPLOYEE_PAYROLL_RE = re.compile(r"\b(?:w-?2\s+employee|direct\s+fte\s+employee)\b", re.IGNORECASE)
-
-_TIMEZONE_RE = re.compile(
-    r"(?:\b\d+\+?\s+hours?\s+(?:of\s+)?overlap\s+with\s+(?:[A-Z]{2,5}|US\s+(?:Eastern|Pacific|Central|Mountain)|EMEA|Americas)\b(?:\s+business\s+hours)?|"
-    r"\bmust\s+work\s+(?:within\s+)?(?:[A-Z]{2,5}|EMEA|Americas)\s+(?:business\s+hours|time\s*zones?)\b|"
-    r"\b(?:within\s+)?UTC\s*[+-]\s*\d{1,2}\s*(?:to|[-–])\s*UTC\s*[+-]\s*\d{1,2}\b(?:\s*time\s*zones?)?)",
-    re.IGNORECASE,
-)
-
-_HYBRID_ATTENDANCE_RE = re.compile(
-    r"(?:\b(?:expected|required)\s+to\s+(?:report|come|be)\s+(?:to|in)\s+(?:(?:the|our|an|[A-Za-zÀ-ÖØ-öø-ÿ-]+)\s+){0,3}office\b|"
-    r"\bcategori[sz]ed\s+as\s+on[- ]?site\b|"
-    r"\b\d+\s*(?:days?|d)\s*(?:per\s+week|a\s+week|/wk|/week)?\s*(?:worked\s+)?(?:in[- ]office|(?:from|in|at)\s+(?:the\s+|our\s+)?(?:[A-Za-zÀ-ÖØ-öø-ÿ-]+\s+){0,3}office|on[- ]?site|onsite)\b|"
-    r"\boffice[- ]based\s+in\s+[^.\n]+\d+\s*days?\b|"
-    r"\bregular\s+(?:in[- ]person|on[- ]?site)\s+(?:attendance|presence|collaboration)\b|"
-    r"\bcollaboration\s+(?:at|with)\s+(?:[^.\n]+facilities|regional\s+teams)\b)",
-    re.IGNORECASE,
-)
-
-_NON_COUNTRY_REGIONS: frozenset[str] = frozenset({
-    "Worldwide", "Africa", "Sub-Saharan Africa", "EMEA", "Europe",
-    "EU", "EEA", "LATAM", "APAC", "North America", "Americas", "MENA",
-})
-
-
-def normalize_country_name(raw_country: str | None) -> str | None:
-    """Normalize known country/region strings into canonical display names."""
-    return normalize_geo_label(raw_country)
-
-
-def _strip_eeo_sentences(text: str) -> str:
-    """Remove standard non-discrimination EEO statements before scanning requirements."""
-    kept: list[str] = []
-    for line in text.splitlines():
-        if _EEO_SENTENCE_RE.search(line):
-            sentences = re.split(r"(?<=[.!?])\s+", line)
-            kept.extend(s for s in sentences if s.strip() and not _EEO_SENTENCE_RE.search(s))
-        else:
-            kept.append(line)
-    return "\n".join(kept)
+__all__ = [
+    "NIGERIAN_BOARD_PROVIDERS",
+    "_CANADIAN_PROVINCE_TOKENS",
+    "_MAJOR_CITY_TO_COUNTRY_CODE",
+    "_determine_classification",
+    "_infer_physical_country_code",
+    "_normalize_work_arrangement",
+    "apply_applicant_country_assessment",
+    "evaluate_eligibility_for_country",
+    "extract_eligibility",
+    "normalize_country_name",
+]
 
 
 def _add_fact(
@@ -504,66 +261,6 @@ def _split_countries_and_regions(labels: list[str] | None) -> tuple[list[str] | 
     return (codes or None), (regions or None)
 
 
-def _normalize_work_arrangement(work_model: str | None) -> WorkArrangement:
-    wm = (work_model or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if wm == "remote":
-        return "remote"
-    if wm == "hybrid":
-        return "hybrid"
-    if wm in ("in_person", "onsite", "on_site"):
-        return "onsite"
-    return "unknown"
-
-
-_MORE_SUFFIX_RE = re.compile(r"\s*\(\+\d+\s+more\)\s*$", re.IGNORECASE)
-_LOCAL_MODE_PREFIX_RE = re.compile(r"^(?:hybrid|on[- ]?site|in[- ]?person)\s*[-–:,/]\s*", re.IGNORECASE)
-_LOCAL_MODE_PARENS_RE = re.compile(r"\s*\((?:hybrid|on[- ]?site|in[- ]?person)\)\s*$", re.IGNORECASE)
-
-_MAJOR_CITY_TO_COUNTRY_CODE: dict[str, str] = {
-    "london": "GB",
-    "berlin": "DE",
-    "munich": "DE",
-    "münchen": "DE",
-    "paris": "FR",
-    "amsterdam": "NL",
-    "dublin": "IE",
-    "brussels": "BE",
-    "barcelona": "ES",
-    "madrid": "ES",
-    "milan": "IT",
-    "vienna": "AT",
-    "zurich": "CH",
-    "zürich": "CH",
-    "stockholm": "SE",
-    "warsaw": "PL",
-    "lagos": "NG",
-    "abuja": "NG",
-    "nairobi": "KE",
-    "accra": "GH",
-    "cairo": "EG",
-    "cape town": "ZA",
-    "johannesburg": "ZA",
-    "toronto": "CA",
-    "montreal": "CA",
-    "vancouver": "CA",
-    "singapore": "SG",
-    "bengaluru": "IN",
-    "bangalore": "IN",
-    "mumbai": "IN",
-    "new delhi": "IN",
-    "hyderabad": "IN",
-    "sydney": "AU",
-    "melbourne": "AU",
-    "tokyo": "JP",
-    "dubai": "AE",
-    "amman": "JO",
-    "riyadh": "SA",
-    "doha": "QA",
-    "são paulo": "BR",
-    "sao paulo": "BR",
-    "mexico city": "MX",
-}
-
 
 def _strip_more_suffix(value: str) -> str:
     cleaned = _MORE_SUFFIX_RE.sub("", value.strip())
@@ -698,299 +395,6 @@ def _collect_remote_structured_geos(
         return resolved, "secondaryLocations"
     return [], "secondaryLocations"
 
-
-def _infer_physical_country_code(eligibility: JobEligibility, location: str | None) -> str | None:
-    if eligibility.physical_location_country_code:
-        norm = normalize_country_code(eligibility.physical_location_country_code)
-        if norm:
-            return norm
-    if eligibility.physical_location_country:
-        norm = normalize_country_code(eligibility.physical_location_country)
-        if norm:
-            return norm
-    if location:
-        first_loc = re.split(r"[;|]", location)[0].strip()
-        country_name = _extract_country_from_location_segment(first_loc)
-        if country_name:
-            return normalize_country_code(country_name)
-    return None
-
-
-def evaluate_eligibility_for_country(
-    eligibility: JobEligibility | None,
-    applicant_country: str,
-    *,
-    work_model: str | None = None,
-    location: str | None = None,
-    provider: str | None = None,
-) -> ApplicantEligibilityAssessment:
-    """
-    Evaluate job compatibility for a specific ISO 3166-1 alpha-2 applicant country.
-
-    Preserves conservative ADR 0001 semantics:
-    - Never converts missing eligibility metadata or generic 'remote' into worldwide.
-    - Never assumes broad business regions (EMEA, Europe, APAC, LATAM) confer uniform
-      eligibility across all member countries.
-    - Gives explicit country/payroll/attendance restrictions precedence over generic claims.
-    """
-    cc = normalize_country_code(applicant_country)
-    if not cc:
-        raise ValueError(f"Unsupported applicant country code: {applicant_country!r}")
-    country_name = ISO2_TO_COUNTRY[cc]
-    work_arrangement = _normalize_work_arrangement(work_model)
-    is_ng_board = cc == "NG" and (provider or "").strip().lower() in NIGERIAN_BOARD_PROVIDERS
-
-    if eligibility is None:
-        if is_ng_board:
-            summary = _build_summary_label(
-                work_arrangement=work_arrangement,
-                status="eligible",
-                applicant_country_name=country_name,
-                applicant_country_code=cc,
-                global_remote_explicit=None,
-                allowed_codes=[],
-                allowed_regions=[],
-                excluded_codes=[],
-                excluded_regions=[],
-                location=location,
-                physical_country_name=None,
-            )
-            return ApplicantEligibilityAssessment(
-                applicant_country_code=cc,
-                applicant_country_name=country_name,
-                status="eligible",
-                reason=_NG_BOARD_ELIGIBLE_REASON,
-                work_arrangement=work_arrangement,
-                summary_label=summary,
-            )
-        summary = (
-            "Remote · Eligibility unverified"
-            if work_arrangement == "remote"
-            else (
-                f"{work_arrangement.capitalize()} · {location.strip()}"
-                if work_arrangement in ("onsite", "hybrid") and location and location.strip()
-                else None
-            )
-        )
-        return ApplicantEligibilityAssessment(
-            applicant_country_code=cc,
-            applicant_country_name=country_name,
-            status="unknown",
-            reason=None,
-            work_arrangement=work_arrangement,
-            summary_label=summary,
-        )
-
-    allowed_codes = list(eligibility.allowed_country_codes or [])
-    allowed_regions = list(eligibility.allowed_regions or [])
-    if not allowed_codes and not allowed_regions and eligibility.allowed_residence_countries:
-        fb_codes, fb_regs = _split_countries_and_regions(eligibility.allowed_residence_countries)
-        allowed_codes = fb_codes or []
-        allowed_regions = fb_regs or []
-
-    excluded_codes = list(eligibility.excluded_country_codes or [])
-    excluded_regions = list(eligibility.excluded_regions or [])
-    if not excluded_codes and not excluded_regions and eligibility.excluded_residence_countries:
-        ex_codes, ex_regs = _split_countries_and_regions(eligibility.excluded_residence_countries)
-        excluded_codes = ex_codes or []
-        excluded_regions = ex_regs or []
-
-    phys_code = _infer_physical_country_code(eligibility, location)
-    phys_name = eligibility.physical_location_country or (country_name_for_code(phys_code) if phys_code else None)
-
-    payroll_codes, payroll_regs = _split_countries_and_regions(eligibility.payroll_requirements)
-    payroll_codes = payroll_codes or []
-    payroll_regs = payroll_regs or []
-
-    work_auth_codes, _ = _split_countries_and_regions(eligibility.work_authorization_required)
-    work_auth_codes = work_auth_codes or []
-    citizenship_codes, _ = _split_countries_and_regions(eligibility.citizenship_requirements)
-    citizenship_codes = citizenship_codes or []
-
-    hybrid_confirmed = eligibility.hybrid_attendance_confirmed
-    if hybrid_confirmed is None:
-        hybrid_confirmed = any(f.dimension == "hybrid_attendance" for f in (eligibility.facts or []))
-
-    foreign_physical = bool(phys_code and phys_code != cc)
-    in_allowed_code = cc in allowed_codes
-    in_allowed_region = any(is_country_in_region(cc, reg) for reg in allowed_regions)
-    has_residence_scope = bool(
-        eligibility.residence_restriction_confirmed or allowed_codes or allowed_regions
-    )
-    has_foreign_payroll = bool(
-        (payroll_codes or payroll_regs)
-        and cc not in payroll_codes
-        and not any(is_country_in_region(cc, reg) for reg in payroll_regs)
-    )
-
-    def _make_result(status: EligibilityStatus, reason: str | None) -> ApplicantEligibilityAssessment:
-        eff_codes = allowed_codes if not (is_ng_board and status == "eligible" and cc not in allowed_codes) else []
-        eff_regs = (
-            [r for r in allowed_regions if is_country_in_region(cc, r)]
-            if (is_ng_board and status == "eligible")
-            else allowed_regions
-        )
-        summary = _build_summary_label(
-            work_arrangement=work_arrangement,
-            status=status,
-            applicant_country_name=country_name,
-            applicant_country_code=cc,
-            global_remote_explicit=eligibility.global_remote_explicit,
-            allowed_codes=eff_codes,
-            allowed_regions=eff_regs,
-            excluded_codes=excluded_codes,
-            excluded_regions=excluded_regions,
-            location=location,
-            physical_country_name=phys_name,
-        )
-        return ApplicantEligibilityAssessment(
-            applicant_country_code=cc,
-            applicant_country_name=country_name,
-            status=status,
-            reason=reason,
-            work_arrangement=work_arrangement,
-            summary_label=summary,
-        )
-
-    # 1. Explicit country exclusion
-    if cc in excluded_codes:
-        return _make_result("restricted", f"Role explicitly excludes applicants residing in {country_name}.")
-
-    # 2. Explicit regional exclusion
-    matching_excl_reg = next((r for r in excluded_regions if is_country_in_region(cc, r)), None)
-    if matching_excl_reg:
-        return _make_result("restricted", f"Role explicitly excludes applicants in {matching_excl_reg}.")
-
-    # 2b. Active Nigerian job boards default to Nigeria-eligible unless explicitly excluded above
-    if is_ng_board:
-        return _make_result("eligible", _NG_BOARD_ELIGIBLE_REASON)
-
-    # 3. Explicit allowed residence scope does not include applicant's country or region
-    if has_residence_scope and not in_allowed_code and not in_allowed_region:
-        scope_names = list(eligibility.allowed_residence_countries or [])
-        if not scope_names:
-            scope_names = [country_name_for_code(c) or c for c in allowed_codes] + allowed_regions
-        return _make_result("restricted", f"Applicant residence restricted to {', '.join(scope_names)}.")
-
-    # 4. Relocation required to another country
-    if eligibility.relocation_required and foreign_physical:
-        return _make_result("restricted", f"Relocation to {phys_name} is required.")
-
-    # 5. Onsite role in another country (unless explicitly permitted for applicant's country)
-    if work_arrangement == "onsite" and foreign_physical and not in_allowed_code:
-        return _make_result(
-            "restricted",
-            f"On-site role in {phys_name} requires physical attendance outside {country_name}.",
-        )
-
-    # 6. Confirmed hybrid attendance in another country
-    if work_arrangement == "hybrid" and foreign_physical and hybrid_confirmed and not in_allowed_code:
-        return _make_result(
-            "restricted",
-            f"Hybrid role requires in-office attendance in {phys_name}.",
-        )
-
-    # 7. Incompatible local payroll requirement
-    if has_foreign_payroll:
-        req_labels = eligibility.payroll_requirements or [country_name_for_code(c) or c for c in payroll_codes]
-        return _make_result("restricted", f"Employment restricted to local {', '.join(req_labels)} payroll.")
-
-    # 8. Explicit country residence permission (unless blocked by single-country citizenship/payroll)
-    if in_allowed_code:
-        return _make_result("eligible", f"Explicitly permits applicants in {country_name}.")
-
-    # 9. Local onsite or hybrid role located in applicant's own country
-    if work_arrangement in ("onsite", "hybrid") and phys_code == cc:
-        if citizenship_codes and cc not in citizenship_codes:
-            return _make_result("unknown", "Citizenship requirement disclosed for local role.")
-        return _make_result(
-            "eligible",
-            f"{work_arrangement.capitalize()} role located in {phys_name or country_name}.",
-        )
-
-    # 10. Explicit pan-regional remote permission (Africa / Sub-Saharan Africa / EU / EEA only)
-    # Never assume uniform regional eligibility from bare region tags or non-remote hubs.
-    if in_allowed_region:
-        matching_uniform_regions = [
-            r for r in allowed_regions if r in UNIFORM_CAPABLE_REGIONS and is_country_in_region(cc, r)
-        ]
-        conflicting_narrow_country = bool(
-            (allowed_codes and not in_allowed_code and not eligibility.pan_regional_remote_confirmed)
-            or (work_auth_codes and cc not in work_auth_codes and eligibility.visa_sponsorship_status == "not_available")
-        )
-        if (
-            matching_uniform_regions
-            and eligibility.pan_regional_remote_confirmed is True
-            and work_arrangement == "remote"
-            and not conflicting_narrow_country
-            and not (foreign_physical and not eligibility.pan_regional_remote_confirmed)
-        ):
-            reg_label = ", ".join(matching_uniform_regions)
-            return _make_result(
-                "eligible",
-                f"Explicitly permits remote applicants across {reg_label} (confirm country-specific contract terms).",
-            )
-        # Region matches (e.g., EMEA, Europe, LATAM, APAC, or bare EU/Africa tag without pan-regional remote confirmation)
-        matched_reg_labels = [r for r in allowed_regions if is_country_in_region(cc, r)]
-        return _make_result(
-            "unknown",
-            f"Scoped to {', '.join(matched_reg_labels)}; country-level eligibility for {country_name} is unconfirmed.",
-        )
-
-    # 11. Explicit worldwide remote
-    if eligibility.global_remote_explicit:
-        return _make_result("eligible", "Explicitly open worldwide / work from anywhere.")
-
-    # 12. Work authorization / sponsorship / citizenship / clearance disclosures
-    if eligibility.work_authorization_required and eligibility.visa_sponsorship_status == "not_available":
-        return _make_result(
-            "unknown",
-            f"Discloses {', '.join(eligibility.work_authorization_required)} work authorization / no sponsorship without confirmed residence or physical attendance restriction.",
-        )
-
-    if eligibility.work_authorization_required:
-        return _make_result(
-            "unknown",
-            f"Discloses {', '.join(eligibility.work_authorization_required)} work authorization without confirmed residence or physical attendance restriction.",
-        )
-
-    if eligibility.visa_sponsorship_status == "not_available":
-        return _make_result("unknown", "Visa sponsorship unavailable; geographic residence eligibility undisclosed.")
-
-    if eligibility.citizenship_requirements or eligibility.security_clearance_required:
-        return _make_result("unknown", "Citizenship or security clearance requirement disclosed without residence ban.")
-
-    if work_arrangement == "hybrid" and foreign_physical:
-        return _make_result("unknown", f"Hybrid role in {phys_name}; physical attendance frequency undisclosed.")
-
-    return _make_result("unknown", None)
-
-
-def apply_applicant_country_assessment(
-    listing: JobListing,
-    applicant_country: str | None,
-) -> JobListing:
-    """
-    Return a shallow copy of ``listing`` with ``eligibility.applicant_assessment``
-    populated for ``applicant_country`` without mutating cached objects.
-    """
-    if not applicant_country:
-        return listing
-    assessment = evaluate_eligibility_for_country(
-        listing.eligibility,
-        applicant_country,
-        work_model=listing.work_model,
-        location=listing.location,
-        provider=listing.provider or listing.ats_source,
-    )
-    if listing.eligibility is None:
-        updated_elig = JobEligibility(
-            classification="unknown",
-            applicant_assessment=assessment,
-        )
-    else:
-        updated_elig = listing.eligibility.model_copy(update={"applicant_assessment": assessment})
-    return listing.model_copy(update={"eligibility": updated_elig})
 
 
 def _determine_classification(
