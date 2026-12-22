@@ -69,4 +69,17 @@ Run `python -m ruff check src/ tests/ scripts/`, `python scripts/check_secrets.p
 1. **ATS & Curated Board Freeze (in effect until the owner lifts it):** Add **no** new ATS provider adapters (`src/providers/`, `ATS_PLATFORMS`) and **no** new curated employer boards (`src/monitoring/employer_board_catalog.py`) without explicit owner approval.
 2. **Approved Stage 2 & Stage 4 Background Feeds (scoped exception):** Background RSS ingestion for existing Nigerian boards (`MyJobMag`, `HotNigerianJobs`), `SimplifyJobs` JSON feeds, the `Stapply` Parquet cohort, and config-driven universal RSS / Sitemap + JSON-LD connectors ([`src/discovery/universal_feed_configs.py`](src/discovery/universal_feed_configs.py), [`src/monitoring/global_feeds_runner.py`](src/monitoring/global_feeds_runner.py)) are approved in scope. Template entries in `GLOBAL_RSS_FEEDS` / `GLOBAL_SITEMAP_FEEDS` must remain `enabled=False` until each external URL passes §6.3 below.
 3. **Permission gate before enabling any new source or feed URL:** Public HTTP access is not permission to republish. Investigate and verify redistribution terms, `robots.txt` rules, direct employer apply links, snapshot completeness, canonical IDs, and bounded offline conformance/unit specs one source at a time.
-4. **Rejected-provider cleanup:** When a source is `Rejected` or `Retired`, remove active code and UI registrations while retaining justified shared helpers, `HISTORICAL_FULL_INVENTORIES`, [`docs/history/`](docs/history/), operational SQLite data, and [`docs/job-source-catalog.md`](docs/job-source-catalog.md).
+4. **Rejected-provider cleanup:** When a source is `Rejected` or `Retired`, remove active code and UI registrations while retaining justified shared helpers, `HISTORICAL_FULL_INVENTORIES`, [`docs/history/`](docs/history/), and [`docs/job-source-catalog.md`](docs/job-source-catalog.md).
+
+---
+
+## 7. Opportunistic Module-Splitting Queue
+
+Whenever actively modifying any of the remaining large modules below, split out cohesive sub-modules by responsibility in the same change instead of appending more code to them:
+
+- `src/storage/company_board_registry.py` (~1,158 lines) — split board lifecycle/scheduling, monitored-job read/write queries, and lease management.
+- `src/ats/ats_url_parser.py` (~1,141 lines) — split provider-specific URL parsers/patterns cleanly.
+- `src/ats/ats_page_enricher.py` (~1,039 lines) — split page fetch/hydration vs provider-specific parsers.
+- `src/ats/direct_board_router.py` (~1,034 lines) — split company/board resolution heuristics from live probe dispatch.
+- `src/discovery/search_pipeline.py` (~995 lines) — split query planning/filtering helpers from the SSE orchestrator.
+- `frontend/src/components/AdminDashboard.tsx` (~975 lines) — extract admin API fetch/mutation hooks from the shell layout.
