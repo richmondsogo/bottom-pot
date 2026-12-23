@@ -8,6 +8,7 @@ import {
   TableHeader,
   TableRow,
 } from '../ui/table';
+import { getSourceHealthLabel } from './adminApi';
 import {
   formatRelativeTs,
   type AdminSectionId,
@@ -34,6 +35,8 @@ export interface SourceHealthRow {
   count: number;
   share: number;
   isAlarm: boolean;
+  trackedBoards: number;
+  polledBoards: number;
 }
 
 interface AdminOverviewSectionProps {
@@ -95,7 +98,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       </div>
     </header>
 
-    <section aria-label="Pipeline metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-x-10 gap-y-8">
+    <section aria-label="Pipeline metrics" className="grid grid-cols-2 lg:grid-cols-5 gap-x-8 gap-y-8">
       <button
         type="button"
         onClick={() => onOpenJobsFor({ status: 'active' })}
@@ -104,27 +107,43 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
           Active jobs
         </span>
-        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+        <span className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
           {summary ? summary.total_active_jobs.toLocaleString() : '—'}
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-          {summary ? `${summary.hydration_pct}% hydrated` : '—'}
+          {summary
+            ? `${summary.hydration_pct}% hydrated${
+                summary.eligibility_resolved_pct !== undefined
+                  ? ` · ${summary.eligibility_resolved_pct}% verified`
+                  : ''
+              }`
+            : '—'}
         </span>
       </button>
 
       <button
         type="button"
-        onClick={() => onOpenBoardsFor({ status: 'all' })}
+        onClick={() =>
+          onOpenBoardsFor({
+            status: summary && (summary.failing_boards_count ?? 0) > 0 ? 'failing' : 'all',
+          })
+        }
         className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
       >
         <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
           Tracked boards
         </span>
-        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+        <span className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
           {summary ? summary.total_boards.toLocaleString() : '—'}
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-          {summary ? `${summary.due_boards} due` : '—'}
+          {summary
+            ? `${summary.due_boards} due${
+                summary.failing_boards_count !== undefined
+                  ? ` · ${summary.failing_boards_count} failing`
+                  : ''
+              }`
+            : '—'}
         </span>
       </button>
 
@@ -134,15 +153,41 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
       >
         <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
-          Gemini spend
+          Gemini &amp; eligibility
         </span>
-        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+        <span className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
           {summary ? `$${summary.mtd_gemini_spend_usd.toFixed(2)}` : '—'}
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
-          {summary ? `$${summary.month_cap_usd.toFixed(2)} cap` : '—'}
+          {summary
+            ? summary.llm_verified_count !== undefined
+              ? `${summary.llm_verified_count.toLocaleString()} LLM · ${(
+                  summary.eligibility_unknown_count ?? 0
+                ).toLocaleString()} pending`
+              : `$${summary.month_cap_usd.toFixed(2)} cap`
+            : '—'}
         </span>
       </button>
+
+      <div className="flex flex-col gap-1">
+        <span className="text-[13px] font-medium text-[var(--ink-subtle)]">
+          Database storage
+        </span>
+        <span
+          className={`text-[30px] sm:text-[34px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums ${
+            summary && (summary.db_usage_pct ?? 0) >= 80
+              ? 'text-destructive'
+              : 'text-[var(--ink)]'
+          }`}
+        >
+          {summary && summary.db_size_mb !== undefined ? `${summary.db_size_mb} MB` : '—'}
+        </span>
+        <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
+          {summary && summary.db_usage_pct !== undefined
+            ? `${summary.db_usage_pct}% of ${summary.db_limit_mb ?? 1024} MB`
+            : '—'}
+        </span>
+      </div>
 
       <button
         type="button"
@@ -152,7 +197,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         <span className="text-[13px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
           Employers
         </span>
-        <span className="text-[32px] sm:text-[38px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+        <span className="text-[30px] sm:text-[34px] font-semibold tracking-[-0.036em] leading-[1.04] tabular-nums text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
           {companiesCount.toLocaleString()}
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
@@ -224,42 +269,45 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {sortedSources.map((src) => (
-            <TableRow
-              key={src.name}
-              onClick={() => onOpenJobsFor({ provider: src.name, status: 'active' })}
-              className="group cursor-pointer"
-            >
-              <TableCell className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
-                {src.name}
-              </TableCell>
-              <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
-                {src.count.toLocaleString()}
-              </TableCell>
-              <TableCell>
-                <div className="flex items-center gap-3 min-w-[120px]">
-                  <div className="h-1 w-20 rounded-full bg-[var(--border)] overflow-hidden shrink-0">
-                    <div
-                      className="h-full rounded-full bg-[var(--neon)]"
-                      style={{ width: `${Math.min(100, src.share)}%` }}
-                    />
-                  </div>
-                  <span className="text-[13px] tabular-nums text-[var(--ink-muted)]">{src.share}%</span>
-                </div>
-              </TableCell>
-              <TableCell
-                className={`text-right text-[13.5px] font-medium ${
-                  src.isAlarm
-                    ? 'text-destructive'
-                    : src.count === 0
-                      ? 'text-[var(--ink-subtle)]'
-                      : 'text-[var(--neon-text)]'
-                }`}
+          {sortedSources.map((src) => {
+            const healthLabel = getSourceHealthLabel(src);
+            return (
+              <TableRow
+                key={src.name}
+                onClick={() => onOpenJobsFor({ provider: src.name, status: 'active' })}
+                className="group cursor-pointer"
               >
-                {src.isAlarm ? '0-job alarm' : src.count === 0 ? 'No boards' : 'Healthy'}
-              </TableCell>
-            </TableRow>
-          ))}
+                <TableCell className="text-[14.5px] font-medium text-[var(--ink)] group-hover:text-[var(--neon-text)] transition-colors">
+                  {src.name}
+                </TableCell>
+                <TableCell className="text-[14px] tabular-nums text-[var(--ink)]">
+                  {src.count.toLocaleString()}
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-3 min-w-[120px]">
+                    <div className="h-1 w-20 rounded-full bg-[var(--border)] overflow-hidden shrink-0">
+                      <div
+                        className="h-full rounded-full bg-[var(--neon)]"
+                        style={{ width: `${Math.min(100, src.share)}%` }}
+                      />
+                    </div>
+                    <span className="text-[13px] tabular-nums text-[var(--ink-muted)]">{src.share}%</span>
+                  </div>
+                </TableCell>
+                <TableCell
+                  className={`text-right text-[13.5px] font-medium ${
+                    healthLabel === '0-job alarm'
+                      ? 'text-destructive'
+                      : healthLabel === 'Healthy'
+                        ? 'text-[var(--neon-text)]'
+                        : 'text-[var(--ink-subtle)]'
+                  }`}
+                >
+                  {healthLabel}
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </section>

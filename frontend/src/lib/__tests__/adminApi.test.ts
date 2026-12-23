@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchAdminCoreData } from '../../components/admin/adminApi';
+import { fetchAdminCoreData, getSourceHealthLabel } from '../../components/admin/adminApi';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -52,5 +52,20 @@ describe('fetchAdminCoreData error surfacing', () => {
     expect(res.errorMessage).toContain('503');
     expect(res.companies).toEqual([]);
     expect(res.boards).toEqual([]);
+  });
+
+  it('distinguishes pending first poll from real 0-job alarms', () => {
+    expect(
+      getSourceHealthLabel({ count: 0, isAlarm: false, trackedBoards: 1, polledBoards: 0 })
+    ).toBe('Pending first poll');
+    expect(
+      getSourceHealthLabel({ count: 0, isAlarm: true, trackedBoards: 1, polledBoards: 1 })
+    ).toBe('0-job alarm');
+    expect(
+      getSourceHealthLabel({ count: 12, isAlarm: false, trackedBoards: 2, polledBoards: 2 })
+    ).toBe('Healthy');
+    expect(
+      getSourceHealthLabel({ count: 0, isAlarm: false, trackedBoards: 0, polledBoards: 0 })
+    ).toBe('No boards');
   });
 });

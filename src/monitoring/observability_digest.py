@@ -38,10 +38,16 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     """Collect real operational metrics from monitored_jobs, spend ledger, companies, FX, and reports."""
     jobs_by_source: dict[str, int] = {p: 0 for p in sorted(BOARD_ADAPTERS.keys())}
     boards_by_source: dict[str, int] = {p: 0 for p in sorted(BOARD_ADAPTERS.keys())}
+    polled_boards_by_source: dict[str, int] = {p: 0 for p in sorted(BOARD_ADAPTERS.keys())}
     total_active = 0
     hydrated_count = 0
     total_boards = 0
     due_boards = 0
+    failing_boards_count = 0
+    db_size_bytes = 0
+    eligibility_resolved_count = 0
+    eligibility_unknown_count = 0
+    llm_verified_count = 0
     publish_gate_rejections = 0
     ghost_risk_count = 0
     open_reports_count = 0
@@ -68,13 +74,17 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         try:
             conn.execute("SAVEPOINT obs_boards_by_src")
             b_rows = conn.execute(
-                "SELECT LOWER(ats_provider), COUNT(*) FROM company_boards "
+                "SELECT LOWER(ats_provider), COUNT(*), "
+                "COUNT(*) FILTER (WHERE last_successful_check IS NOT NULL OR failure_count > 0) "
+                "FROM company_boards "
                 "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected' "
                 "GROUP BY LOWER(ats_provider)"
             ).fetchall()
             conn.execute("RELEASE SAVEPOINT obs_boards_by_src")
-            for b_prov, b_cnt in b_rows:
-                boards_by_source[str(b_prov or "unknown")] = int(b_cnt or 0)
+            for b_prov, b_cnt, p_cnt in b_rows:
+                key = str(b_prov or "unknown")
+                boards_by_source[key] = int(b_cnt or 0)
+                polled_boards_by_source[key] = int(p_cnt or 0)
         except SafetyError:
             raise
         except DB_ERRORS:
@@ -94,6 +104,37 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
                 "AND description IS NOT NULL AND length(description) >= 200",
             )
         )
+        try:
+            conn.execute("SAVEPOINT obs_elig_breakdown")
+            elig_row = conn.execute(
+                "SELECT "
+                "COUNT(*) FILTER (WHERE pg_input_is_valid(canonical_json, 'jsonb') "
+                "  AND COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') NOT IN ('', 'unknown')), "
+                "COUNT(*) FILTER (WHERE NOT pg_input_is_valid(canonical_json, 'jsonb') "
+                "  OR COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') IN ('', 'unknown')), "
+                "COUNT(*) FILTER (WHERE pg_input_is_valid(canonical_json, 'jsonb') "
+                "  AND (canonical_json::jsonb -> 'eligibility' ->> 'llm_checked_fp') IS NOT NULL) "
+                "FROM monitored_jobs WHERE status = 'active'"
+            ).fetchone()
+            conn.execute("RELEASE SAVEPOINT obs_elig_breakdown")
+            if elig_row:
+                eligibility_resolved_count = int(elig_row[0] or 0)
+                eligibility_unknown_count = int(elig_row[1] or 0)
+                llm_verified_count = int(elig_row[2] or 0)
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT obs_elig_breakdown")
+                conn.execute("RELEASE SAVEPOINT obs_elig_breakdown")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
+
+        db_size_bytes = int(
+            _safe_scalar(conn, "obs_db_size", "SELECT pg_database_size(current_database())")
+        )
         total_boards = int(
             _safe_scalar(
                 conn,
@@ -106,8 +147,17 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
                 conn,
                 "obs_due_boards",
                 "SELECT COUNT(*) FROM company_boards WHERE monitoring_capability = 'supported' "
+                "AND verification_status != 'rejected' "
                 "AND (next_scheduled_check IS NULL OR next_scheduled_check <= ?)",
                 (time.time(),),
+            )
+        )
+        failing_boards_count = int(
+            _safe_scalar(
+                conn,
+                "obs_failing_boards",
+                "SELECT COUNT(*) FROM company_boards WHERE monitoring_capability = 'supported' "
+                "AND verification_status != 'rejected' AND failure_count > 0",
             )
         )
         spend = get_spend_summary(conn)
@@ -146,12 +196,19 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         )
 
     hydration_pct = round((hydrated_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    eligibility_resolved_pct = (
+        round((eligibility_resolved_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    )
+    db_limit_mb = 1024
+    db_size_mb = round(db_size_bytes / (1024 * 1024), 1)
+    db_usage_pct = round((db_size_mb / db_limit_mb) * 100.0, 1) if db_limit_mb > 0 else 0.0
+    # Only alarm for providers that have at least one actually polled/failed board (ignore newly discovered unpolled candidates)
     zero_job_alarms = sorted(
         src
         for src, cnt in jobs_by_source.items()
-        if cnt == 0 and boards_by_source.get(src, 0) > 0
+        if cnt == 0 and polled_boards_by_source.get(src, 0) > 0
     )
-    healthy = total_active > 0 and publish_gate_rejections < 250
+    healthy = total_active > 0 and publish_gate_rejections < 250 and db_usage_pct < 90.0
 
     return {
         "healthy": healthy,
@@ -159,10 +216,20 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "total_active_jobs": total_active,
         "hydrated_jobs": hydrated_count,
         "hydration_pct": hydration_pct,
+        "eligibility_resolved_count": eligibility_resolved_count,
+        "eligibility_unknown_count": eligibility_unknown_count,
+        "eligibility_resolved_pct": eligibility_resolved_pct,
+        "llm_verified_count": llm_verified_count,
         "total_boards": total_boards,
         "due_boards": due_boards,
+        "failing_boards_count": failing_boards_count,
+        "db_size_bytes": db_size_bytes,
+        "db_size_mb": db_size_mb,
+        "db_limit_mb": db_limit_mb,
+        "db_usage_pct": db_usage_pct,
         "jobs_by_source": jobs_by_source,
         "boards_by_source": boards_by_source,
+        "polled_boards_by_source": polled_boards_by_source,
         "zero_job_alarms": zero_job_alarms,
         "mtd_gemini_spend_usd": spend["month_spent_usd"],
         "month_cap_usd": spend["month_cap_usd"],
@@ -185,8 +252,13 @@ def format_digest_message(summary: dict[str, Any]) -> str:
     alarm_str = ", ".join(alarms) if alarms else "none"
     return (
         f"Bottom Pot Daily Health ({'OK' if summary.get('healthy') else 'ATTENTION'})\n"
-        f"- Active jobs: {summary.get('total_active_jobs', 0)} (hydration {summary.get('hydration_pct', 0)}%)\n"
-        f"- Boards: {summary.get('total_boards', 0)} total / {summary.get('due_boards', 0)} due\n"
+        f"- Active jobs: {summary.get('total_active_jobs', 0)} "
+        f"(hydration {summary.get('hydration_pct', 0)}%, eligibility verified {summary.get('eligibility_resolved_pct', 0)}%, "
+        f"LLM verified {summary.get('llm_verified_count', 0)})\n"
+        f"- Boards: {summary.get('total_boards', 0)} total / {summary.get('due_boards', 0)} due / "
+        f"{summary.get('failing_boards_count', 0)} failing\n"
+        f"- Database storage: {summary.get('db_size_mb', 0.0)} MB / {summary.get('db_limit_mb', 1024)} MB "
+        f"({summary.get('db_usage_pct', 0.0)}%)\n"
         f"- 0-job source alarms: {alarm_str}\n"
         f"- Gemini spend: ${summary.get('mtd_gemini_spend_usd', 0.0):.4f} / ${summary.get('month_cap_usd', 8.0):.2f} MTD "
         f"(thoughtsTokenCount={summary.get('thoughts_token_count', 0)})\n"
