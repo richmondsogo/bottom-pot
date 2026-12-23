@@ -16,6 +16,7 @@ from src.discovery.search_resilience import call_storage_offload
 from src.extraction.extraction_outcome import sanitize_error_text
 from src.extraction.fx_rates import fetch_daily_free_fx_rates, save_fx_rates
 from src.storage.company_board_registry import CompanyBoardRegistry, company_board_registry
+from src.storage.db_conn import DB_ERRORS
 
 router = APIRouter()
 
@@ -52,9 +53,14 @@ async def cron_monitor(
 
     monitor = BoardMonitor()
     holder_id = f"cron-{secrets.token_hex(4)}"
-    if not monitor.registry.acquire_lease(
-        "board_monitor", holder_id, ttl_seconds=settings.cron_lease_ttl_seconds
-    ):
+    try:
+        acquired = monitor.registry.acquire_lease(
+            "board_monitor", holder_id, ttl_seconds=settings.cron_lease_ttl_seconds
+        )
+    except DB_ERRORS as exc:
+        logger.error(f"[cron-monitor] DB unavailable acquiring lease: {sanitize_error_text(str(exc))}")
+        raise HTTPException(status_code=503, detail="Database unavailable while acquiring worker lease") from exc
+    if not acquired:
         return {"ok": True, "skipped": "lease_busy", "storage_backend": "postgres"}
 
     seeded_count = 0
@@ -102,7 +108,12 @@ async def cron_enrich_eligibility(request: Request):
 
     registry = CompanyBoardRegistry()
     holder_id = f"enrich-{secrets.token_hex(4)}"
-    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0):
+    try:
+        acquired = registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0)
+    except DB_ERRORS as exc:
+        logger.error(f"[enrich-eligibility] DB unavailable acquiring lease: {sanitize_error_text(str(exc))}")
+        raise HTTPException(status_code=503, detail="Database unavailable while acquiring worker lease") from exc
+    if not acquired:
         return {"ok": True, "skipped": "lease_busy"}
     try:
         stats = await run_enrichment(registry)

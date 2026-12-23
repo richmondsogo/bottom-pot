@@ -96,14 +96,31 @@ class BoardMonitor:
             )
 
         try:
-            known_dates = await call_storage_offload(
-                self.registry, self.registry.get_known_publication_dates, board.id
+            known_dates = (
+                await call_storage_offload(
+                    self.registry, self.registry.get_known_publication_dates, board.id
+                )
+                if board.ats_provider == "greenhouse"
+                else {}
             )
-            known_monitored_jobs = await call_storage_offload(
-                self.registry, self.registry.get_monitored_jobs_for_board, board.id
+            needs_upfront_summaries = board.ats_provider in (
+                "greenhouse",
+                "smartrecruiters",
+                "workable",
             )
-            known_detail_states = await call_storage_offload(
-                self.registry, self.registry.get_monitored_job_detail_states, board.id
+            known_job_summaries = (
+                await call_storage_offload(
+                    self.registry, self.registry.get_monitored_job_summaries_for_board, board.id
+                )
+                if needs_upfront_summaries
+                else None
+            )
+            known_detail_states = (
+                await call_storage_offload(
+                    self.registry, self.registry.get_monitored_job_detail_states, board.id
+                )
+                if board.ats_provider in ("smartrecruiters", "workable")
+                else {}
             )
             with use_clock(self.clock):
                 result = await adapter.check_board(
@@ -111,7 +128,8 @@ class BoardMonitor:
                     client,
                     fetch_publication_dates=True,
                     known_publication_dates=known_dates,
-                    known_monitored_jobs=known_monitored_jobs,
+                    known_job_summaries=known_job_summaries,
+                    load_known_jobs_by_ids=self.registry.get_monitored_jobs_by_ids,
                     known_detail_states=known_detail_states,
                     registry=self.registry,
                     clock=self.clock,
@@ -160,6 +178,13 @@ class BoardMonitor:
                         )
                     persisted_listings.append(job)
 
+                if known_job_summaries is None and result.listings:
+                    known_job_summaries = await call_storage_offload(
+                        self.registry,
+                        self.registry.get_monitored_job_summaries_for_board,
+                        board.id,
+                    )
+
                 if persisted_listings:
                     await call_storage_offload(
                         self.registry,
@@ -173,7 +198,7 @@ class BoardMonitor:
                 result.listings = persisted_listings
 
                 drift_events = detect_id_drift(
-                    known_monitored_jobs,
+                    known_job_summaries or {},
                     result.listings,
                     provider=board.ats_provider,
                     board_token=board.board_token,
@@ -202,18 +227,22 @@ class BoardMonitor:
                     board_token=board.board_token,
                 )
 
+                active_job_ids = {j.id for j in result.listings}
+                if result.present_job_ids:
+                    active_job_ids |= set(result.present_job_ids)
+
                 await call_storage_offload(
                     self.registry,
                     self.registry.record_check_success,
                     board.id,
-                    active_job_count=len(result.listings),
+                    active_job_count=len(active_job_ids),
                     content_fingerprint=result.content_fingerprint,
                     etag=result.etag,
                     last_modified=result.last_modified,
                     interval_seconds=settings.monitoring_board_interval_seconds,
                 )
                 logger.info(
-                    f"[monitor] Board {board.ats_provider}:{board.board_token} checked: {len(result.listings)} active jobs"
+                    f"[monitor] Board {board.ats_provider}:{board.board_token} checked: {len(active_job_ids)} active jobs ({len(result.listings)} upserted)"
                 )
                 return result
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -21,6 +22,7 @@ from src.storage.board_models import (
     PROVISIONAL_PROVIDERS,
     CompanyBoard,
     MonitoredJobDetailState,
+    MonitoredJobSummary,
     build_canonical_board_url,
     row_to_board,
 )
@@ -46,6 +48,7 @@ __all__ = [
     "CompanyBoardRegistry",
     "MONITORABLE_PROVIDERS",
     "MonitoredJobDetailState",
+    "MonitoredJobSummary",
     "PROVISIONAL_PROVIDERS",
     "build_canonical_board_url",
     "company_board_registry",
@@ -776,6 +779,81 @@ class CompanyBoardRegistry:
             logger.debug(f"[registry] get_monitored_jobs_for_board failed: {exc}")
         return jobs
 
+    def get_monitored_job_summaries_for_board(self, board_id: int) -> dict[str, MonitoredJobSummary]:
+        """Load lightweight active-job metadata for a board (zero description/canonical_json egress)."""
+        summaries: dict[str, MonitoredJobSummary] = {}
+        try:
+            with self._get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT job_id, source_url, apply_url, title, location,
+                           work_model, employment_type, posted_at, last_checked_at,
+                           CASE WHEN description IS NOT NULL AND length(description) >= 40 THEN 1 ELSE 0 END
+                    FROM monitored_jobs
+                    WHERE board_id = ? AND status = 'active'
+                    """,
+                    (board_id,),
+                ).fetchall()
+                for row in rows:
+                    jid = str(row[0])
+                    summaries[jid] = MonitoredJobSummary(
+                        id=jid,
+                        source_url=str(row[1] or ""),
+                        apply_url=(str(row[2]) if row[2] is not None else None),
+                        title=str(row[3] or ""),
+                        location=(str(row[4]) if row[4] is not None else None),
+                        work_model=(str(row[5]) if row[5] is not None else None),
+                        employment_type=(str(row[6]) if row[6] is not None else None),
+                        posted_at=(str(row[7]) if row[7] is not None else None),
+                        last_checked_at=float(row[8] or 0.0),
+                        has_description=bool(row[9]),
+                    )
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"[registry] get_monitored_job_summaries_for_board failed: {exc}")
+        return summaries
+
+    def get_monitored_jobs_by_ids(self, job_ids: Sequence[str]) -> dict[str, tuple[JobListing, float]]:
+        """Selectively load full monitored jobs only for specific IDs that need fallback/preservation."""
+        unique_ids = list(dict.fromkeys(str(j).strip() for j in job_ids if str(j).strip()))
+        if not unique_ids:
+            return {}
+        jobs: dict[str, tuple[JobListing, float]] = {}
+        try:
+            with self._get_connection() as conn:
+                for start in range(0, len(unique_ids), 200):
+                    chunk = unique_ids[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at
+                        FROM monitored_jobs
+                        WHERE job_id IN ({placeholders})
+                        """,
+                        tuple(chunk),
+                    ).fetchall()
+                    for row in rows:
+                        job_id_val, raw_json, last_checked_val = row[0], row[1], row[2]
+                        if not raw_json:
+                            continue
+                        try:
+                            listing = deserialize_monitored_job(
+                                raw_json,
+                                description=row[3],
+                                requirements=row[4],
+                                first_discovered_at=row[5],
+                                last_checked_at=last_checked_val,
+                            )
+                        except (ValueError, TypeError):
+                            continue
+                        jobs[str(job_id_val)] = (listing, float(last_checked_val or 0.0))
+        except SafetyError:
+            raise
+        except DB_ERRORS as exc:
+            logger.debug(f"[registry] get_monitored_jobs_by_ids failed: {exc}")
+        return jobs
+
     def get_monitored_job_detail_states(self, board_id: int) -> dict[str, MonitoredJobDetailState]:
         states: dict[str, MonitoredJobDetailState] = {}
         try:
@@ -1023,8 +1101,8 @@ class CompanyBoardRegistry:
         except SafetyError:
             raise
         except DB_ERRORS as exc:
-            logger.warning(f"[registry] Error acquiring lease '{lease_name}' for '{holder_id}': {exc}")
-            return False
+            logger.error(f"[registry] Database error acquiring lease '{lease_name}' for '{holder_id}': {exc}")
+            raise
 
     def renew_lease(self, lease_name: str, holder_id: str, ttl_seconds: float = 60.0) -> bool:
         now = time.time()

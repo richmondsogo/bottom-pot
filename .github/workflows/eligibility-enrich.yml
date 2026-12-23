@@ -4,8 +4,8 @@ name: Eligibility Enrichment
 # Runs directly against Neon DATABASE_URL when configured (zero Vercel 300s timeout).
 on:
   schedule:
-    # Burst cron every 4 hours off-the-hour (:23) to minimize Neon Free Tier CU wakeups.
-    - cron: '23 */4 * * *'
+    # Twice daily off-the-hour (:23) to stay well within Neon Free Tier egress/CU limits.
+    - cron: '23 */12 * * *'
   workflow_dispatch:
     inputs:
       max_runs:
@@ -24,8 +24,6 @@ jobs:
   enrich-eligibility:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Never mark the repo red because of an upstream model/quota problem.
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

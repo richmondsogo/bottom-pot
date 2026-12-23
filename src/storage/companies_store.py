@@ -10,7 +10,6 @@ Provides:
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from typing import Any, Iterable
@@ -47,27 +46,28 @@ def ensure_companies_table(conn: Any) -> None:
 
 
 def _recompute_rates_for_slug(conn: Any, slug: str, *, now: float) -> tuple[float, float, int]:
-    rows = conn.execute(
-        "SELECT work_model, canonical_json FROM monitored_jobs "
-        "WHERE status = 'active' AND LOWER(company_slug) = ?",
+    """Compute company remote/visa-sponsor rates in PostgreSQL without streaming canonical_json."""
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE LOWER(TRIM(COALESCE(work_model, ''))) = 'remote'),
+            COUNT(*) FILTER (
+                WHERE canonical_json IS NOT NULL
+                  AND canonical_json LIKE '%"visa_sponsorship_status"%'
+                  AND pg_input_is_valid(canonical_json, 'jsonb')
+                  AND (canonical_json::jsonb -> 'eligibility' ->> 'visa_sponsorship_status') = 'available'
+            )
+        FROM monitored_jobs
+        WHERE status = 'active' AND LOWER(company_slug) = ?
+        """,
         (slug,),
-    ).fetchall()
-    if not rows:
+    ).fetchone()
+    if not row or not row[0]:
         return 0.0, 0.0, 0
-    total = len(rows)
-    remote_cnt = 0
-    sponsor_cnt = 0
-    for wm, raw_cj in rows:
-        if (wm or "").strip().lower() == "remote":
-            remote_cnt += 1
-        if raw_cj:
-            try:
-                cj = json.loads(raw_cj)
-                elig = cj.get("eligibility") if isinstance(cj, dict) else None
-                if isinstance(elig, dict) and elig.get("visa_sponsorship_status") == "available":
-                    sponsor_cnt += 1
-            except ValueError:
-                pass
+    total = int(row[0])
+    remote_cnt = int(row[1] or 0)
+    sponsor_cnt = int(row[2] or 0)
     return round(sponsor_cnt / total, 4), round(remote_cnt / total, 4), total
 
 

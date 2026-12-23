@@ -70,6 +70,8 @@ class ReconciliationPolicy:
             return 0, 0
 
         active_job_ids = {j.id for j in result.listings}
+        if result.present_job_ids:
+            active_job_ids |= set(result.present_job_ids)
         if not active_job_ids and not self.close_on_empty_snapshot:
             logger.warning(
                 f"[monitor] Empty snapshot blocked from closure by policy for {provider}:{board_token}."
@@ -246,6 +248,7 @@ class BoardCheckResult:
     content_fingerprint: str | None = None
     error: str | None = None
     refreshed_job_ids: set[str] | None = None
+    present_job_ids: set[str] | None = None
     detail_states: dict[str, "MonitoredJobDetailState"] | None = None
     missing_confirmation_threshold: int = 1
     snapshot_complete: bool = True

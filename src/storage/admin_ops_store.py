@@ -396,7 +396,11 @@ def query_admin_jobs(
     sql = (
         "SELECT m.job_id, m.ats_provider, m.company_name, m.title, m.location, m.work_model, "
         "m.salary, m.status, m.posted_at, m.first_discovered_at, m.last_checked_at, "
-        "m.canonical_json, COALESCE(e.state, 'untracked') "
+        "CASE WHEN m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
+        "THEN m.canonical_json::jsonb -> 'eligibility' ->> 'classification' ELSE NULL END, "
+        "CASE WHEN m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
+        "THEN (m.canonical_json::jsonb -> 'eligibility' ->> 'llm_checked_fp') IS NOT NULL ELSE FALSE END, "
+        "COALESCE(e.state, 'untracked') "
         f"{from_join} {where} ORDER BY {order_sql} LIMIT ? OFFSET ?"
     )
     rows = conn.execute(sql, tuple(params + [cap, off])).fetchall()
@@ -404,17 +408,8 @@ def query_admin_jobs(
     out: list[dict[str, Any]] = []
     for r in rows:
         jid = str(r[0])
-        elig_class = "unknown"
-        llm_checked = False
-        if r[11]:
-            try:
-                cj = json.loads(r[11])
-                elig = cj.get("eligibility") if isinstance(cj, dict) else None
-                if isinstance(elig, dict):
-                    elig_class = str(elig.get("classification") or "unknown")
-                    llm_checked = bool(elig.get("llm_checked_fp"))
-            except ValueError:
-                pass
+        elig_class = str(r[11] or "unknown")
+        llm_checked = bool(r[12])
         out.append(
             {
                 "job_id": jid,
@@ -430,7 +425,7 @@ def query_admin_jobs(
                 "last_checked_at": float(r[10] or 0.0),
                 "eligibility": elig_class,
                 "llm_checked": llm_checked,
-                "enrichment_state": str(r[12] or "untracked"),
+                "enrichment_state": str(r[13] or "untracked"),
             }
         )
     return {"jobs": out, "total_count": total_count}

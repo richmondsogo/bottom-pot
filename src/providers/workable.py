@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -108,12 +110,12 @@ def _workable_widget_location_signature(item: dict) -> str | None:
 
 def _workable_widget_differs_from_listing(
     item: dict,
-    existing: JobListing,
+    existing: Any,
     *,
     existing_location_signature: str | None = None,
 ) -> bool:
     """
-    Compare all meaningful Workable widget fields against an existing JobListing.
+    Compare all meaningful Workable widget fields against an existing JobListing or MonitoredJobSummary.
     Missing or empty widget fields are ignored unless authoritative and intentionally empty.
     """
     widget_title = _norm_workable_text(item.get("title"))
@@ -125,7 +127,12 @@ def _workable_widget_differs_from_listing(
     if widget_pub:
         if existing.posted_at is None:
             return True
-        if widget_pub != existing.posted_at.date().isoformat():
+        existing_pub = (
+            existing.posted_at.strip()[:10]
+            if isinstance(existing.posted_at, str)
+            else existing.posted_at.date().isoformat()
+        )
+        if widget_pub != existing_pub:
             return True
 
     raw_emp = str(item.get("employment_type") or "").strip()
@@ -138,9 +145,10 @@ def _workable_widget_differs_from_listing(
         if norm_widget_emp != _norm_workable_text(existing.employment_type):
             return True
 
-    widget_dept = _norm_workable_text(item.get("department"))
-    if widget_dept and widget_dept != _norm_workable_text(existing.department):
-        return True
+    if hasattr(existing, "department"):
+        widget_dept = _norm_workable_text(item.get("department"))
+        if widget_dept and widget_dept != _norm_workable_text(existing.department):
+            return True
 
     tele = item.get("telecommuting")
     if tele is True:
@@ -150,7 +158,8 @@ def _workable_widget_differs_from_listing(
         # Workable widget reports telecommuting=false for both on_site and hybrid postings.
         if (
             existing.work_model == "remote"
-            and (existing.raw_workplace_type or "").strip().lower() not in ("on_site", "hybrid")
+            and (getattr(existing, "raw_workplace_type", None) or "").strip().lower()
+            not in ("on_site", "hybrid")
         ):
             return True
 
@@ -236,6 +245,9 @@ async def hydrate_workable_board_jobs(
     board_logo_checked_at: float | None = None,
     registry: object | None = None,
     known_monitored_jobs: dict[str, tuple[JobListing, float]] | None = None,
+    known_job_summaries: Mapping[str, Any] | None = None,
+    load_known_jobs_by_ids: Any | None = None,
+    present_job_ids_out: set[str] | None = None,
     known_detail_states: dict[str, MonitoredJobDetailState] | None = None,
     detail_states_out: dict[str, MonitoredJobDetailState] | None = None,
     detail_revalidate_ttl_seconds: float = 21600.0,
@@ -258,7 +270,9 @@ async def hydrate_workable_board_jobs(
     )
     from src.extraction.logo_extractor import LogoResult
 
-    known = known_monitored_jobs or {}
+    known: dict[str, tuple[JobListing, float]] = dict(known_monitored_jobs or {})
+    summaries = known_job_summaries or {}
+    summary_mode = bool(summaries and not known_monitored_jobs and present_job_ids_out is not None)
     known_states = known_detail_states or {}
     now = epoch_now()
 
@@ -325,7 +339,13 @@ async def hydrate_workable_board_jobs(
         ordered_shortcodes.append(shortcode)
 
         job_id = f"workable:{slug}:{shortcode}"
+        if present_job_ids_out is not None:
+            present_job_ids_out.add(job_id)
         cached_entry = known.get(job_id)
+        if cached_entry is None and summary_mode:
+            summary_row = summaries.get(job_id)
+            if summary_row is not None:
+                cached_entry = (summary_row, float(getattr(summary_row, "last_checked_at", 0.0) or 0.0))
         prev_state = known_states.get(job_id)
         if cached_entry is None:
             immediate_shortcodes.append(shortcode)
@@ -379,6 +399,19 @@ async def hydrate_workable_board_jobs(
     logo_source = resolved_logo.source if resolved_logo.verified else None
     logo_verified = bool(resolved_logo.verified and resolved_logo.url)
 
+    # In summary mode, selectively load full cached rows ONLY for failed/incomplete detail fetches
+    if summary_mode and callable(load_known_jobs_by_ids):
+        fallback_ids: list[str] = []
+        for sc in fetch_shortcodes:
+            jid = f"workable:{slug}:{sc}"
+            if jid not in summaries:
+                continue
+            status_code, payload, _ = detail_results.get(sc, (None, None, None))
+            if not (status_code == 200 and isinstance(payload, dict) and not payload.get("error")):
+                fallback_ids.append(jid)
+        if fallback_ids:
+            known.update(await asyncio.to_thread(load_known_jobs_by_ids, fallback_ids))
+
     def _emit_preserved_or_fallback(
         sc_item: dict,
         jid: str,
@@ -417,7 +450,21 @@ async def hydrate_workable_board_jobs(
         cached_entry = known.get(job_id)
         prev_state = known_states.get(job_id)
         loc_sig = _workable_widget_location_signature(item)
-        prev_hydrated_at = resolve_prev_hydrated_at(prev_state, cached_entry)
+        summary_row = summaries.get(job_id) if summary_mode else None
+        meta_entry = (
+            cached_entry
+            if cached_entry is not None
+            else (
+                (summary_row, float(getattr(summary_row, "last_checked_at", 0.0) or 0.0))
+                if summary_row is not None
+                else None
+            )
+        )
+        prev_hydrated_at = resolve_prev_hydrated_at(prev_state, meta_entry)
+
+        if shortcode not in fetch_set and summary_mode and summary_row is not None:
+            # Unchanged already-indexed job outside this poll's fetch slice: preserved via present_job_ids_out.
+            continue
 
         if shortcode in fetch_set:
             status_code, payload, err_reason = detail_results.get(shortcode, (None, None, None))
@@ -641,6 +688,8 @@ class WorkableBoardAdapter:
 
                 fingerprint = compute_board_fingerprint(fingerprint_items)
                 known_monitored: dict[str, tuple[JobListing, float]] = kwargs.get("known_monitored_jobs") or {}
+                known_summaries: Mapping[str, Any] = kwargs.get("known_job_summaries") or {}
+                load_known_jobs_by_ids = kwargs.get("load_known_jobs_by_ids")
                 known_detail_states: dict[str, MonitoredJobDetailState] = (
                     kwargs.get("known_detail_states") or {}
                 )
@@ -657,6 +706,9 @@ class WorkableBoardAdapter:
                     sc = str(j.get("shortcode")).strip()
                     jid = f"workable:{board.board_token}:{sc}"
                     cached = known_monitored.get(jid)
+                    if cached is None and jid in known_summaries:
+                        srow = known_summaries[jid]
+                        cached = (srow, float(getattr(srow, "last_checked_at", 0.0) or 0.0))
                     d_state = known_detail_states.get(jid)
                     loc_sig = d_state.widget_location_signature if d_state is not None else None
                     if cached is None or (
@@ -693,6 +745,9 @@ class WorkableBoardAdapter:
                     )
 
                 detail_states_out: dict[str, MonitoredJobDetailState] = {}
+                present_job_ids_out: set[str] | None = (
+                    set() if (known_summaries and not known_monitored) else None
+                )
                 listings, refreshed_job_ids = await hydrate_workable_board_jobs(
                     board.board_token,
                     raw_jobs,
@@ -705,6 +760,9 @@ class WorkableBoardAdapter:
                     board_logo_checked_at=board.company_logo_checked_at,
                     registry=kwargs.get("registry"),
                     known_monitored_jobs=known_monitored,
+                    known_job_summaries=known_summaries,
+                    load_known_jobs_by_ids=load_known_jobs_by_ids,
+                    present_job_ids_out=present_job_ids_out,
                     known_detail_states=known_detail_states,
                     detail_states_out=detail_states_out,
                     detail_revalidate_ttl_seconds=self.detail_revalidate_ttl_seconds,
@@ -725,6 +783,7 @@ class WorkableBoardAdapter:
                     last_modified=new_last_mod,
                     content_fingerprint=fingerprint,
                     refreshed_job_ids=refreshed_job_ids,
+                    present_job_ids=present_job_ids_out,
                     detail_states=detail_states_out,
                     reconciliation_policy=policy,
                 )
