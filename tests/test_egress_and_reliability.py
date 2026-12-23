@@ -284,3 +284,66 @@ def test_egress_safe_cron_schedules_and_board_interval() -> None:
         text = (root / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
         assert "*/12" in text, f"{wf_name} should run twice daily (*/12)"
         assert "*/3" not in text and "*/4" not in text, f"{wf_name} must not poll every 3h/4h"
+
+
+def test_health_summary_reports_db_size_eligibility_and_ignores_unpolled_zero_job_alarms(
+    clean_pg: str,
+) -> None:
+    from src.monitoring.observability_digest import collect_health_summary
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    gh_board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    pp_board = reg.register_candidate(company_name="InDrive", ats_provider="pinpointhq", board_token="indrive")
+    assert gh_board is not None and pp_board is not None
+    reg.record_check_success(gh_board.id, active_job_count=3, interval_seconds=86400)
+
+    jobs = [
+        _make_job(
+            "greenhouse:acme:1",
+            "Backend Engineer",
+            provider="greenhouse",
+            eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True),
+        ),
+        _make_job(
+            "greenhouse:acme:2",
+            "Platform Engineer",
+            provider="greenhouse",
+            eligibility=JobEligibility(classification="country_restricted", allowed_country_codes=["US"]),
+        ),
+        _make_job(
+            "greenhouse:acme:3",
+            "Data Analyst",
+            provider="greenhouse",
+            eligibility=JobEligibility(classification="unknown"),
+        ),
+    ]
+    reg.upsert_monitored_jobs_batch(jobs, board_id=gh_board.id)
+
+    # Mark job #2 as LLM-verified via llm_checked_fp in canonical_json
+    with managed_postgres_connection(clean_pg) as conn:
+        conn.execute(
+            "UPDATE monitored_jobs SET canonical_json = jsonb_set(canonical_json::jsonb, '{eligibility,llm_checked_fp}', '\"fp123\"'::jsonb)::text "
+            "WHERE job_id = ?",
+            ("greenhouse:acme:2",),
+        )
+        conn.commit()
+
+    summary = collect_health_summary(reg)
+    assert summary["db_size_bytes"] > 0
+    assert summary["db_size_mb"] > 0
+    assert summary["db_limit_mb"] == 1024
+    assert 0.0 <= summary["db_usage_pct"] <= 100.0
+    assert summary["failing_boards_count"] == 0
+    assert summary["eligibility_resolved_count"] == 2
+    assert summary["eligibility_unknown_count"] == 1
+    assert summary["llm_verified_count"] == 1
+    # Unpolled newly-discovered pinpointhq candidate board must NOT fire a false zero-job alarm
+    assert "pinpointhq" not in summary["zero_job_alarms"]
+    assert summary["polled_boards_by_source"]["greenhouse"] == 1
+    assert summary["polled_boards_by_source"]["pinpointhq"] == 0
+
+    # Once pinpointhq is actually polled and returns 0 jobs, the alarm SHOULD fire
+    reg.record_check_success(pp_board.id, active_job_count=0, interval_seconds=86400)
+    summary_after_poll = collect_health_summary(reg)
+    assert "pinpointhq" in summary_after_poll["zero_job_alarms"]
+

@@ -650,15 +650,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!summary) return [];
     const total = Math.max(1, summary.total_active_jobs);
     const boardsMap = summary.boards_by_source ?? {};
+    const polledMap = summary.polled_boards_by_source ?? {};
     return Object.entries(summary.jobs_by_source)
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => {
-        const boardCount = boardsMap[name];
+        const trackedBoards = boardsMap[name] ?? 0;
+        const polledBoards = polledMap[name] ?? 0;
         const isAlarm = summary.zero_job_alarms.includes(name);
         return {
           name,
           count,
-          boardCount,
+          trackedBoards,
+          polledBoards,
           isAlarm,
           share: Number(((count / total) * 100).toFixed(1)),
         };

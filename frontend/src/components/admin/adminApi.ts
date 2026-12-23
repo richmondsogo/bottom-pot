@@ -44,6 +44,20 @@ const CORE_ENDPOINTS: readonly EndpointSpec[] = [
   { name: 'audit-log', path: '/api/admin/audit-log?limit=100' },
 ] as const;
 
+export type SourceHealthLabel = '0-job alarm' | 'Pending first poll' | 'No boards' | 'Healthy';
+
+export function getSourceHealthLabel(opts: {
+  count: number;
+  isAlarm: boolean;
+  trackedBoards: number;
+  polledBoards: number;
+}): SourceHealthLabel {
+  if (opts.isAlarm) return '0-job alarm';
+  if (opts.count > 0) return 'Healthy';
+  if (opts.trackedBoards > 0 && opts.polledBoards === 0) return 'Pending first poll';
+  return 'No boards';
+}
+
 export async function extractAdminErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
     const body = (await res.json()) as { detail?: unknown; message?: unknown } | null;
