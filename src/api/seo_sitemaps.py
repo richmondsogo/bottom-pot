@@ -11,7 +11,7 @@ from typing import Any
 from src.api.seo_renderers import MIN_HUB_INDEXABLE_JOBS, job_short_id, slugify
 from src.core.countries import ISO2_TO_COUNTRY, normalize_country_code
 from src.core.exceptions import SafetyError
-from src.core.models import JobListing
+from src.core.models import JobEligibility, JobListing
 from src.extraction.eligibility_extractor import evaluate_eligibility_for_country
 from src.storage.db_conn import DB_ERRORS
 from src.storage.registry_schema import deserialize_monitored_job
@@ -153,43 +153,60 @@ def parse_role_hub_slug(slug: str) -> ParsedRoleHub | None:
 
 
 
-def _load_active_monitored_jobs(
-    registry: Any, *, limit: int = 2000, include_description: bool = False
-) -> list[JobListing]:
+def _build_publish_gate_sql() -> str:
     from src.core.settings import settings
+
+    if not settings.enforce_hard_publish_gate:
+        return ""
+    return (
+        " AND description IS NOT NULL AND length(description) >= 120 "
+        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
+    )
+
+
+def _load_role_hub_candidates(
+    registry: Any,
+    parsed: ParsedRoleHub,
+    *,
+    limit: int = 400,
+) -> list[JobListing]:
+    """Load only title/work-model-matching rows for one role hub via SQL WHERE filtering."""
     from src.storage.companies_store import get_blocked_company_slugs
+
+    if not parsed.keywords:
+        return []
+    gate_sql = _build_publish_gate_sql()
+    title_clauses = " OR ".join("title ILIKE ?" for _ in parsed.keywords)
+    params: list[Any] = [f"%{kw}%" for kw in parsed.keywords]
+    extra_clauses: list[str] = [f"({title_clauses})"]
+    if parsed.remote_only:
+        extra_clauses.append("LOWER(COALESCE(work_model, '')) = 'remote'")
+    if parsed.visa_only:
+        extra_clauses.append("canonical_json LIKE '%\"visa_sponsorship_status\"%'")
+    params.append(max(1, int(limit)))
 
     out: list[JobListing] = []
     blocked_slugs: set[str] = set()
-    gate_sql = (
-        " AND description IS NOT NULL AND length(description) >= 120 "
-        "AND EXISTS (SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'published')"
-        if settings.enforce_hard_publish_gate
-        else ""
-    )
-    cols = (
-        "description, canonical_json, first_discovered_at, last_checked_at"
-        if include_description
-        else "NULL, canonical_json, first_discovered_at, last_checked_at"
-    )
     try:
         with registry._get_connection() as conn:
             blocked_slugs = get_blocked_company_slugs(conn)
             rows = conn.execute(
-                f"SELECT {cols} FROM monitored_jobs "
+                "SELECT canonical_json, first_discovered_at, last_checked_at "
+                "FROM monitored_jobs "
                 f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
+                f"AND {' AND '.join(extra_clauses)} "
                 "ORDER BY first_discovered_at DESC LIMIT ?",
-                (limit,),
+                tuple(params),
             ).fetchall()
     except SafetyError:
         raise
     except DB_ERRORS:
         return []
-    for desc, cj, first_ts, checked_ts in rows:
+    for cj, first_ts, checked_ts in rows:
         try:
             job = deserialize_monitored_job(
                 cj,
-                description=desc,
+                description=None,
                 requirements=None,
                 first_discovered_at=first_ts,
                 last_checked_at=checked_ts,
@@ -237,8 +254,8 @@ def _filter_role_hub_jobs(all_live: list[JobListing], parsed: ParsedRoleHub) -> 
 def query_role_hub_cohort_and_jobs(
     registry: Any, parsed: ParsedRoleHub
 ) -> tuple[list[JobListing], list[JobListing]]:
-    all_live = _load_active_monitored_jobs(registry, include_description=False)
-    return _filter_role_hub_jobs(all_live, parsed)
+    candidates = _load_role_hub_candidates(registry, parsed)
+    return _filter_role_hub_jobs(candidates, parsed)
 
 
 def query_role_hub_jobs(registry: Any, parsed: ParsedRoleHub) -> list[JobListing]:
@@ -319,32 +336,119 @@ def build_pages_sitemap_xml(site_origin: str) -> str:
 
 
 def build_hubs_sitemap_xml(registry: Any, site_origin: str) -> str:
+    """Build company + curated role hubs sitemap via SQL aggregates (no full canonical_json blobs)."""
+    from src.storage.companies_store import get_blocked_company_slugs
+
     origin = site_origin.rstrip("/")
-    today = datetime.now(timezone.utc).date().isoformat()
-    # Single slim scan (no description blobs) shared across company hubs and all curated role hubs.
-    all_live = _load_active_monitored_jobs(registry, include_description=False)
+    today_date = datetime.now(timezone.utc).date()
+    today = today_date.isoformat()
+    gate_sql = _build_publish_gate_sql()
     nodes: list[str] = []
 
+    parsed_hubs = [p for slug in CURATED_HUB_SLUGS if (p := parse_role_hub_slug(slug)) is not None]
+    union_keywords = sorted({kw for hub in parsed_hubs for kw in hub.keywords})
+
+    company_rows: list[Any] = []
+    role_rows: list[Any] = []
+    blocked_slugs: set[str] = set()
+    try:
+        with registry._get_connection() as conn:
+            blocked_slugs = get_blocked_company_slugs(conn)
+            company_rows = conn.execute(
+                "SELECT LOWER(COALESCE(NULLIF(company_slug, ''), company_name)) AS cslug, COUNT(*) "
+                "FROM monitored_jobs "
+                f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
+                "GROUP BY 1 HAVING COUNT(*) >= ?",
+                (MIN_HUB_INDEXABLE_JOBS,),
+            ).fetchall()
+            if union_keywords:
+                kw_where = " OR ".join("title ILIKE ?" for _ in union_keywords)
+                kw_params = tuple(f"%{kw}%" for kw in union_keywords)
+                role_rows = conn.execute(
+                    "SELECT title, work_model, location, ats_provider, company_slug, company_name, "
+                    "CASE WHEN pg_input_is_valid(canonical_json, 'jsonb') "
+                    "THEN canonical_json::jsonb -> 'eligibility' ELSE NULL END "
+                    "FROM monitored_jobs "
+                    f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
+                    f"AND ({kw_where}) "
+                    "ORDER BY first_discovered_at DESC LIMIT 2000",
+                    kw_params,
+                ).fetchall()
+    except SafetyError:
+        raise
+    except DB_ERRORS:
+        company_rows = []
+        role_rows = []
+
     by_company: dict[str, int] = {}
-    for job in all_live:
-        cslug = slugify(job.company_slug or job.company, "")
-        if cslug:
-            by_company[cslug] = by_company.get(cslug, 0) + 1
+    for raw_cslug, cnt in company_rows:
+        cslug = slugify(str(raw_cslug or ""), "")
+        if not cslug or cslug in blocked_slugs:
+            continue
+        by_company[cslug] = by_company.get(cslug, 0) + int(cnt or 0)
     for cslug, count in sorted(by_company.items()):
         if count >= MIN_HUB_INDEXABLE_JOBS:
             nodes.append(
                 f"  <url>\n    <loc>{html.escape(f'{origin}/companies/{cslug}')}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
             )
 
-    for hub_slug in CURATED_HUB_SLUGS:
-        parsed = parse_role_hub_slug(hub_slug)
-        if not parsed:
+    slim_role_entries: list[tuple[str, str, str, str, JobEligibility | None]] = []
+    for title, work_model, location, provider, cslug, cname, raw_elig in role_rows:
+        if (
+            slugify(str(cslug or cname or ""), "") in blocked_slugs
+            or slugify(str(cname or ""), "") in blocked_slugs
+        ):
             continue
-        _, matched = _filter_role_hub_jobs(all_live, parsed)
-        if len(matched) >= MIN_HUB_INDEXABLE_JOBS:
-            nodes.append(
-                f"  <url>\n    <loc>{html.escape(f'{origin}/roles/{hub_slug}')}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
+        elig: JobEligibility | None = None
+        if isinstance(raw_elig, dict):
+            closing = raw_elig.get("closing_date")
+            if isinstance(closing, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", closing.strip()):
+                try:
+                    if date.fromisoformat(closing.strip()) < today_date:
+                        continue
+                except ValueError:
+                    pass
+            try:
+                elig = JobEligibility.model_validate(raw_elig)
+            except Exception:  # noqa: BLE001
+                elig = None
+        slim_role_entries.append(
+            (
+                str(title or "").lower(),
+                str(work_model or "").lower(),
+                str(location or ""),
+                str(provider or ""),
+                elig,
             )
+        )
+
+    for parsed in parsed_hubs:
+        matched_count = 0
+        for title_l, wm_l, loc, prov, elig in slim_role_entries:
+            if not any(kw in title_l for kw in parsed.keywords):
+                continue
+            if parsed.remote_only and wm_l != "remote":
+                continue
+            if parsed.visa_only and not (
+                elig and elig.visa_sponsorship_status == "available"
+            ):
+                continue
+            if parsed.country_code:
+                assess = evaluate_eligibility_for_country(
+                    elig,
+                    parsed.country_code,
+                    work_model=wm_l or None,
+                    location=loc or None,
+                    provider=prov or None,
+                )
+                if assess.status != "eligible":
+                    continue
+            matched_count += 1
+            if matched_count >= MIN_HUB_INDEXABLE_JOBS:
+                nodes.append(
+                    f"  <url>\n    <loc>{html.escape(f'{origin}/roles/{parsed.slug}')}</loc>\n    <lastmod>{today}</lastmod>\n  </url>"
+                )
+                break
 
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'

@@ -373,10 +373,17 @@ async def admin_trigger_reap_and_prune(request: Request):
 async def admin_trigger_enrich(request: Request):
     _require_admin(request)
     from src.monitoring.eligibility_enricher import run_enrichment
+    from src.storage.db_conn import DB_ERRORS
 
     registry = _get_registry()
     holder_id = f"admin-enrich-{secrets.token_hex(4)}"
-    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0):
+    try:
+        acquired = registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=240.0)
+    except DB_ERRORS as exc:
+        raise HTTPException(
+            status_code=503, detail="Database unavailable while acquiring worker lease"
+        ) from exc
+    if not acquired:
         return {"ok": True, "skipped": "lease_busy"}
     try:
         stats = await run_enrichment(registry)

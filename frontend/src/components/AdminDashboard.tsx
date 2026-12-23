@@ -7,6 +7,7 @@ import { LogoSymbol } from './BottomPotLogo';
 import { AdminBoardsSection } from './admin/AdminBoardsSection';
 import { AdminCompaniesSection } from './admin/AdminCompaniesSection';
 import { AdminAuditSection, AdminControlsSection } from './admin/AdminControlsAndAudit';
+import { extractAdminErrorMessage, fetchAdminCoreData } from './admin/adminApi';
 import { AdminJobsSection } from './admin/AdminJobsSection';
 import { AdminOverviewSection } from './admin/AdminOverviewSection';
 import { AdminReportsSection } from './admin/AdminReportsSection';
@@ -95,6 +96,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'confirmed' | 'dismissed'>('all');
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [lastOutput, setLastOutput] = useState<string | null>(null);
 
@@ -103,35 +105,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const jobReqSeqRef = useRef(0);
   const mountedRef = useRef(false);
 
-  const fetchCore = useCallback(async () => {
-    const [hRes, cRes, rRes, cfgRes, bRes, jRes, fxRes, audRes] = await Promise.all([
-      fetch(apiUrl('/api/admin/health-summary'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/companies?include_blocked=true'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/reports'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/config'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/boards?limit=100&offset=0'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/jobs?limit=100&offset=0'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/fx-rates'), { credentials: 'include' }),
-      fetch(apiUrl('/api/admin/audit-log?limit=100'), { credentials: 'include' }),
-    ]);
-
-    const bJson = bRes.ok ? await bRes.json() : null;
-    const jJson = jRes.ok ? await jRes.json() : null;
-
-    return {
-      summary: hRes.ok ? ((await hRes.json()) as HealthSummary) : null,
-      companies: cRes.ok ? (((await cRes.json()).companies ?? []) as CompanyRow[]) : null,
-      reports: rRes.ok ? (((await rRes.json()).reports ?? []) as ReportRow[]) : null,
-      config: cfgRes.ok ? ((await cfgRes.json()) as RuntimeConfig) : null,
-      boards: bJson ? ((bJson.boards ?? []) as BoardRow[]) : null,
-      boardsTotal: bJson ? Number(bJson.total_count ?? bJson.count ?? 0) : null,
-      boardCounts: bJson?.counts as BoardTabCounts | undefined,
-      jobs: jJson ? ((jJson.jobs ?? []) as AdminJobRow[]) : null,
-      jobsTotal: jJson ? Number(jJson.total_count ?? jJson.count ?? 0) : null,
-      fxRates: fxRes.ok ? (((await fxRes.json()).rates ?? []) as FxRateRow[]) : null,
-      audit: audRes.ok ? (((await audRes.json()).entries ?? []) as AuditEntry[]) : null,
-    };
-  }, []);
+  const fetchCore = useCallback(() => fetchAdminCoreData(), []);
 
   const loadBoards = useCallback(
     async (opts?: {
@@ -162,14 +136,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await fetch(apiUrl(`/api/admin/boards?${params.toString()}`), {
         credentials: 'include',
       });
-      if (res.ok && seq === boardReqSeqRef.current) {
+      if (res.status === 401) {
+        onLogout();
+        return;
+      }
+      if (!res.ok) {
+        const msg = await extractAdminErrorMessage(res, `Unable to load boards (HTTP ${res.status}).`);
+        setLoadError(msg);
+        toast.error(msg);
+        return;
+      }
+      if (seq === boardReqSeqRef.current) {
         const data = await res.json();
         setBoards(Array.isArray(data.boards) ? data.boards : []);
         setBoardsTotal(Number(data.total_count ?? data.count ?? 0));
         if (data.counts) setBoardCounts(data.counts as BoardTabCounts);
       }
     },
-    [boardQuery, boardFilter, boardProvider, boardSort, boardOffset, boardLimit]
+    [boardQuery, boardFilter, boardProvider, boardSort, boardOffset, boardLimit, onLogout]
   );
 
   const loadJobs = useCallback(
@@ -210,19 +194,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await fetch(apiUrl(`/api/admin/jobs?${params.toString()}`), {
         credentials: 'include',
       });
-      if (res.ok && seq === jobReqSeqRef.current) {
+      if (res.status === 401) {
+        onLogout();
+        return;
+      }
+      if (!res.ok) {
+        const msg = await extractAdminErrorMessage(res, `Unable to load jobs (HTTP ${res.status}).`);
+        setLoadError(msg);
+        toast.error(msg);
+        return;
+      }
+      if (seq === jobReqSeqRef.current) {
         const data = await res.json();
         setJobs(Array.isArray(data.jobs) ? data.jobs : []);
         setJobsTotal(Number(data.total_count ?? data.count ?? 0));
       }
     },
-    [jobQuery, jobCompany, jobStatus, jobProvider, jobWorkModel, jobEnrichment, jobSort, jobOffset, jobLimit]
+    [jobQuery, jobCompany, jobStatus, jobProvider, jobWorkModel, jobEnrichment, jobSort, jobOffset, jobLimit, onLogout]
   );
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
       const data = await fetchCore();
+      if (data.unauthorized) {
+        onLogout();
+        return;
+      }
       if (data.summary) setSummary(data.summary);
       if (data.companies) setCompanies(data.companies);
       if (data.reports) setReports(data.reports);
@@ -234,18 +232,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (data.jobsTotal !== null) setJobsTotal(data.jobsTotal);
       if (data.fxRates) setFxRates(data.fxRates);
       if (data.audit) setAuditEntries(data.audit);
+      setLoadError(data.errorMessage);
+      if (data.errorMessage) {
+        toast.error(data.errorMessage);
+      }
     } catch {
-      toast.error('Failed to refresh admin data.');
+      const msg = 'Unable to reach admin API. Check your connection and server status.';
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [fetchCore]);
+  }, [fetchCore, onLogout]);
 
   useEffect(() => {
     let active = true;
     fetchCore()
       .then((data) => {
         if (!active) return;
+        if (data.unauthorized) {
+          onLogout();
+          return;
+        }
         if (data.summary) setSummary(data.summary);
         if (data.companies) setCompanies(data.companies);
         if (data.reports) setReports(data.reports);
@@ -257,9 +265,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         if (data.jobsTotal !== null) setJobsTotal(data.jobsTotal);
         if (data.fxRates) setFxRates(data.fxRates);
         if (data.audit) setAuditEntries(data.audit);
+        setLoadError(data.errorMessage);
+        if (data.errorMessage) {
+          toast.error(data.errorMessage);
+        }
       })
       .catch(() => {
-        if (active) toast.error('Unable to load admin operations data.');
+        if (!active) return;
+        const msg = 'Unable to load admin operations data. Check database connectivity and try again.';
+        setLoadError(msg);
+        toast.error(msg);
       })
       .finally(() => {
         if (active) {
@@ -270,7 +285,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => {
       active = false;
     };
-  }, [fetchCore]);
+  }, [fetchCore, onLogout]);
 
   useEffect(() => {
     if (!mountedRef.current || section !== 'boards') return;
@@ -762,6 +777,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Main Content Canvas */}
       <main className="flex-1 min-w-0 px-6 sm:px-10 lg:px-14 pt-10 sm:pt-12 lg:pt-14 pb-24">
         <div className="max-w-[1040px] mx-auto flex flex-col gap-14">
+          {loadError && (
+            <div
+              role="alert"
+              data-testid="admin-error-banner"
+              className="rounded-[var(--radius-lg)] border border-[var(--destructive)]/40 bg-[var(--surface-subtle)] px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+            >
+              <div className="flex flex-col gap-1 min-w-0">
+                <p className="text-[14px] font-medium text-[var(--destructive)]">
+                  Admin data could not be loaded
+                </p>
+                <p className="text-[13.5px] text-[var(--ink-muted)] break-words">
+                  {loadError}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => void refreshAll()}
+                className="shrink-0 cursor-pointer"
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+
           {section === 'overview' && (
             <AdminOverviewSection
               summary={summary}

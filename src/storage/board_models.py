@@ -47,6 +47,22 @@ class MonitoredJobDetailState:
     missing_first_seen_at: float | None = None
 
 
+@dataclass(frozen=True)
+class MonitoredJobSummary:
+    """Lightweight board-poll projection (zero description, requirements, or canonical_json)."""
+
+    id: str
+    source_url: str
+    apply_url: str | None = None
+    title: str = ""
+    location: str | None = None
+    work_model: str | None = None
+    employment_type: str | None = None
+    posted_at: str | None = None
+    last_checked_at: float = 0.0
+    has_description: bool = False
+
+
 BOARD_SELECT_COLS = """
     id, company_name, company_slug, ats_provider, board_token,
     board_url, discovery_source, source_posting_url, first_discovered_at,

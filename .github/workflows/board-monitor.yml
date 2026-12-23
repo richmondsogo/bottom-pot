@@ -2,9 +2,9 @@ name: Board Monitor Refresh
 
 on:
   schedule:
-    # Burst cron every 3 hours off-the-hour (:17) to respect Neon Free Tier CU wakeups
-    # and run directly against Neon DATABASE_URL (removing Vercel's 300s function timeout).
-    - cron: '17 */3 * * *'
+    # Twice daily (:17 every 12h) with 24h board re-check interval to stay well within Neon Free Tier
+    # egress/CU limits while running directly against Neon DATABASE_URL.
+    - cron: '17 */12 * * *'
   workflow_dispatch:
     inputs:
       max_batches:
@@ -12,9 +12,9 @@ on:
         required: false
         default: '10'
       max_boards:
-        description: 'Boards requested per pass (1-100)'
+        description: 'Boards requested per pass (1-150)'
         required: false
-        default: '50'
+        default: '130'
 
 concurrency:
   group: board-monitor
@@ -46,7 +46,7 @@ jobs:
           GOOGLE_INDEXING_ACCESS_TOKEN: ${{ secrets.GOOGLE_INDEXING_ACCESS_TOKEN }}
           INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
           MAX_BATCHES: ${{ inputs.max_batches || '10' }}
-          MAX_BOARDS: ${{ inputs.max_boards || '50' }}
+          MAX_BOARDS: ${{ inputs.max_boards || '130' }}
         run: |
           if [ -n "${DATABASE_URL:-}" ]; then
             pip install -q -r requirements.txt

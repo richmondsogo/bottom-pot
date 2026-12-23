@@ -4,8 +4,8 @@ name: Global & Local RSS Feeds Sync
 # Stapply Parquet Bulk Lane, Generic RSS + Sitemap JSON-LD) directly against Neon DATABASE_URL.
 on:
   schedule:
-    # Off-the-hour (:43) every 4 hours so it never collides with board-monitor (:17) or enrich (:23)
-    - cron: '43 */4 * * *'
+    # Off-the-hour (:43) twice daily so it stays well within Neon Free Tier egress limits
+    - cron: '43 */12 * * *'
   workflow_dispatch:
 
 concurrency:

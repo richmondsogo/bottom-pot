@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # Monitoring & Registry
     monitoring_enabled: bool = False
     monitoring_interval_seconds: int = 300
-    monitoring_board_interval_seconds: int = 7200  # 2h per board default
+    monitoring_board_interval_seconds: int = 86400  # 24h per board default (egress-safe)
     monitoring_concurrency_limit: int = 5
     monitoring_batch_size: int = 25
     cron_run_budget_seconds: float = 180.0

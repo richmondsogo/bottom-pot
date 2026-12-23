@@ -8,7 +8,6 @@ Keeps Neon comfortably inside free-tier storage (0.5-1 GB) and egress limits by:
 
 from __future__ import annotations
 
-import json
 import time
 from datetime import date, datetime, timezone
 from typing import Any
@@ -108,20 +107,19 @@ def prune_neon_storage(
     )
     pruned_rss = max(0, int(cur_rss_ttl.rowcount or 0))
 
-    # Also check RSS/boardless active rows with explicit closing_date in canonical_json
+    # Also check RSS/boardless active rows with explicit closing_date in canonical_json (SQL-side extract)
     rss_rows = conn.execute(
-        f"SELECT job_id, COALESCE(company_slug, company_name), title, canonical_json FROM monitored_jobs "
+        f"SELECT job_id, COALESCE(company_slug, company_name), title, "
+        "CASE WHEN pg_input_is_valid(canonical_json, 'jsonb') THEN "
+        "COALESCE(canonical_json::jsonb ->> 'closing_date', canonical_json::jsonb -> 'eligibility' ->> 'closing_date') "
+        "ELSE NULL END "
+        f"FROM monitored_jobs "
         f"WHERE (LOWER(ats_provider) IN ({marks}) OR board_id IS NULL) "
         "AND status = 'active' AND canonical_json IS NOT NULL AND canonical_json LIKE '%closing_date%'",
         RSS_FEED_PROVIDERS,
     ).fetchall()
     expired_rss_ids: list[str] = []
-    for jid, comp, ttl, raw_json in rss_rows:
-        try:
-            payload = json.loads(raw_json)
-        except ValueError:
-            continue
-        closing = (payload.get("closing_date") or (payload.get("eligibility") or {}).get("closing_date"))
+    for jid, comp, ttl, closing in rss_rows:
         if isinstance(closing, str):
             try:
                 if date.fromisoformat(closing.strip()) < today:

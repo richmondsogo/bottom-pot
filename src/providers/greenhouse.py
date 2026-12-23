@@ -55,9 +55,11 @@ def _lookup_known_job(
     return None
 
 
-def _has_usable_description(listing: JobListing | None) -> bool:
+def _has_usable_description(listing: Any) -> bool:
     if listing is None:
         return False
+    if getattr(listing, "has_description", False):
+        return True
     if getattr(listing, "description_ok", False):
         return True
     desc = (getattr(listing, "description", "") or "").strip()
@@ -174,6 +176,8 @@ class GreenhouseBoardAdapter:
             ),
         )
         known_jobs_map: Mapping[str, Any] = kwargs.get("known_monitored_jobs") or {}
+        known_summaries_map: Mapping[str, Any] = kwargs.get("known_job_summaries") or {}
+        load_known_jobs_by_ids = kwargs.get("load_known_jobs_by_ids")
 
         with use_clock(clock):
             try:
@@ -287,7 +291,10 @@ class GreenhouseBoardAdapter:
                         continue
                     jid = str(item.get("id")).strip()
                     if metadata_only:
-                        known_job = _lookup_known_job(known_jobs_map, board.board_token, jid)
+                        known_job = (
+                            _lookup_known_job(known_jobs_map, board.board_token, jid)
+                            or _lookup_known_job(known_summaries_map, board.board_token, jid)
+                        )
                         needs_desc = not _has_usable_description(known_job)
                         needs_date = (
                             fetch_publication_dates
@@ -354,6 +361,26 @@ class GreenhouseBoardAdapter:
                             raise res
                         if isinstance(res, tuple) and res[1] is not None:
                             fetched_details_map[res[0]] = res[1]
+
+                # On rare oversized metadata_only fallback, selectively load cached rows only for
+                # jobs that were not freshly fetched and actually have stored descriptions.
+                if metadata_only and not known_jobs_map and callable(load_known_jobs_by_ids):
+                    preserve_ids = [
+                        f"greenhouse:{board.board_token}:{str(item.get('id') or '').strip()}"
+                        for item in raw_jobs
+                        if isinstance(item, dict)
+                        and item.get("id")
+                        and str(item.get("id")).strip() not in fetched_details_map
+                        and _has_usable_description(
+                            _lookup_known_job(
+                                known_summaries_map,
+                                board.board_token,
+                                str(item.get("id")).strip(),
+                            )
+                        )
+                    ]
+                    if preserve_ids:
+                        known_jobs_map = await asyncio.to_thread(load_known_jobs_by_ids, preserve_ids)
 
                 for item in raw_jobs:
                     if not isinstance(item, dict):

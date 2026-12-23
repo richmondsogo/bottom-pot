@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -346,6 +348,9 @@ async def hydrate_smartrecruiters_board_jobs(
     board_logo_checked_at: float | None = None,
     registry: object | None = None,
     known_monitored_jobs: dict[str, tuple[JobListing, float]] | None = None,
+    known_job_summaries: Mapping[str, Any] | None = None,
+    load_known_jobs_by_ids: Any | None = None,
+    present_job_ids_out: set[str] | None = None,
     known_detail_states: dict[str, MonitoredJobDetailState] | None = None,
     detail_states_out: dict[str, MonitoredJobDetailState] | None = None,
     detail_revalidate_ttl_seconds: float = 21600.0,
@@ -375,7 +380,9 @@ async def hydrate_smartrecruiters_board_jobs(
     from src.extraction.logo_extractor import LogoResult
 
     clean_slug = (slug or "").strip().lower()
-    known = known_monitored_jobs or {}
+    known: dict[str, tuple[JobListing, float]] = dict(known_monitored_jobs or {})
+    summaries = known_job_summaries or {}
+    summary_mode = bool(summaries and not known_monitored_jobs and present_job_ids_out is not None)
     known_states = known_detail_states or {}
     now = epoch_now()
 
@@ -428,7 +435,13 @@ async def hydrate_smartrecruiters_board_jobs(
         item_hashes[pid] = item_hash
 
         job_id = f"smartrecruiters:{clean_slug}:{pid}"
+        if present_job_ids_out is not None:
+            present_job_ids_out.add(job_id)
         cached_entry = known.get(job_id)
+        if cached_entry is None and summary_mode:
+            summary_row = summaries.get(job_id)
+            if summary_row is not None:
+                cached_entry = (summary_row, float(getattr(summary_row, "last_checked_at", 0.0) or 0.0))
         prev_state = known_states.get(job_id)
 
         if cached_entry is None:
@@ -565,6 +578,26 @@ async def hydrate_smartrecruiters_board_jobs(
     logo_source = resolved_logo.source if resolved_logo.verified else None
     logo_verified = bool(resolved_logo.verified and resolved_logo.url)
 
+    # In summary mode, selectively load full cached rows ONLY for the handful of jobs that
+    # actually need fallback preservation (failed detail fetch or changed listing outside fetch_set).
+    if summary_mode and callable(load_known_jobs_by_ids):
+        fallback_ids: list[str] = []
+        for pid in ordered_ids:
+            job_id = f"smartrecruiters:{clean_slug}:{pid}"
+            if job_id not in summaries:
+                continue
+            item_hash = item_hashes[pid]
+            prev_state = known_states.get(job_id)
+            item_changed = prev_state is not None and prev_state.listing_item_hash != item_hash
+            if pid in fetch_set:
+                status_code, payload, err_reason = detail_results.get(pid, (None, None, None))
+                if not (status_code == 200 and isinstance(payload, dict) and err_reason is None):
+                    fallback_ids.append(job_id)
+            elif item_changed:
+                fallback_ids.append(job_id)
+        if fallback_ids:
+            known.update(await asyncio.to_thread(load_known_jobs_by_ids, fallback_ids))
+
     listings: list[JobListing] = []
     refreshed_job_ids: set[str] = set()
 
@@ -663,7 +696,22 @@ async def hydrate_smartrecruiters_board_jobs(
         cached_entry = known.get(job_id)
         prev_state = known_states.get(job_id)
         item_changed = prev_state is not None and prev_state.listing_item_hash != item_hash
-        prev_hydrated_at = resolve_prev_hydrated_at(prev_state, cached_entry)
+        summary_row = summaries.get(job_id) if summary_mode else None
+        meta_entry = (
+            cached_entry
+            if cached_entry is not None
+            else (
+                (summary_row, float(getattr(summary_row, "last_checked_at", 0.0) or 0.0))
+                if summary_row is not None
+                else None
+            )
+        )
+        prev_hydrated_at = resolve_prev_hydrated_at(prev_state, meta_entry)
+
+        if pid not in fetch_set and summary_mode and summary_row is not None and not item_changed:
+            # Unchanged already-indexed job outside this poll's slice: keep alive via present_job_ids_out
+            # without pulling or re-upserting full description/canonical_json blobs.
+            continue
 
         if pid in fetch_set:
             status_code, payload, err_reason = detail_results.get(pid, (None, None, None))
@@ -833,6 +881,8 @@ class SmartRecruitersBoardAdapter:
 
                 fingerprint = compute_board_fingerprint(fingerprint_items)
                 known_monitored: dict[str, tuple[JobListing, float]] = kwargs.get("known_monitored_jobs") or {}
+                known_summaries: Mapping[str, Any] = kwargs.get("known_job_summaries") or {}
+                load_known_jobs_by_ids = kwargs.get("load_known_jobs_by_ids")
                 known_detail_states: dict[str, MonitoredJobDetailState] = (
                     kwargs.get("known_detail_states") or {}
                 )
@@ -852,6 +902,9 @@ class SmartRecruitersBoardAdapter:
                         pid = str(item.get("id") or "").strip()
                         jid = f"smartrecruiters:{board.board_token.strip().lower()}:{pid}"
                         cached = known_monitored.get(jid)
+                        if cached is None and jid in known_summaries:
+                            srow = known_summaries[jid]
+                            cached = (srow, float(getattr(srow, "last_checked_at", 0.0) or 0.0))
                         d_state = known_detail_states.get(jid)
                         if cached is None:
                             has_due_work = True
@@ -883,6 +936,9 @@ class SmartRecruitersBoardAdapter:
                     )
 
                 detail_states_out: dict[str, MonitoredJobDetailState] = {}
+                present_job_ids_out: set[str] | None = (
+                    set() if (known_summaries and not known_monitored) else None
+                )
                 listings, refreshed_job_ids = await hydrate_smartrecruiters_board_jobs(
                     board.board_token,
                     raw_items,
@@ -894,6 +950,9 @@ class SmartRecruitersBoardAdapter:
                     board_logo_checked_at=board.company_logo_checked_at,
                     registry=kwargs.get("registry"),
                     known_monitored_jobs=known_monitored,
+                    known_job_summaries=known_summaries,
+                    load_known_jobs_by_ids=load_known_jobs_by_ids,
+                    present_job_ids_out=present_job_ids_out,
                     known_detail_states=known_detail_states,
                     detail_states_out=detail_states_out,
                     detail_revalidate_ttl_seconds=self.detail_revalidate_ttl_seconds,
@@ -911,6 +970,7 @@ class SmartRecruitersBoardAdapter:
                     listings=listings,
                     content_fingerprint=fingerprint,
                     refreshed_job_ids=refreshed_job_ids,
+                    present_job_ids=present_job_ids_out,
                     detail_states=detail_states_out,
                     reconciliation_policy=policy,
                 )
