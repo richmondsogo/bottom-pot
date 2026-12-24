@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { fetchAdminCoreData, getSourceHealthLabel } from '../../components/admin/adminApi';
+import {
+  fetchAdminCoreData,
+  getAutoDiscoveryNotice,
+  getSourceHealthLabel,
+} from '../../components/admin/adminApi';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -67,5 +71,21 @@ describe('fetchAdminCoreData error surfacing', () => {
     expect(
       getSourceHealthLabel({ count: 0, isAlarm: false, trackedBoards: 0, polledBoards: 0 })
     ).toBe('No boards');
+  });
+
+  it('returns null when auto-discovery is active and a clear notice when paused', () => {
+    expect(
+      getAutoDiscoveryNotice({
+        auto_discovery_paused: false,
+        auto_discovery_pause_reason: null,
+      })
+    ).toBeNull();
+
+    const notice = getAutoDiscoveryNotice({
+      auto_discovery_paused: true,
+      auto_discovery_pause_reason: 'Tracked boards reached 120/120 cap.',
+    });
+    expect(notice).toBeTruthy();
+    expect(notice).toContain('120/120');
   });
 });

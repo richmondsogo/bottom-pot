@@ -347,3 +347,82 @@ def test_health_summary_reports_db_size_eligibility_and_ignores_unpolled_zero_jo
     summary_after_poll = collect_health_summary(reg)
     assert "pinpointhq" in summary_after_poll["zero_job_alarms"]
 
+
+def test_split_title_company_handles_real_hotnigerianjobs_patterns() -> None:
+    from src.discovery.universal_connectors import _split_title_company
+
+    # Hyphenated employer name (previously rejected by [^\-])
+    t1, c1 = _split_title_company(
+        "Senior Lecturer (Software Engineering) at Federal University Oye-Ekiti"
+    )
+    assert t1 == "Senior Lecturer (Software Engineering)"
+    assert c1 == "Federal University Oye-Ekiti"
+
+    # Generic descriptor + spaced dash + actual employer name
+    t2, c2 = _split_title_company(
+        "Facility Manager at a Property and Facilities Management Company - Lead Enterprise Support Company Limited"
+    )
+    assert t2 == "Facility Manager"
+    assert c2 == "Lead Enterprise Support Company Limited"
+
+    # Multi-position roundup recruitment titles
+    for raw_title, expected_company in (
+        ("Flex Films Africa Pvt Limited Job Recruitment (4 Positions)", "Flex Films Africa Pvt Limited"),
+        ("5thWall Consulting Job Recruitment (5 Positions)", "5thWall Consulting"),
+        (
+            "Future Moves Recruitment (FMR) Agency Job Recruitment (26 Positions)",
+            "Future Moves Recruitment (FMR) Agency",
+        ),
+        (
+            "Sweet Sensations Confectionery Limited Job Recruitment (3 Positions)",
+            "Sweet Sensations Confectionery Limited",
+        ),
+        (
+            "R & R Recruiting Services Job Recruitment (17 Positions)",
+            "R & R Recruiting Services",
+        ),
+    ):
+        title_out, company_out = _split_title_company(raw_title)
+        assert company_out == expected_company
+        assert title_out == raw_title
+
+    # Standard "Role at Company" still works cleanly
+    t3, c3 = _split_title_company("Nursery Teacher at Beautiful Beginning Academy")
+    assert (t3, c3) == ("Nursery Teacher", "Beautiful Beginning Academy")
+
+
+def test_auto_discovery_pauses_at_board_cap_and_surfaces_in_health_summary(
+    clean_pg: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.monitoring.observability_digest import collect_health_summary
+    from src.storage.registry_schema import BoardCandidateInput
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    monkeypatch.setattr(settings, "auto_discovery_max_boards", 2)
+    monkeypatch.setattr(settings, "auto_discovery_max_db_usage_pct", 99.0)
+
+    # Below cap: search auto-discovery registers candidates normally
+    added = reg.register_candidates_batch(
+        [
+            BoardCandidateInput(ats_provider="greenhouse", board_token="co-one", company_name="Co One"),
+            BoardCandidateInput(ats_provider="ashby", board_token="co-two", company_name="Co Two"),
+        ]
+    )
+    assert added == 2
+
+    # At cap (2/2): new search auto-discovery switches off cleanly and Admin health summary reports notice
+    skipped = reg.register_candidates_batch(
+        [
+            BoardCandidateInput(ats_provider="lever", board_token="co-three", company_name="Co Three"),
+        ]
+    )
+    assert skipped == 0
+    assert reg.get_board("lever", "co-three") is None
+
+    summary = collect_health_summary(reg)
+    assert summary["auto_discovery_paused"] is True
+    assert summary["auto_discovery_board_cap"] == 2
+    assert summary["auto_discovery_pause_reason"]
+    assert "2" in summary["auto_discovery_pause_reason"]
+
+

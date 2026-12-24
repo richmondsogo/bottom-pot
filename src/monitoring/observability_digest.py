@@ -11,6 +11,7 @@ from loguru import logger
 from src.core.exceptions import SafetyError
 from src.core.settings import settings
 from src.providers.board_adapters import BOARD_ADAPTERS
+from src.storage.company_board_registry import evaluate_auto_discovery_guard
 from src.storage.db_conn import DB_ERRORS
 from src.storage.eligibility_budget import get_spend_summary
 
@@ -165,7 +166,9 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
             _safe_scalar(
                 conn,
                 "obs_dead_letter",
-                "SELECT COUNT(*) FROM enrichment_job_states WHERE state = 'dead_letter'",
+                "SELECT COUNT(*) FROM enrichment_job_states "
+                "WHERE state = 'dead_letter' AND updated_at >= ?",
+                (time.time() - 7 * 86400,),
             )
         )
         ghost_risk_count = int(
@@ -202,6 +205,12 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     db_limit_mb = 1024
     db_size_mb = round(db_size_bytes / (1024 * 1024), 1)
     db_usage_pct = round((db_size_mb / db_limit_mb) * 100.0, 1) if db_limit_mb > 0 else 0.0
+    active_supported_boards = sum(boards_by_source.values())
+    discovery_guard = evaluate_auto_discovery_guard(
+        active_supported_boards=active_supported_boards,
+        db_size_bytes=db_size_bytes,
+        db_limit_mb=db_limit_mb,
+    )
     # Only alarm for providers that have at least one actually polled/failed board (ignore newly discovered unpolled candidates)
     zero_job_alarms = sorted(
         src
@@ -227,6 +236,10 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "db_size_mb": db_size_mb,
         "db_limit_mb": db_limit_mb,
         "db_usage_pct": db_usage_pct,
+        "auto_discovery_paused": discovery_guard["paused"],
+        "auto_discovery_pause_reason": discovery_guard["reason"],
+        "auto_discovery_board_cap": discovery_guard["board_cap"],
+        "auto_discovery_db_pct_cap": discovery_guard["db_pct_cap"],
         "jobs_by_source": jobs_by_source,
         "boards_by_source": boards_by_source,
         "polled_boards_by_source": polled_boards_by_source,
