@@ -64,10 +64,10 @@ Do **not** install `@telemetrydeck/sdk` without owner rollout approval. When ena
 
 ### Pre-Flight Checklist Before Any External Beta Run
 
-1. For **cloud Vercel + Neon** deployment, ensure your Neon database is provisioned and seeded (`DATABASE_URL`), and generate high-entropy secrets (`CRON_SECRET`, `ADMIN_PASSWORD`, 32+ char `ADMIN_SESSION_SECRET`). For local/container runs, verify `BOTTOM_POT_DATA_DIR` (`scripts/db_backup.py check --allow-operational-db`, [`docs/operations/RUNBOOK.md`](operations/RUNBOOK.md)).
+1. Provision PostgreSQL (`DATABASE_URL` — Neon in production or a local/managed Postgres instance for container/local runs) and seed curated boards (`python -m src.monitoring.board_monitor --seed-catalog`), plus generate high-entropy secrets (`CRON_SECRET`, `ADMIN_PASSWORD`, 32+ char `ADMIN_SESSION_SECRET`). See [`docs/operations/RUNBOOK.md`](operations/RUNBOOK.md).
 2. Configure public frontend env vars if needed (`VITE_LOGO_DEV_TOKEN=pk_...`, optional `VITE_REPORT_PROBLEM_URL=https://...`, optional `VITE_CONTACT_EMAIL=...`). Leave `VITE_API_BASE_URL` **unset** on unified Vercel deploys so API calls stay same-origin.
 3. Confirm `VITE_LOGO_DEV_TOKEN` (public `pk_` token only) and keep `"Logos provided by Logo.dev"` footer attribution visible. (Domain allowlist restrictions in Logo.dev are optional.)
-4. Configure runtime secrets in Vercel Project Settings (never commit): `DATABASE_URL`, `CRON_SECRET`, `SERPER_API_KEY`, `SERPER_MODE=fallback`, strong `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, and `TRUST_PROXY_HEADERS=true`. (Default discovery caps in `Settings` / `.env.example` are `MAX_RESULTS=300`, `MONITORED_STORE_MAX_RESULTS=200`, `NIGERIAN_PER_SCRAPER_CAP=30`, `NIGERIAN_TOTAL_CAP=75`, `MAX_SERPER_QUERIES_PER_SEARCH=60`, `SERPER_MAX_PAGES=5`, `SERPER_DAILY_BUDGET=500`, `SERPER_FALLBACK_MIN_RESULTS=25`.)
+4. Configure runtime secrets in Vercel Project Settings (never commit): `DATABASE_URL`, `CRON_SECRET`, `SERPER_API_KEY`, `SERPER_MODE=fallback`, strong `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, and `TRUST_PROXY_HEADERS=true`. (Default discovery caps in `Settings` / `.env.example` are `MAX_RESULTS=300`, `MONITORED_STORE_MAX_RESULTS=200`, `MAX_SERPER_QUERIES_PER_SEARCH=60`, `SERPER_MAX_PAGES=5`, `SERPER_DAILY_BUDGET=500`, `SERPER_FALLBACK_MIN_RESULTS=25`, `AUTO_DISCOVERY_MAX_BOARDS=120`, and `AUTO_DISCOVERY_MAX_DB_USAGE_PCT=60.0`.)
 
 ### Option 1 (Recommended): 100% Vercel (SPA + FastAPI) + Neon Postgres
 
@@ -86,16 +86,15 @@ TRUST_PROXY_HEADERS=true
 VITE_LOGO_DEV_TOKEN=pk_...
 ```
 
-For scheduled refreshes beyond Vercel Hobby's once-daily safety cron, set repository secret `DATABASE_URL` (preferred, direct Neon runner) or `BOTTOM_POT_URL` + `CRON_SECRET` so `.github/workflows/board-monitor.yml` runs every 3 hours (`17 */3 * * *`), alongside `eligibility-enrich.yml` (`23 */4 * * *`) and `global-feeds-sync.yml` (`43 */4 * * *`).
+For scheduled refreshes beyond Vercel Hobby's once-daily safety cron, set repository secret `DATABASE_URL` (preferred, direct Neon runner) or `BOTTOM_POT_URL` + `CRON_SECRET` so `.github/workflows/board-monitor.yml` runs twice daily (`17 */12 * * *`, with a 24h per-board re-check interval), alongside `eligibility-enrich.yml` (`23 */12 * * *`), `global-feeds-sync.yml` (`43 */12 * * *`), `daily-fx-sync.yml` (`13 5 * * *`), and `daily-health-digest.yml` (`37 7 * * *`).
 
 ### Option 2: Split Host (Vercel Frontend + Persistent Container Backend)
 
-If you prefer an always-on Docker daemon with local disk storage instead of Neon Serverless Postgres, deploy static `frontend/` on Vercel (`Root Directory = frontend`, `VITE_API_BASE_URL=https://your-backend.example`) and run the root `Dockerfile` on a container host with a persistent volume mounted at `/data`:
+If you prefer an always-on Docker container backend connected to PostgreSQL, deploy static `frontend/` on Vercel (`Root Directory = frontend`, `VITE_API_BASE_URL=https://your-backend.example`) and run the root `Dockerfile` pointed at `DATABASE_URL`:
 
 ```bash
 # Backend container environment
-BOTTOM_POT_DATA_DIR=/data
-BOTTOM_POT_ALLOW_OPERATIONAL_DB=1
+DATABASE_URL=postgresql://.../neondb?sslmode=require
 MONITORING_ENABLED=true
 SERPER_MODE=fallback
 TRUST_PROXY_HEADERS=true
@@ -103,17 +102,16 @@ CORS_ALLOW_ORIGINS=https://your-app.vercel.app
 ADMIN_COOKIE_SAMESITE=none
 ```
 
-Always keep `/data/cache.sqlite` backed up (`scripts/db_backup.py backup --allow-operational-db`) before schema upgrades.
+Take a PostgreSQL backup or Neon branch snapshot before schema migrations.
 
 ### Option 3: Single-Machine Local Run + HTTPS Tunnel
 
-Suitable for short moderated tester sessions from an owner machine:
+Suitable for short moderated tester sessions from an owner machine connected to a local or Neon PostgreSQL `DATABASE_URL` in `.env`:
 
 ```powershell
 # Terminal 1: build UI + launch API bound to loopback only
 npm --prefix frontend run build
-$env:BOTTOM_POT_ALLOW_OPERATIONAL_DB = "1"
 python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-In a second terminal, point an HTTPS tunnel you control (for example, `cloudflared tunnel --url http://127.0.0.1:8000`) at `127.0.0.1:8000`, verify `GET /health` returns `"status": "ok"`, and tear down the tunnel when tester sessions end.
+In a second terminal, point an HTTPS tunnel you control (for example, `cloudflared tunnel --url http://127.0.0.1:8000`) at `127.0.0.1:8000`, verify `GET /api/health` returns `{"status": "ok", "db": "ok"}`, and tear down the tunnel when tester sessions end.

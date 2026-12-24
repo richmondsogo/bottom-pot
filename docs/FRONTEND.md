@@ -16,7 +16,7 @@ The entire frontend lives inside `frontend/` (`package.json` includes React, Vit
 - `frontend/src/pages/`: Dedicated editorial routes (`HomePage.tsx` at `/` with desktop-centered / mobile-left-aligned hero, embedded `SearchForm`, interactive eligibility widget, and `ParticlePot`; `ProductPage.tsx` at `/product`; `SourcesPage.tsx` at `/sources`; `AboutPage.tsx` at `/about` with open editorial founder prose and Base UI FAQ `Accordion`; `ContactPage.tsx` at `/contact` with obsidian direct-email card and pre-filled mailto shortcuts; `ChangelogPage.tsx` at `/changelog`; `TakedownPage.tsx` at `/takedown`; `PrivacyPage.tsx` at `/privacy`; and `TermsPage.tsx` at `/terms`).
 - `frontend/src/components/`: Core application UI:
   - `Header.tsx`, `Footer.tsx`, & `FooterFlickeringGrid.tsx`: Sticky route navigation with `BottomPotLogo` (`LogoSymbol` + `"Bottom Pot"`), bordered active route indicator, `"Search jobs"` CTA on editorial subpages, and obsidian 2-column editorial footer (`Product`: Search, How it works, Sources, Changelog; `Company`: About, Contact, Privacy, Terms, Shortcuts (?) — alongside the brand summary and `mailto:` contact link, Logo.dev attribution) layered over `FooterFlickeringGrid` (`#22E568` radial-masked canvas, `IntersectionObserver` pause, and `prefers-reduced-motion` static frame).
-  - `Workspace.tsx`, `AdminLogin.tsx`, `AdminDashboard.tsx`, `admin/*`, `AdminSearchTelemetry.tsx`, & `TelemetryDeck.tsx`: Candidate search workspace (`/app`), zero-noise admin sign-in screen (`/admin` unauthenticated), Operations Control Center dashboard (`Overview`, `Boards`, `Jobs`, `Companies`, `QA Reports`, `Controls`, `Audit Log`), and admin search telemetry view.
+  - `Workspace.tsx`, `AdminLogin.tsx`, `AdminDashboard.tsx`, `admin/*`, `AdminSearchTelemetry.tsx`, & `TelemetryDeck.tsx`: Candidate search workspace (`/app`), zero-noise admin sign-in screen (`/admin` unauthenticated), Operations Control Center dashboard (`Overview`, `Boards`, `Jobs`, `Companies`, `QA Reports`, `Controls`, `Audit Log` — surfacing inline API 5xx error banners, live Neon DB size/usage `%`, failing-board counts, eligibility coverage, accurate unpolled-vs-alarm source health, and a conditional high-traffic auto-discovery pause notice), and admin search telemetry view.
   - `SearchForm.tsx`, `CountryCombobox.tsx`, & `SourceLogoMark.tsx`: Framed 2-row desktop / 4-row mobile search composer with searchable flat country selector (`"Any country"` + full list, zero `"Common markets"` group), expandable `Filters` drawer, and `/app` pre-search `Recent searches` strip.
   - `CompactSearchBar.tsx` & `Toolbar.tsx`: Sticky search summary header (rendering concise `<N> open roles` / `<N> roles · <query>` / `<N> saved roles` and filtered `<F> of <N> ...` summary on desktop and mobile in user mode without `"Saved <time> ago"` timestamp clutter, while keeping `"Clear saved results"` in overflow and folding scope notes on mobile) above the desktop/mobile filter toolbar.
   - `ResultsTable.tsx`, `ResultsCards.tsx`, & `CompanyMark.tsx`: Fixed-layout desktop `<table>` (square `0px` table/rows with conditional `Salary` column and 2px green hover bar), flat hairline-separated 4-line mobile rows (`<768px`), and `CompanyMark` (`4px` softly rounded API / Logo.dev / initials monogram tiles). Platform source slugs render only when `mode === 'admin'`. All views share `normalizeWorkModelKind` / `formatWorkModelLabel` (`normalize.ts`).
@@ -59,7 +59,7 @@ All UI components in Bottom Pot are composed from primitives located in `fronten
 ### CSS Cascade & Layer Rules (MANDATORY)
 - All base element resets (`*`, `html`, `body`, `button`, `input`, `select`, `textarea`) MUST live inside `@layer base`.
 - Universal `* { margin: 0; padding: 0 }` is STRICTLY FORBIDDEN as it overrides Tailwind `@layer utilities` regardless of class specificity.
-- Enforced by `node scripts/lint_css_cascade.js` in `scripts/verify.ps1`.
+- Enforced by `node scripts/lint_css_cascade.js` in CI and pre-merge verification.
 
 ### Colors and Theme Modes
 In `frontend/src/index.css`:
@@ -140,7 +140,7 @@ To add a new filter (e.g. "Seniority Level"):
 1. In `frontend/src/types.ts`: add `seniority?: string` to `SearchParams` or filter state.
 2. In `frontend/src/lib/filter.ts`: add the filtering predicate.
 3. In `frontend/src/components/Toolbar.tsx`: add a styled shadcn/Base UI `Select` (`frontend/src/components/ui/select.tsx`) or toggle `Button` (never expose a raw visible `<select>`, per `DESIGN.md` §5).
-4. In `tests/e2e/bottom-pot.spec.js`: add a test asserting that filtering correctly reduces the displayed row count.
+4. Add a unit test under `frontend/src/lib/__tests__/` asserting that filtering correctly reduces the displayed row count.
 
 ---
 
@@ -157,21 +157,18 @@ Mock mode runs completely client-side without making external Serper calls or co
 
 ## 8. Verification Commands
 
-Run from PowerShell at the repository root:
+Run from PowerShell (or bash) at the repository root:
 
 ```powershell
-# 1. Full repository verification (Secrets, lint, tests, build, e2e)
-.\scripts\verify.ps1
+# 1. CSS cascade layer lint
+node scripts/lint_css_cascade.js
 
-# 2. Frontend unit tests only (vitest)
-npm --prefix frontend run test
-
-# 3. Frontend linting only (oxlint)
+# 2. Frontend linting (oxlint)
 npm --prefix frontend run lint
+
+# 3. Frontend unit tests (vitest)
+npm --prefix frontend run test
 
 # 4. Frontend production build (tsc + vite)
 npm --prefix frontend run build
-
-# 5. Playwright E2E suite (accessibility, typography audit, layout audit)
-npx playwright test
 ```

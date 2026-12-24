@@ -49,4 +49,4 @@ Maintain strict separation across all extraction, storage, API, and UI code:
 
 ## Source Discovery & Lifecycle Policy
 
-See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the authoritative status of every evaluated source (`Implemented`, `Constrained`, `Discovery-only`, `Permission pending`, `Rejected`, `Retired`). Whenever a source is rejected or retired, remove active configuration, parsers, routers, and frontend references while preserving shared helpers, `HISTORICAL_FULL_INVENTORIES`, [`docs/history/`](docs/history/), and operational SQLite data.
+See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the authoritative status of every evaluated source (`Implemented`, `Constrained`, `Discovery-only`, `Permission pending`, `Rejected`, `Retired`). Whenever a source is rejected or retired, remove active configuration, parsers, routers, and frontend references while preserving shared helpers, `HISTORICAL_FULL_INVENTORIES`, and [`docs/history/`](docs/history/).

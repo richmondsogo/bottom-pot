@@ -1,23 +1,25 @@
 # Exception Audit & `SafetyError` Propagation Policy
 
-Every module under `src/` is governed by a fail-closed safety invariant: **operational-database protection (`UnsafeDatabasePathError`) and SSRF protection (`UnsafeRedirectError`) inherit from `SafetyError` and must never be silently swallowed.**
+Every module under `src/` is governed by a fail-closed safety invariant: **`SafetyError` (and its active SSRF subclass `UnsafeRedirectError`) must never be silently swallowed.**
+
+*(Note: After Bottom Pot consolidated onto PostgreSQL-only storage and removed local SQLite operational files, `src/safety/db_safety.py` and `UnsafeDatabasePathError` were retired. The historical Phase 4b audit table below is preserved for context while `SafetyError` / `UnsafeRedirectError` propagation remains enforced across all DB, monitoring, provider, and outbound HTTP boundaries.)*
 
 ---
 
-## 1. Exception Hierarchy
+## 1. Current Exception Hierarchy
 
 ```
 Exception
 └── BottomPotError                    (src/core/exceptions.py)
     └── SafetyError                   (src/core/exceptions.py — must never be swallowed)
-        ├── UnsafeDatabasePathError   (src/safety/db_safety.py, also subclasses ValueError)
         └── UnsafeRedirectError       (src/safety/url_safety.py, also subclasses ValueError)
 ```
 
 ### Boundary Handling Rule
 
-- **`SafetyError` & `UnsafeDatabasePathError`:** Must **always** propagate uncaught so any accidental attempt to access, migrate, clear, or delete the protected operational database (`data/cache.sqlite`, sidecars, backups, `subscriptions.csv`) terminates the operation immediately rather than degrading to an empty result.
-- **`UnsafeRedirectError`:** At explicit provider/scraper SSRF boundary adapters (`src/providers/*.py` `check_board`, `src/ats/ats_page_enricher.py`, `src/discovery/search_pipeline.py`), `except UnsafeRedirectError` **must precede** `except SafetyError: raise` so blocked private/loopback/metadata destinations fail closed into structured results (`FailureKind.UNSAFE_URL`, HTTP `403`, or `None`) without swallowing `UnsafeDatabasePathError` or generic `SafetyError` instances.
+- **`SafetyError`:** Must **always** propagate uncaught across `src/` so fail-closed safety violations terminate the operation immediately rather than degrading to an empty result.
+- **`UnsafeRedirectError`:** At explicit provider/connector SSRF boundary adapters (`src/providers/*.py` `check_board`, `src/ats/ats_page_enricher.py`, `src/discovery/search_pipeline.py`, `src/discovery/universal_connectors.py`), `except UnsafeRedirectError` **must precede** `except SafetyError: raise` so blocked private/loopback/metadata destinations fail closed into structured results (`FailureKind.UNSAFE_URL`, HTTP `403`, or `None`) without swallowing generic `SafetyError` instances.
+- **Database errors on worker leases (`DB_ERRORS` in `src/storage/company_board_registry.py`):** `acquire_lease()` must propagate `DB_ERRORS` rather than returning `False` (`"lease_busy"`), so cron/admin endpoints fail loud with HTTP `503` and CLI workers exit non-zero on PostgreSQL outages.
 
 ---
 
@@ -60,14 +62,8 @@ python -c "import ast, pathlib; counts={d.name: 0 for d in pathlib.Path('src').i
 
 ---
 
-## 4. Automated CI Enforcement
+## 4. Automated Verification
 
-1. **`scripts/check_repo_hygiene.py` (`check_safety_broad_excepts`):**
-   - `GRANDFATHERED_BROAD_EXCEPT_COUNTS` is cleared to `{}`.
-   - Any unannotated broad handler in `src/safety/`, `src/storage/`, or `src/monitoring/` fails CI immediately.
-2. **`scripts/check_db_safety.py` (`check_safety_error_propagation`):**
-   - **Rule A (`src/**/*.py`):** Every `except SafetyError` or `except UnsafeDatabasePathError` handler must contain `raise`.
-   - **Rule B (`src/safety/`, `src/storage/`, `src/monitoring/`, `src/providers/`):** Every broad `except` handler (`except:`, `Exception`, `BaseException`) must be preceded on the same `try` block by an `except SafetyError: raise` (or `UnsafeDatabasePathError`) sibling handler.
-3. **Runtime Regression Suite (`tests/test_operational_db_safety.py` & `tests/test_cache_repair_engine.py`):**
-   - Verifies subclassing (`BottomPotError -> SafetyError -> UnsafeDatabasePathError / UnsafeRedirectError`).
-   - Verifies `CacheStore`, `CompanyBoardRegistry` (including `search_monitored_jobs`), `BoardMonitor.check_single_board`, `run_cache_repair`, and all 9 `BOARD_ADAPTERS` propagate `SafetyError` / `UnsafeDatabasePathError` uncaught while failing closed on `UnsafeRedirectError`.
+- **`tests/test_core_invariants.py` (`test_ssrf_url_guard_blocks_internal_and_non_https_targets`):** Verifies fail-closed SSRF / `UnsafeRedirectError` behavior on private, loopback, and non-HTTPS URLs.
+- **`tests/test_egress_and_reliability.py` (`test_acquire_lease_fails_loud_on_db_error_and_cron_returns_503`):** Verifies `acquire_lease()` propagates PostgreSQL `DB_ERRORS` loudly and cron routes return HTTP `503` instead of silent `"lease_busy"` `200 OK`.
+- **Ruff & static verification:** Run `python -m ruff check src/ tests/ scripts/` and `python -m pytest -v` (against `TEST_DATABASE_URL`) on every PR.

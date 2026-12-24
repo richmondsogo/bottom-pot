@@ -68,7 +68,7 @@ Merge, Cleanup & Checkpoint
 
 **Implement** — Execute the approved plan on the isolated step branch. One scope at a time.
 
-**Verify** — Run tests, checks (`scripts/verify.ps1`), and visual inspection. Do not skip this.
+**Verify** — Run the full verification gates (`ruff`, `check_secrets.py`, `pytest -v` against `TEST_DATABASE_URL`, `lint_css_cascade.js`, and frontend `lint`/`test`/`build`) plus visual inspection when UI changes. Do not skip this.
 
 **Review diff** — Run `git diff`. Read every changed line. Confirm no unintended changes exist.
 

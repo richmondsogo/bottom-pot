@@ -19,11 +19,11 @@ Authoritative index of current repository documentation. Historical step executi
 
 - [Architecture Overview](architecture.md) — Current-state module map for `src/` + `frontend/` and request/monitoring/storage data flows
 - [Beta Testing & Deploy Guide](BETA.md) — Five tester tasks, observation metrics template, TelemetryDeck audit, and deployment options (Vercel + Neon, Docker, or local tunnel)
-- [Operations & Recovery Runbook](operations/RUNBOOK.md) — `BOTTOM_POT_DATA_DIR`, WAL/SHM-safe backups, integrity checks, restore rehearsal, migration, catalog seeding policy, and configuration reference
+- [Operations & Recovery Runbook](operations/RUNBOOK.md) — Neon PostgreSQL backup/recovery, catalog seeding policy, configuration reference, migrations, observability, and compliance
 - [Lessons Learned](LESSONS.md) — Institutional memory of recurring defects and automated checks preventing them
 - [Exception Audit & SafetyError Policy](exception-audit.md) — `SafetyError` propagation contract and risk-grouped exception audit across `src/`
 - [Frontend Architecture Guide](FRONTEND.md) — React/Vite components, client state/storage, and CSS layer rules
-- [Job Source Lifecycle Catalog](job-source-catalog.md) — Authoritative ledger of all ATS providers, scrapers, and 28 direct employer boards
+- [Job Source Lifecycle Catalog](job-source-catalog.md) — Authoritative ledger of all ATS providers, background RSS/global feeds, and 28 direct employer boards
 - [Approved Copy Deck](marketing/bottom-pot-copy-deck.md) — Approved public page copy, UI microcopy, and route-specific SEO/social metadata
 
 ## Historical Snapshots & Reference Notes
