@@ -45,6 +45,10 @@ export interface HealthSummary {
   db_size_mb?: number;
   db_limit_mb?: number;
   db_usage_pct?: number;
+  auto_discovery_paused?: boolean;
+  auto_discovery_pause_reason?: string | null;
+  auto_discovery_board_cap?: number;
+  auto_discovery_db_pct_cap?: number;
   jobs_by_source: Record<string, number>;
   boards_by_source?: Record<string, number>;
   polled_boards_by_source?: Record<string, number>;

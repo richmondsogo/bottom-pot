@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     direct_board_max_probes_per_request: int = 9
     direct_board_negative_cache_ttl_days: int = 7
     max_board_registrations_per_search: int = 25
+    # High-traffic guardrails: automatically pause Serper search board auto-discovery
+    # before tracked boards or Neon Postgres storage grow large (leaves small traffic untouched).
+    auto_discovery_max_boards: int = 120
+    auto_discovery_max_db_usage_pct: float = 60.0
     relevance_mode: str = "filter"  # "filter" | "off"
 
     # Monitoring & Registry

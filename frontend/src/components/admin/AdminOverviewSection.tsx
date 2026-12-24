@@ -8,7 +8,7 @@ import {
   TableHeader,
   TableRow,
 } from '../ui/table';
-import { getSourceHealthLabel } from './adminApi';
+import { getAutoDiscoveryNotice, getSourceHealthLabel } from './adminApi';
 import {
   formatRelativeTs,
   type AdminSectionId,
@@ -205,6 +205,25 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </span>
       </button>
     </section>
+
+    {summary && getAutoDiscoveryNotice(summary) && (
+      <div
+        role="status"
+        data-testid="admin-autodiscovery-notice"
+        className="px-4 py-3 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[14px]"
+      >
+        <span className="text-[var(--ink)]">{getAutoDiscoveryNotice(summary)}</span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenBoardsFor({ status: 'all' })}
+          className="cursor-pointer shrink-0"
+        >
+          Manage boards
+        </Button>
+      </div>
+    )}
 
     {summary && summary.zero_job_alarms.length > 0 && (
       <div

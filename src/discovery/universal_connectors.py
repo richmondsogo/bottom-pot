@@ -406,13 +406,56 @@ def parse_rss_or_atom_xml(xml_bytes: bytes | str) -> list[dict[str, str]]:
     return items
 
 
+_PLACEHOLDER_COMPANIES: frozenset[str] = frozenset(
+    {"unknown", "unknown company", "hotnigerianjobs", "myjobmag", "jobberman", "n/a", "none"}
+)
+_GENERIC_DESCRIPTOR_RE = re.compile(
+    r"^(?:a|an|the|one\s+of)\b|"
+    r"\b(?:company|firm|organization|organisation|agency|group|bank|hospital|school|startup|institution)$",
+    re.IGNORECASE,
+)
+_RECRUITMENT_ROUNDUP_RE = re.compile(
+    r"^(.+?)\s+(?:latest\s+|ongoing\s+|massive\s+)?(?:job\s+|career\s+|graduate\s+)?"
+    r"(?:recruitment|vacancies|careers|hiring)(?:\s*\([^)]*\))?(?:\s*[\-\u2013\u2014]\s*.*)?$",
+    re.IGNORECASE,
+)
+_GENERIC_ROUNDUP_PREFIXES: frozenset[str] = frozenset(
+    {"latest", "ongoing", "massive", "graduate", "nigeria", "nigerian", "fresh", "current", "new"}
+)
+
+
 def _split_title_company(raw_title: str, fallback_company: str | None = None) -> tuple[str, str]:
     clean = re.sub(r"\s+", " ", (raw_title or "").strip())
     if fallback_company and fallback_company.strip():
-        return clean, fallback_company.strip()
-    m = re.match(r"^(.+?)\s+at\s+([^|\-\u2013\u2014]+)$", clean, re.IGNORECASE)
-    if m:
-        return m.group(1).strip(), m.group(2).strip()
+        fb = fallback_company.strip()
+        if fb.lower() not in _PLACEHOLDER_COMPANIES:
+            return clean, fb
+
+    # 1) "Role at Employer" (preserves internal hyphens like "Federal University Oye-Ekiti",
+    #    and resolves "Role at a Generic Company - Real Employer Name").
+    m_at = re.match(r"^(.+?)\s+at\s+(.+)$", clean, re.IGNORECASE)
+    if m_at:
+        role_part = m_at.group(1).strip()
+        rhs = m_at.group(2).split("|", 1)[0].strip()
+        spaced_dash_parts = [p.strip() for p in re.split(r"\s+[\-\u2013\u2014]\s+", rhs) if p.strip()]
+        if len(spaced_dash_parts) >= 2 and _GENERIC_DESCRIPTOR_RE.search(spaced_dash_parts[0]):
+            employer = spaced_dash_parts[-1]
+        else:
+            employer = rhs
+        if employer and employer.lower() not in _PLACEHOLDER_COMPANIES:
+            return role_part, employer
+
+    # 2) Multi-position employer roundup titles ("<Company> Job Recruitment (N Positions)")
+    m_roundup = _RECRUITMENT_ROUNDUP_RE.match(clean)
+    if m_roundup:
+        employer = m_roundup.group(1).strip(" -–—:|")
+        if (
+            len(employer) >= 2
+            and employer.lower() not in _PLACEHOLDER_COMPANIES
+            and employer.lower() not in _GENERIC_ROUNDUP_PREFIXES
+        ):
+            return clean, employer
+
     return clean, "Unknown Company"
 
 

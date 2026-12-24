@@ -58,6 +58,16 @@ export function getSourceHealthLabel(opts: {
   return 'No boards';
 }
 
+export function getAutoDiscoveryNotice(
+  summary: Pick<HealthSummary, 'auto_discovery_paused' | 'auto_discovery_pause_reason'> | null
+): string | null {
+  if (!summary?.auto_discovery_paused) return null;
+  const reason = summary.auto_discovery_pause_reason?.trim();
+  return reason
+    ? `Search board auto-discovery is automatically paused (${reason}). Existing boards and search continue normally.`
+    : 'Search board auto-discovery is automatically paused due to high load thresholds. Existing boards and search continue normally.';
+}
+
 export async function extractAdminErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
     const body = (await res.json()) as { detail?: unknown; message?: unknown } | null;

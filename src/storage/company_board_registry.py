@@ -52,7 +52,46 @@ __all__ = [
     "PROVISIONAL_PROVIDERS",
     "build_canonical_board_url",
     "company_board_registry",
+    "evaluate_auto_discovery_guard",
 ]
+
+
+def evaluate_auto_discovery_guard(
+    *,
+    active_supported_boards: int,
+    db_size_bytes: int,
+    board_cap: int | None = None,
+    db_pct_cap: float | None = None,
+    db_limit_mb: int = 1024,
+) -> dict[str, Any]:
+    """Determine whether search-driven board auto-discovery should pause under high load."""
+    eff_board_cap = max(
+        0, int(settings.auto_discovery_max_boards if board_cap is None else board_cap)
+    )
+    eff_db_pct_cap = max(
+        0.0, float(settings.auto_discovery_max_db_usage_pct if db_pct_cap is None else db_pct_cap)
+    )
+    db_size_mb = round(max(0, int(db_size_bytes)) / (1024 * 1024), 1)
+    db_usage_pct = round((db_size_mb / db_limit_mb) * 100.0, 1) if db_limit_mb > 0 else 0.0
+
+    reasons: list[str] = []
+    if eff_board_cap > 0 and active_supported_boards >= eff_board_cap:
+        reasons.append(
+            f"tracked boards reached {active_supported_boards}/{eff_board_cap} cap"
+        )
+    if eff_db_pct_cap > 0.0 and db_usage_pct >= eff_db_pct_cap:
+        reasons.append(
+            f"database storage reached {db_usage_pct}% ({eff_db_pct_cap:.0f}% cap)"
+        )
+    paused = bool(reasons)
+    return {
+        "paused": paused,
+        "reason": "; ".join(reasons) if reasons else None,
+        "active_supported_boards": int(active_supported_boards),
+        "board_cap": eff_board_cap,
+        "db_usage_pct": db_usage_pct,
+        "db_pct_cap": eff_db_pct_cap,
+    }
 
 
 class CompanyBoardRegistry:
@@ -315,6 +354,27 @@ class CompanyBoardRegistry:
             return 0
         try:
             with self._get_connection() as conn:
+                board_row = conn.execute(
+                    "SELECT COUNT(*) FROM company_boards "
+                    "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected'"
+                ).fetchone()
+                size_row = conn.execute("SELECT pg_database_size(current_database())").fetchone()
+                guard = evaluate_auto_discovery_guard(
+                    active_supported_boards=int(board_row[0] or 0) if board_row else 0,
+                    db_size_bytes=int(size_row[0] or 0) if size_row else 0,
+                )
+                if guard["paused"]:
+                    logger.info(
+                        f"[registry] Search board auto-discovery paused ({guard['reason']}); "
+                        f"skipping {len(candidates)} candidates"
+                    )
+                    return 0
+                eff_cap = cap
+                if guard["board_cap"] > 0:
+                    remaining = max(0, guard["board_cap"] - guard["active_supported_boards"])
+                    eff_cap = min(cap, remaining)
+                if eff_cap == 0:
+                    return 0
                 return execute_company_boards_batch_upsert(
                     conn,
                     candidates,
@@ -322,7 +382,7 @@ class CompanyBoardRegistry:
                     provisional_providers=PROVISIONAL_PROVIDERS,
                     board_url_builder=build_canonical_board_url,
                     board_interval_seconds=settings.monitoring_board_interval_seconds,
-                    max_per_request=cap,
+                    max_per_request=eff_cap,
                 )
         except SafetyError:
             raise
