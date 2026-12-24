@@ -13,7 +13,7 @@ This document catalogs the MCP servers configured and available in this environm
 | **`chrome-devtools-mcp`** | Active | Performance audits, Lighthouse audits, console inspection, layout shift analysis, and accessibility checks. |
 | **`shadcn`** | Active | Search, inspect, and retrieve shadcn/Base UI component patterns adhering to the soft-square radius scale in [`DESIGN.md`](../../DESIGN.md) and [`frontend/src/index.css`](../../frontend/src/index.css) (keeping tables, hairlines, and edge-attached detail panels square). |
 | **`context7`** | Active | Query current upstream documentation for libraries in use (e.g. Tailwind v4, Base UI, Lucide). |
-| **`Neon`** | *Restricted (Production)* | Production serverless PostgreSQL (`DATABASE_URL` in `AGENTS.md` §2 / `CONTEXT.md`). Agents must never inspect, migrate, or mutate production Neon databases or branches without explicit owner authorization; local dev/tests run strictly offline with `:memory:` or disposable SQLite (`ADR 0030`). |
+| **`Neon`** | *Restricted (Production)* | Production serverless PostgreSQL (`DATABASE_URL` in `AGENTS.md` §2 / `CONTEXT.md`). Agents must never inspect, migrate, or mutate production Neon databases or branches without explicit owner authorization; `pytest` runs only against a dedicated local Postgres DB or disposable Neon test branch via `TEST_DATABASE_URL`. |
 | **`Vercel`** | *Restricted (Production)* | Production unified SPA + FastAPI deployment (`vercel.json` in `AGENTS.md` §2 / `CONTEXT.md`). Agents must never deploy, promote, or alter cloud hosting configuration without explicit owner authorization. |
 
 ---

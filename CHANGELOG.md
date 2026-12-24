@@ -1,8 +1,20 @@
 # Changelog
 
-All notable changes to **Bottom Pot**, generated chronologically from the full repository commit history.
+All notable changes to **Bottom Pot**, maintained chronologically from the repository history.
 
-> Covers **459 commits** across **43 active development days** plus the current Step 74 release.
+## 2026-12-22 – 2026-12-24 (PostgreSQL-Only Consolidation, Neon Egress Hardening & Admin Reliability)
+
+### Architecture & Reliability
+- Consolidated storage strictly onto PostgreSQL (`DATABASE_URL` / `POSTGRES_URL`), removing legacy SQLite/CSV runtime fallbacks, live `/search` HTML scraping (`nigerian_scrapers.py`), and dead scaffolding in favor of index-first search and background RSS ingestion (`MyJobMag`, `HotNigerianJobs`).
+- Split monolithic API, ATS client, and storage modules into focused sub-modules (`cron_and_auth_routes.py`, `search_routes.py`, `seo_routes.py`, `seo_renderers.py`, `seo_sitemaps.py`, `src/ats/clients/*`, `board_models.py`, `registry_upserts.py`, `search_query_plan.py`).
+- Eliminated the 3 primary Neon Postgres egress leaks (~95% daily transfer reduction): switched `BoardMonitor` to lightweight summary queries + selective ID hydration (`get_monitored_job_summaries_for_board` / `BoardCheckResult.present_job_ids`), replaced `canonical_json` Python streaming in `companies_store.py` with SQL `COUNT(*) FILTER (...)` aggregates, and pushed SEO role-hub/sitemap filtering into SQL `jsonb` queries (PR #121).
+- Right-sized scheduled GitHub Actions crons (`board-monitor.yml`, `eligibility-enrich.yml`, `global-feeds-sync.yml`) to twice daily (`*/12`) with a 24-hour default board re-check interval (`MONITORING_BOARD_INTERVAL_SECONDS=86400`).
+- Made `acquire_lease()` fail loud on database errors (HTTP `503` on cron/admin routes and non-zero CLI exit instead of silent `"lease_busy"` green exits) and added inline API 5xx error banners in `AdminDashboard.tsx` (PR #121).
+
+### Observability, Admin & Discovery Fixes
+- Added live PostgreSQL storage metrics (`pg_database_size` MB / `%`), failing-board count, and deterministic/Gemini eligibility coverage metrics to `collect_health_summary()` and `AdminOverviewSection`, and eliminated false-positive `zero_job_alarms` on newly discovered unpolled boards (PR #122).
+- Fixed empirical `HotNigerianJobs` `"Unknown Company"` dead-letter churn in `_split_title_company()` (hyphenated employers, generic descriptors before spaced dashes, and multi-position roundup posts) and bounded `publish_gate_rejections` in `observability_digest.py` to a rolling 7-day window (PR #123).
+- Added high-traffic search board auto-discovery guardrails (`AUTO_DISCOVERY_MAX_BOARDS=120`, `AUTO_DISCOVERY_MAX_DB_USAGE_PCT=60.0`) enforced in `register_candidates_batch()`, pausing search-driven board growth automatically under high load with a calm status banner in `/admin` (PR #123).
 
 ## 2026-12-15 (Step 74 — Search, QA, Compliance, Admin Dashboard, Changelog & Mobile Footer)
 

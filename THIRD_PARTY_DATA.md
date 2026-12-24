@@ -1,6 +1,6 @@
 # Third-Party Data & Test Fixture Inventory
 
-This document catalogs every real third-party fixture dataset tracked under `tests/fixtures/real/`, its personal-data audit status, redistribution rationale, large-fixture justifications (`> 500 KB`), and secret-handling policy.
+This document records the repository's third-party data policies, active runtime feeds, tracked UI assets, secret-handling rules, and the historical personal-data & redaction audit for the archived `tests/fixtures/real/` corpus (purged from the active working tree during the PostgreSQL-only test-suite consolidation).
 
 ---
 
@@ -18,9 +18,9 @@ This document catalogs every real third-party fixture dataset tracked under `tes
 
 ---
 
-## 2. Fixture Group Ledger (`tests/fixtures/real/`)
+## 2. Historical Fixture Group Ledger (`tests/fixtures/real/` — Purged From Working Tree)
 
-All fixtures below are real employer/ATS public responses captured solely for deterministic offline parser regression testing and conformance verification (`tests/conformance/`). Live test traffic is blocked by default (`tests/conftest.py`).
+The fixture corpus below was purged from the active working tree during test-suite consolidation and is retained here strictly as the historical personal-data and redaction ledger. Active tests run against real PostgreSQL (`tests/conftest.py`, `TEST_DATABASE_URL`).
 
 | Fixture Group | Source | Files | Total Size (KB) | Manifest Present | Personal Data Finding | Redistribution Position |
 |---|---|---:|---:|---|---|---|
@@ -50,7 +50,7 @@ All fixtures below are real employer/ATS public responses captured solely for de
 
 ## 3. Justified Tracked Fixtures Exceeding the 500 KB Budget
 
-Per `scripts/check_repo_hygiene.py` (`check_asset_size_budgets`), no tracked fixture or image above `500 KB` may exist without an explicit entry below explaining why truncation would invalidate the parser or census test.
+Per repository asset budget policy (`AGENTS.md` §3), no tracked fixture or image above `500 KB` may exist without an explicit entry below explaining why truncation would invalidate the parser or census test.
 
 | Fixture Path | Size | Justification |
 |---|---:|---|
@@ -81,6 +81,7 @@ Per `scripts/check_repo_hygiene.py` (`check_asset_size_budgets`), no tracked fix
 
 | Asset / Feed | Source | Usage & Attribution Policy |
 |---|---|---|
+| Nigerian RSS feeds (`src/discovery/universal_feed_configs.py`) | `MyJobMag` (`jobsxml.xml`) & `HotNigerianJobs` (`/feed/`) | Background RSS ingestion & detail hydration via `global-feeds-sync.yml`; preserves canonical employer/source URLs |
 | `SimplifyJobs` JSON feeds (`src/discovery/simplify_jobs_connector.py`) | Public SimplifyJobs GitHub JSON feeds | Background ingestion metadata; preserves direct employer application URLs (`global-feeds-sync.yml`) |
 | `Stapply` Parquet dataset (`src/discovery/stapply_parquet_connector.py`) | Public Stapply HuggingFace `all.parquet` cohort | Background batch cohort ingestion; preserves canonical employer application links |
 | Daily FX rate feeds (`src/extraction/fx_rates.py`) | `open.er-api.com` & European Central Bank (`eurofxref-daily.xml`) | Daily currency normalization into `fx_rates` for USD salary comparison while displaying original employer salary text |

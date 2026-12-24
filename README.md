@@ -24,14 +24,14 @@ Bottom Pot cuts that out:
 
 ---
 
-## Sources (`13` Hiring Platforms & Boards + Background Discovery Feeds)
+## Sources (`12` Active Hiring Platforms & Boards + Background Discovery Feeds)
 
 | Category | Sources | How It Works |
 |---|---|---|
-| **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Continuously polled into a full-text index for instant search |
+| **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Polled twice daily (24h per-board interval) into a full-text Postgres index for instant search |
 | **Enterprise ATS (1)** | Workday | On-demand live discovery and page enrichment |
-| **Nigerian Job Boards (RSS)** | MyJobMag, HotNigerianJobs | Background RSS ingestion and detail hydration into the Postgres index via `global-feeds-sync.yml` (zero live HTML scraping during `/search`) |
-| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, config-driven RSS / Sitemap + JSON-LD templates | Scheduled background ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
+| **Nigerian Job Boards (2 RSS)** | MyJobMag, HotNigerianJobs | Background RSS ingestion and detail hydration into the Postgres index via `global-feeds-sync.yml` (zero live HTML scraping during `/search`; Jobberman is currently unconfigured pending robots/terms review) |
+| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, config-driven RSS / Sitemap + JSON-LD templates | Scheduled twice-daily ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
 
 See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full source catalog and lifecycle policy.
 
