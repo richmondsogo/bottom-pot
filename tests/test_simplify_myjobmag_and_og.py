@@ -334,6 +334,40 @@ def test_myjobmag_footer_chrome_strip_markdown_and_idempotency() -> None:
     assert "### Associate Professor - Computer Science" in cleaned_rock
     assert format_myjobmag_markdown(cleaned_rock) == cleaned_rock
 
+    # Real collapsed single-line RSS dump (myjobmag_ng:b95fd6042c77a220) with webinar + inline CV promo
+    copper_raw = (
+        "- Register for our free webinar, "
+        "[Proven Strategies to Stand Out and Get Hired in 2027](/course/proven-strategies-to-stand-out-and-get-hired-in-2027) "
+        "and find out what’s stopping you from getting called back. "
+        "TRUE METALS MAURITIUS LTD. (GROUP) is a leading Export and Import group dealing in Non-ferrous metals. "
+        "[View All Jobs at True Metals Nigeria Limited](/jobs-at/true-metals-nigeria-limited) "
+        "## [Supervisor, Copper Plant](/job/supervisor-copper-plant-true-metals-nigeria-limited) "
+        "- Job Type [Full Time](/jobs-by-type/full-time) "
+        "- Qualification [OND](/jobs-by-education/ond) "
+        "- Experience 1 - 3 years "
+        "- Location [Ogun](/jobs-location/ogun) "
+        "- Job Field [Engineering / Technical](/jobs-by-field/engineering) , [Manufacturing](/jobs-by-field/manufacturing) "
+        "- Salary Range ₦200,000 - ₦300,000/month "
+        "## **Method of Application** "
+        "Interested and qualified candidates should forward their CV to: **hrops@truemetalex.com** using the position as subject of email. "
+        "**Build your CV for free.** [Download in different templates.](/cv)"
+    )
+    cleaned_copper = strip_leaked_board_chrome(copper_raw, provider="myjobmag")
+    assert "webinar" not in cleaned_copper.lower()
+    assert "build your cv" not in cleaned_copper.lower()
+    assert "view all jobs at" not in cleaned_copper.lower()
+    assert "](/jobs-" not in cleaned_copper
+    assert "### Supervisor, Copper Plant" in cleaned_copper
+    assert "- **Job Type:** Full Time" in cleaned_copper
+    assert "- **Qualification:** OND" in cleaned_copper
+    assert "- **Experience:** 1 - 3 years" in cleaned_copper
+    assert "- **Location:** Ogun" in cleaned_copper
+    assert "- **Job Field:** Engineering / Technical, Manufacturing" in cleaned_copper
+    assert "- **Salary Range:** ₦200,000 - ₦300,000/month" in cleaned_copper
+    assert "### Method of Application" in cleaned_copper
+    assert "**hrops@truemetalex.com**" in cleaned_copper
+    assert format_myjobmag_markdown(cleaned_copper) == cleaned_copper
+
 
 def test_dynamic_og_image_ssr_job_preview_and_canonical_path(clean_pg: str) -> None:
     reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
@@ -402,6 +436,8 @@ def test_dynamic_og_image_ssr_job_preview_and_canonical_path(clean_pg: str) -> N
     assert 'property="og:image:width" content="1200"' in html_body
     assert 'property="og:image:height" content="630"' in html_body
     assert "Salary: Not stated" not in html_body
+    assert "Senior Backend Engineer at Paystack. ·" not in html_body
+    assert "Senior Backend Engineer at Paystack · Remote" in html_body
     assert "<h3" in html_body and "<li>" in html_body
     assert "<script>alert" not in html_body
 
