@@ -781,7 +781,7 @@ class HimalayasConnector:
                         continue
                     seen_guids.add(guid)
                     app_url = str(raw.get("applicationLink") or guid).strip()
-                    if app_url in known or guid in known:
+                    if not is_himalayas_proxy_url(app_url) and (app_url in known or guid in known):
                         stats["skipped_known"] += 1
                         continue
                     job, reason = parse_himalayas_job(raw)

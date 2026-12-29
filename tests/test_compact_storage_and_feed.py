@@ -144,32 +144,58 @@ def test_dedup_and_company_diversity_cap_flooding() -> None:
 
 
 def test_live_feed_endpoint_empty_query_categories_and_zero_desc_egress(clean_pg: str) -> None:
+    from datetime import timedelta
+
     reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
     board = reg.register_candidate(company_name="Paystack", ats_provider="greenhouse", board_token="paystack")
     assert board is not None
+    null_posted_fresh = _make_job(
+        "gh:ops:6",
+        "Growth Marketing Manager",
+        "OpsCo",
+        eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True),
+    )
+    null_posted_fresh.posted_at = None
+    old_job = _make_job(
+        "gh:old:7",
+        "Staff Backend Engineer",
+        "OldCo",
+        eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True),
+    )
+    old_job.posted_at = datetime.now(timezone.utc) - timedelta(days=60)
     jobs = [
         _make_job("gh:paystack:1", "Backend Engineer", "Paystack", eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True)),
         _make_job("gh:acme:2", "Machine Learning Engineer", "Acme AI", eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True)),
         _make_job("gh:studio:3", "Software Engineering Intern", "Studio Labs", eligibility=JobEligibility(classification="country_restricted", allowed_country_codes=["US"])),
+        null_posted_fresh,
+        old_job,
         _make_job("gh:junk:4", "Jobs", "JunkCo", description="short"),
         _make_job("gh:stub:5", "Sponsorship Role", "StubCo", description="Sponsorship metadata: Other"),
     ]
     reg.upsert_monitored_jobs_batch(jobs, board_id=board.id)
 
-    res = client.get("/api/jobs/feed", params={"applicant_country": "NG", "limit": 20})
+    res = client.get("/api/jobs/feed", params={"applicant_country": "NG", "days_back": 30, "limit": 20})
     assert res.status_code == 200
     body = res.json()
-    assert body["total"] == 3
+    assert body["total"] == 4
+    assert body["facets"]["total_active_jobs"] == body["total"]
+    assert body["facets"]["categories"]["intern_junior"] == 1
+    assert body["facets"]["categories"]["ops_growth"] == 1
     ids = {item["id"] for item in body["items"]}
-    assert ids == {"gh:paystack:1", "gh:acme:2", "gh:studio:3"}
+    assert ids == {"gh:paystack:1", "gh:acme:2", "gh:studio:3", "gh:ops:6"}
+    assert "gh:old:7" not in ids
     assert all("description" not in item for item in body["items"])
     assert "s-maxage=300" in res.headers.get("cache-control", "")
 
-    data_ai = client.get("/api/jobs/feed", params={"category": "data_ai", "applicant_country": "NG"}).json()
+    data_ai = client.get("/api/jobs/feed", params={"category": "data_ai", "days_back": 30, "applicant_country": "NG"}).json()
     assert [i["id"] for i in data_ai["items"]] == ["gh:acme:2"]
+    assert data_ai["facets"]["total_active_jobs"] == 4
 
-    intern = client.get("/api/jobs/feed", params={"category": "intern_junior", "applicant_country": "NG"}).json()
+    intern = client.get("/api/jobs/feed", params={"category": "intern_junior", "days_back": 30, "applicant_country": "NG"}).json()
     assert [i["id"] for i in intern["items"]] == ["gh:studio:3"]
+
+    ops_growth = client.get("/api/jobs/feed", params={"category": "ops_growth", "days_back": 30, "applicant_country": "NG"}).json()
+    assert [i["id"] for i in ops_growth["items"]] == ["gh:ops:6"]
 
 
 def test_prune_preserves_live_ats_roles_and_batched_ghost_detector_tracks_reposts(clean_pg: str) -> None:

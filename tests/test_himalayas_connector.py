@@ -491,3 +491,60 @@ def test_himalayas_resolver_recovers_spotter_yodo1_humanity_mkopa_and_blocks_min
             assert minio_miss is None
 
     asyncio.run(_run())
+
+
+def test_himalayas_does_not_skip_closed_proxy_url_before_ats_resolution() -> None:
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    exp_ts = int((datetime.now(timezone.utc) + timedelta(days=30)).timestamp())
+    proxy_url = "https://himalayas.app/companies/acme/jobs/backend-1?utm_source=api"
+    direct_url = "https://boards.greenhouse.io/acme/jobs/701"
+    rows = [
+        {
+            "title": "Senior Backend Engineer",
+            "companyName": "Acme",
+            "companySlug": "acme",
+            "description": _long_desc("Build resilient distributed systems."),
+            "locationRestrictions": [],
+            "pubDate": now_ts,
+            "expiryDate": exp_ts,
+            "applicationLink": proxy_url,
+            "guid": proxy_url,
+        }
+    ]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "worldwide=true" in u:
+            return httpx.Response(200, json={"jobs": rows})
+        if "country=Nigeria" in u:
+            return httpx.Response(200, json={"jobs": []})
+        if u == "https://boards-api.greenhouse.io/v1/boards/acme/jobs":
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": 701,
+                            "title": "Senior Backend Engineer",
+                            "company_name": "Acme",
+                            "absolute_url": direct_url,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    conn = HimalayasConnector(
+        HimalayasFeedConfig(max_pages_worldwide=1, max_pages_nigeria=1, max_items_per_run=10),
+        transport=httpx.MockTransport(_handler),
+    )
+    # Closed himalayas.app URL in known_urls MUST NOT starve direct-ATS resolution
+    jobs_first = asyncio.run(conn.fetch_jobs(known_urls={proxy_url}))
+    assert len(jobs_first) == 1
+    assert jobs_first[0].apply_url == direct_url
+    assert conn.last_stats["direct_jobs_resolved"] == 1
+
+    # Once the REAL direct ATS URL is already known, duplicate emit is skipped cleanly
+    jobs_second = asyncio.run(conn.fetch_jobs(known_urls={proxy_url, direct_url}))
+    assert jobs_second == []
+    assert conn.last_stats["skipped_known"] == 1

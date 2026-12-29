@@ -447,6 +447,7 @@ export function useSearchSession({
     setHasMore(false);
     setIsLoadingMore(false);
     setIsFeedMode(false);
+    setFeedFacets(null);
     lastCardsQueryRef.current = null;
     lastEndpointRef.current = '/api/search/cards';
     setSelectedJob(null);
@@ -570,6 +571,7 @@ export function useSearchSession({
               setTotalAvailable(totalCount);
               setHasMore(moreAvailable);
               setIsFeedMode(false);
+              setFeedFacets(null);
               setRawResults(fastJobs);
               setMetrics(finalMetrics);
               persistResults(fastJobs, finalMetrics, {
@@ -577,6 +579,7 @@ export function useSearchSession({
                 hasMore: moreAvailable,
                 cardsQuery: baseCardsQuery,
                 feedMode: false,
+                feedFacets: null,
                 querySignature: sig,
               });
               setIsStreaming(false);
@@ -647,6 +650,7 @@ export function useSearchSession({
                 hasMore: false,
                 cardsQuery: null,
                 feedMode: false,
+                feedFacets: null,
                 querySignature: sig,
               });
               setIsStreaming(false);
