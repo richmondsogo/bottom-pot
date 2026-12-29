@@ -183,3 +183,54 @@ def test_himalayas_guards_contradictory_titles_and_parses_worldwide_salary() -> 
     )
     assert junk_job is None and junk_reason == "junk_title"
     assert json.dumps({"ok": True})
+
+
+def test_himalayas_strips_originally_posted_footer_standalone_and_inline() -> None:
+    now = datetime.now(timezone.utc)
+    now_ts = int(now.timestamp())
+    exp_ts = int((now + timedelta(days=20)).timestamp())
+
+    html_footer_job, reason = parse_himalayas_job(
+        {
+            "title": "Staff Platform Engineer",
+            "companyName": "CleanCo",
+            "companySlug": "cleanco",
+            "description": _long_desc("Own observability and deploy reliability.")
+            + '<p>Originally posted on <a href="https://himalayas.app">Himalayas</a></p>',
+            "locationRestrictions": [],
+            "pubDate": now_ts,
+            "expiryDate": exp_ts,
+            "applicationLink": "https://himalayas.app/companies/cleanco/jobs/1",
+            "guid": "https://himalayas.app/companies/cleanco/jobs/1",
+        },
+        now=now,
+    )
+    assert reason == "ok" and html_footer_job is not None
+    desc = html_footer_job.description or ""
+    assert "Originally posted on" not in desc
+    assert "himalayas.app" not in desc.lower()
+    assert "Own observability and deploy reliability." in desc
+
+    inline_footer_job, reason2 = parse_himalayas_job(
+        {
+            "title": "Product Designer",
+            "companyName": "CleanCo",
+            "companySlug": "cleanco",
+            "description": (
+                "We are building collaborative design systems across remote engineering teams, "
+                "owning user research, interactive prototypes, and high-craft visual design end to end. "
+                "Originally posted on [Himalayas](https://himalayas.app)"
+            ),
+            "locationRestrictions": [],
+            "pubDate": now_ts,
+            "expiryDate": exp_ts,
+            "applicationLink": "https://himalayas.app/companies/cleanco/jobs/2",
+            "guid": "https://himalayas.app/companies/cleanco/jobs/2",
+        },
+        now=now,
+    )
+    assert reason2 == "ok" and inline_footer_job is not None
+    desc2 = inline_footer_job.description or ""
+    assert "Originally posted on" not in desc2
+    assert "himalayas.app" not in desc2.lower()
+    assert desc2.endswith("high-craft visual design end to end.")

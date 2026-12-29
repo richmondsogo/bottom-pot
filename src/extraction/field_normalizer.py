@@ -393,7 +393,12 @@ _TAIL_CHROME_RE = re.compile(
     r"get\s+new\s+.+\s+jobs\s+on\s+telegram\b|new\s+jobs\s+like\s+this,?\s*as\s+they\s+are\s+posted|"
     r"send\s+your\s+application$|your\s+current\s+location$|back\s+to\s+home$|"
     r"find\s+your\s+dream\s+job!?$|signup\s+and\s+complete\s+your\s+profile\b|"
-    r"report\s+job$)",
+    r"report\s+job$|"
+    r"originally\s+posted\s+on\s+(?:\[himalayas\]\([^)]+\)|himalayas)\.?$)",
+    re.IGNORECASE,
+)
+_HIMALAYAS_INLINE_FOOTER_RE = re.compile(
+    r"\s*originally\s+posted\s+on\s+(?:\[himalayas\]\([^)]+\)|himalayas)\.?\s*$",
     re.IGNORECASE,
 )
 
@@ -829,6 +834,8 @@ def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) 
             break
         cleaned_lines.append(raw_ln)
     result = "\n".join(cleaned_lines).strip()
+    if result:
+        result = _HIMALAYAS_INLINE_FOOTER_RE.sub("", result).rstrip()
     if prov == "myjobmag" and result:
         result = format_myjobmag_markdown(result)
     # Guard against residual HNJ course/role menu dumps.
