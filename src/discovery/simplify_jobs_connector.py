@@ -218,11 +218,20 @@ class SimplifyJobsConnector:
                         )
                     async with sem:
                         # 1) Prefer direct public ATS API clients for Greenhouse/Ashby/Lever/Recruitee/Workable.
-                        if parsed_ats and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable"):
+                        if (
+                            parsed_ats
+                            and parsed_ats.job_id
+                            and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable")
+                        ):
                             try:
-                                from src.ats.ats_api_client import ATSClient
+                                from src.ats.ats_api_client import ATS_CLIENTS
 
-                                api_listing = await ATSClient().fetch(url, client=client)
+                                ats_client = ATS_CLIENTS.get(parsed_ats.ats)
+                                api_listing = (
+                                    await ats_client.fetch(parsed_ats, client)  # type: ignore[union-attr]
+                                    if ats_client is not None
+                                    else None
+                                )
                                 if api_listing is not None:
                                     desc = api_listing.description or desc
                                     company_domain = api_listing.company_domain or company_domain
