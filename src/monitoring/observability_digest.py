@@ -236,7 +236,8 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
                 "AND ((description ILIKE '%Login%Signup%Abia%Abuja%') "
                 "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%') "
                 "OR (description ILIKE '%Build your CV for free.%') "
-                "OR (description ILIKE '%Send your application%Your Name%Abia%'))",
+                "OR (description ILIKE '%Send your application%Your Name%Abia%') "
+                "OR (description ILIKE '%hotnigerianjobs.com%comments%'))",
             )
         )
         avg_row_bytes = float(
