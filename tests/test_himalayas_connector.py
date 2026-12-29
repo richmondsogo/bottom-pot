@@ -66,9 +66,27 @@ def test_himalayas_blocks_spam_and_caps_per_company() -> None:
     ]
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        if "worldwide=true" in str(request.url):
+        url_s = str(request.url)
+        if "worldwide=true" in url_s:
             return httpx.Response(200, json={"jobs": rows})
-        return httpx.Response(200, json={"jobs": []})
+        if "country=Nigeria" in url_s:
+            return httpx.Response(200, json={"jobs": []})
+        if "boards-api.greenhouse.io/v1/boards/goodco/jobs" in url_s:
+            return httpx.Response(
+                200,
+                json={
+                    "name": "GoodCo",
+                    "jobs": [
+                        {
+                            "id": 100 + i,
+                            "title": f"Backend Engineer {i}",
+                            "absolute_url": f"https://boards.greenhouse.io/goodco/jobs/{100 + i}",
+                        }
+                        for i in range(6)
+                    ],
+                },
+            )
+        return httpx.Response(404)
 
     conn = HimalayasConnector(
         HimalayasFeedConfig(max_pages_worldwide=1, max_pages_nigeria=1, max_items_per_run=50, max_per_company=4),
@@ -77,8 +95,94 @@ def test_himalayas_blocks_spam_and_caps_per_company() -> None:
     jobs = asyncio.run(conn.fetch_jobs())
     assert len(jobs) == 4
     assert all(j.company == "GoodCo" for j in jobs)
+    assert all(j.provider == "greenhouse" and "himalayas.app" not in j.apply_url for j in jobs)
+    assert len(conn.discovered_board_candidates) == 1
+    assert conn.discovered_board_candidates[0].ats_provider == "greenhouse"
+    assert conn.discovered_board_candidates[0].board_token == "goodco"
     assert conn.last_stats["spam_dropped"] == 2
     assert conn.last_stats["company_capped"] == 2
+    assert conn.last_stats["direct_jobs_resolved"] == 4
+    assert conn.last_stats["proxy_skipped"] == 0
+
+
+def test_himalayas_zero_proxy_rejects_minio_collision_and_never_emits_proxy_urls() -> None:
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    exp_ts = int((datetime.now(timezone.utc) + timedelta(days=30)).timestamp())
+    rows = [
+        {
+            "title": "Remote Deal Maker | U.S. backyard-office sales",
+            "companyName": "Mini-O",
+            "companySlug": "mini-o",
+            "description": _long_desc("Sell backyard studio offices remotely."),
+            "locationRestrictions": [],
+            "pubDate": now_ts,
+            "expiryDate": exp_ts,
+            "applicationLink": "https://himalayas.app/companies/mini-o/jobs/deal-maker?utm_source=api",
+            "guid": "https://himalayas.app/companies/mini-o/jobs/deal-maker",
+        },
+        {
+            "title": "Senior Backend Engineer",
+            "companyName": "RealCo",
+            "companySlug": "realco",
+            "description": _long_desc("Build distributed APIs in Python."),
+            "locationRestrictions": [],
+            "pubDate": now_ts,
+            "expiryDate": exp_ts,
+            "applicationLink": "https://himalayas.app/companies/realco/jobs/be?utm_source=api",
+            "guid": "https://himalayas.app/companies/realco/jobs/be",
+        },
+    ]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        url_s = str(request.url)
+        if "worldwide=true" in url_s:
+            return httpx.Response(200, json={"jobs": rows})
+        if "country=Nigeria" in url_s:
+            return httpx.Response(200, json={"jobs": []})
+        # False-positive collision: Mini-O resolves token "minio", whose real org is MinIO with unrelated titles
+        if "boards-api.greenhouse.io/v1/boards/minio/jobs" in url_s:
+            return httpx.Response(
+                200,
+                json={
+                    "name": "MinIO",
+                    "jobs": [
+                        {
+                            "id": 999,
+                            "title": "Distributed Storage Systems Engineer",
+                            "absolute_url": "https://boards.greenhouse.io/minio/jobs/999",
+                        }
+                    ],
+                },
+            )
+        # Valid direct Ashby match for RealCo
+        if "api.ashbyhq.com/posting-api/job-board/realco" in url_s:
+            return httpx.Response(
+                200,
+                json={
+                    "organizationName": "RealCo",
+                    "jobs": [
+                        {
+                            "id": "ash-1",
+                            "title": "Senior Backend Engineer (Remote)",
+                            "jobUrl": "https://jobs.ashbyhq.com/realco/ash-1",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    conn = HimalayasConnector(
+        HimalayasFeedConfig(max_pages_worldwide=1, max_pages_nigeria=1, max_items_per_run=50, max_per_company=4),
+        transport=httpx.MockTransport(_handler),
+    )
+    jobs = asyncio.run(conn.fetch_jobs())
+    assert len(jobs) == 1
+    assert jobs[0].company == "RealCo"
+    assert jobs[0].provider == "ashby"
+    assert jobs[0].apply_url == "https://jobs.ashbyhq.com/realco/ash-1"
+    assert all("himalayas.app" not in j.apply_url for j in jobs)
+    assert [(c.ats_provider, c.board_token) for c in conn.discovered_board_candidates] == [("ashby", "realco")]
+    assert conn.last_stats["proxy_skipped"] == 1
 
 
 def test_himalayas_guards_contradictory_titles_and_parses_worldwide_salary() -> None:

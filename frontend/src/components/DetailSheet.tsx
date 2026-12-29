@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
 import type { NormalizedJob } from '../types';
+import { buildApplyAction, isAggregatorApplyUrl } from '../lib/applyFlow';
+import { markdownComponents } from '../lib/markdownComponents';
 import {
   EMPTY_VALUE,
   extractDomain,
@@ -31,6 +33,7 @@ import {
   Clock,
   ShieldCheck,
   Bookmark,
+  Mail,
 } from 'lucide-react';
 import { apiUrl } from '../lib/apiBase';
 import { Button } from './ui/button';
@@ -50,58 +53,6 @@ interface DetailSheetProps {
   variant?: 'overlay' | 'pane';
 }
 
-const renderMarkdownHeading = ({ children }: { children?: React.ReactNode }) => (
-  <h4 className="font-semibold text-[15.5px] tracking-[-0.016em] text-[var(--ink)] mt-7 mb-2 first:mt-0">
-    {children}
-  </h4>
-);
-
-const markdownComponents: Components = {
-  h1: renderMarkdownHeading,
-  h2: renderMarkdownHeading,
-  h3: renderMarkdownHeading,
-  h4: renderMarkdownHeading,
-  p: ({ children }) => (
-    <p className="text-[15.5px] text-[var(--ink-muted)] leading-[1.72] mb-3.5 last:mb-0 [text-wrap:pretty]">
-      {children}
-    </p>
-  ),
-  ul: ({ children }) => (
-    <ul className="list-disc pl-5 mb-4 space-y-2 text-[15.5px] text-[var(--ink-muted)] leading-[1.68]">
-      {children}
-    </ul>
-  ),
-  ol: ({ children }) => (
-    <ol className="list-decimal pl-5 mb-4 space-y-2 text-[15.5px] text-[var(--ink-muted)] leading-[1.68]">
-      {children}
-    </ol>
-  ),
-  li: ({ children }) => (
-    <li className="pl-0.5 text-[var(--ink-muted)] leading-[1.68]">{children}</li>
-  ),
-  strong: ({ children }) => (
-    <strong className="font-semibold text-[var(--ink)]">{children}</strong>
-  ),
-  em: ({ children }) => <em className="italic text-[var(--ink-muted)]">{children}</em>,
-  a: ({ href, children }) => {
-    const safeHref = toSafeExternalUrl(href, { allowMailto: true });
-    if (!safeHref) {
-      return <span className="text-[var(--ink-muted)]">{children}</span>;
-    }
-    return (
-      <a
-        href={safeHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="underline text-[var(--ink)] hover:text-[var(--ink-muted)]"
-      >
-        {children}
-      </a>
-    );
-  },
-  hr: () => <hr className="my-3 border-[var(--border-subtle)]" />,
-};
-
 const jobDetailCache = new Map<string, { description?: string | null; requirements?: string | null; canonical_path?: string | null }>();
 
 export const DetailSheet: React.FC<DetailSheetProps> = ({
@@ -117,6 +68,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   variant = 'overlay',
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
   const [hydratedDetail, setHydratedDetail] = useState<{
     id: string;
     description?: string | null;
@@ -252,11 +204,35 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             ? 'text-[var(--elig-restricted-text)]'
             : 'text-[var(--elig-unknown-text)]';
 
-  const handleOpenPosting = () => {
-    const targetUrl = job.apply_url || job.source_url;
-    if (targetUrl) {
-      openPosting(targetUrl, onMarkVisited);
+  const cachedEntry = hydratedDetail?.id === job.id ? hydratedDetail : jobDetailCache.get(job.id);
+  const resolvedDescription = job.description || cachedEntry?.description || null;
+  const resolvedRequirements = job.requirements || cachedEntry?.requirements || null;
+  const isHydrating =
+    typeof window !== 'undefined' &&
+    Boolean(job.id) &&
+    !resolvedDescription &&
+    !resolvedRequirements &&
+    !cachedEntry;
+  const applyAction = buildApplyAction(job, resolvedDescription);
+  const waitForApplyHydration =
+    isHydrating && isAggregatorApplyUrl(job.apply_url || job.source_url);
+
+  const handlePrimaryApply = () => {
+    if (applyAction.kind === 'email') {
+      openPosting(applyAction.mailtoHref, onMarkVisited);
+      return;
     }
+    if (applyAction.url) {
+      openPosting(applyAction.url, onMarkVisited);
+    }
+  };
+
+  const handleCopyEmail = () => {
+    if (applyAction.kind !== 'email' || !navigator.clipboard) return;
+    navigator.clipboard.writeText(applyAction.email);
+    setCopiedEmail(true);
+    toast.success(`Copied ${applyAction.email}`);
+    setTimeout(() => setCopiedEmail(false), 2000);
   };
 
   const handleCopyLink = () => {
@@ -481,17 +457,6 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         </div>
 
         {/* Description & Requirements (Markdown-rendered, lazy-hydrated on demand) */}
-        {(() => {
-          const cachedEntry = hydratedDetail?.id === job.id ? hydratedDetail : jobDetailCache.get(job.id);
-          const resolvedDescription = job.description || cachedEntry?.description || null;
-          const resolvedRequirements = job.requirements || cachedEntry?.requirements || null;
-          const isHydrating =
-            typeof window !== 'undefined' &&
-            Boolean(job.id) &&
-            !resolvedDescription &&
-            !resolvedRequirements &&
-            !cachedEntry;
-          return (
         <div className="flex flex-col gap-8 text-[15.5px] text-[var(--ink)] leading-[1.72]">
           {resolvedDescription && (
             <div className="flex flex-col gap-3">
@@ -814,8 +779,6 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </div>
           </div>
         </div>
-          );
-        })()}
         </div>
       </div>
 
@@ -829,19 +792,51 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           className={
             isOverlay
               ? 'flex flex-col gap-2.5'
-              : 'max-w-[660px] mx-auto w-full flex items-center gap-2.5'
+              : 'max-w-[660px] mx-auto w-full flex flex-wrap items-center gap-2.5'
           }
         >
-          <Button
-            onClick={handleOpenPosting}
-            className={`pressable group ${
-              isOverlay ? 'w-full h-11' : 'h-10 px-5 shrink-0'
-            } rounded-md font-semibold text-[14px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out hover:opacity-95 cursor-pointer`}
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
-          >
-            <span>Open employer listing</span>
-            <ExternalLink className="external-arrow size-4 ml-2" aria-hidden="true" />
-          </Button>
+          <div className={isOverlay ? 'flex items-center gap-2' : 'flex items-center gap-2 shrink-0'}>
+            <Button
+              onClick={handlePrimaryApply}
+              disabled={waitForApplyHydration}
+              className={`pressable group ${
+                isOverlay ? 'flex-1 h-11' : 'h-10 px-5 shrink-0'
+              } rounded-md font-semibold text-[14px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out hover:opacity-95 cursor-pointer disabled:opacity-65 disabled:cursor-wait`}
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
+            >
+              {waitForApplyHydration ? (
+                <span>Loading apply details...</span>
+              ) : applyAction.kind === 'email' ? (
+                <>
+                  <Mail className="size-4 mr-2" aria-hidden="true" />
+                  <span>{applyAction.label}</span>
+                </>
+              ) : (
+                <>
+                  <span>{applyAction.label}</span>
+                  <ExternalLink className="external-arrow size-4 ml-2" aria-hidden="true" />
+                </>
+              )}
+            </Button>
+
+            {!waitForApplyHydration && applyAction.kind === 'email' && (
+              <Button
+                variant="outline"
+                onClick={handleCopyEmail}
+                className={`pressable ${
+                  isOverlay ? 'h-11' : 'h-10'
+                } px-3.5 rounded-md border border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] text-[13.5px] font-medium transition-[background-color,border-color,transform] duration-140 ease-out cursor-pointer shrink-0`}
+                title={`Copy ${applyAction.email}`}
+              >
+                {copiedEmail ? (
+                  <Check className="size-4 mr-1.5 text-[var(--neon-text)]" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-4 mr-1.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                )}
+                <span>Copy email</span>
+              </Button>
+            )}
+          </div>
 
           <div className={isOverlay ? 'flex items-center gap-2' : 'flex items-center gap-2 ml-auto'}>
             {onToggleSave && (

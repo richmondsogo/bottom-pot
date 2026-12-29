@@ -264,13 +264,30 @@ class WorkdayClient:
         cxs_status: int | None = None
         cxs_err: str | None = None
 
-        # 1. Primary path: Workday CXS JSON endpoint
+        # 1. Primary path: Workday CXS JSON endpoint (retry slug-only once if location_segment 404s)
         cxs_resp, cxs_exc, cxs_attempts = await self._get_with_short_retry(
             wd_parts.cxs_url,
             client,
             accept="application/json",
         )
         total_attempts += cxs_attempts
+
+        if (
+            cxs_exc is None
+            and cxs_resp is not None
+            and cxs_resp.status_code == 404
+            and wd_parts.location_segment
+        ):
+            slug_only_cxs = (
+                f"https://{wd_parts.netloc}/wday/cxs/"
+                f"{wd_parts.tenant_raw}/{wd_parts.site_id}/job/{wd_parts.job_slug}"
+            )
+            cxs_resp, cxs_exc, retry_attempts = await self._get_with_short_retry(
+                slug_only_cxs,
+                client,
+                accept="application/json",
+            )
+            total_attempts += retry_attempts
 
         if cxs_exc is not None:
             cxs_outcome = map_status_or_exception_to_outcome(exception=cxs_exc)
