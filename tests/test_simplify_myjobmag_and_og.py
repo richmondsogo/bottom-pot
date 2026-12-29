@@ -797,3 +797,196 @@ def test_workday_cxs_location_jsonld_markdown_and_microsoft_star_bullets_salary(
     assert isinstance(ms_jobs[0].salary, JobSalary)
     assert ms_jobs[0].salary.minimum == 85400 and ms_jobs[0].salary.maximum == 168100
     assert ms_jobs[0].salary.currency == "USD" and ms_jobs[0].salary.period == "year"
+
+
+def test_fetch_public_https_response_and_workday_cxs_handle_gzip_headers() -> None:
+    import gzip
+
+    from src.ats.ats_url_parser import parse_ats_url
+    from src.ats.clients.workday import WorkdayClient
+    from src.safety.url_safety import fetch_public_https_response
+
+    cxs_payload = {
+        "jobPostingInfo": {
+            "title": "Mortgage Servicing Analytics Intern",
+            "location": "Amherst, NY",
+            "jobDescription": (
+                "<p>Join our campus analytics program working on real banking datasets.</p>"
+                "<h3>Responsibilities</h3>"
+                "<ul><li>Build SQL and Python reporting pipelines</li><li>Present findings to leaders</li></ul>"
+            ),
+            "timeType": "Full time",
+            "postedOn": "Posted Today",
+        }
+    }
+    compressed = gzip.compress(json.dumps(cxs_payload).encode("utf-8"))
+
+    def _gzip_handler(request: httpx.Request) -> httpx.Response:
+        # Mirror Cloudflare/Workday sending content-encoding: gzip + chunked framing
+        return httpx.Response(
+            200,
+            content=compressed,
+            headers={
+                "content-type": "application/json",
+                "content-encoding": "gzip",
+                "transfer-encoding": "chunked",
+            },
+            request=request,
+        )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_gzip_handler)) as client:
+            resp = await fetch_public_https_response(
+                client,
+                "https://mtb.wd5.myworkdayjobs.com/wday/cxs/mtb/Campus/job/Amherst-NY/Intern_R92326",
+            )
+            assert resp.status_code == 200
+            assert "content-encoding" not in {k.lower() for k in resp.headers}
+            assert "transfer-encoding" not in {k.lower() for k in resp.headers}
+            assert resp.json()["jobPostingInfo"]["title"] == "Mortgage Servicing Analytics Intern"
+
+            parsed = parse_ats_url(
+                "https://mtb.wd5.myworkdayjobs.com/Campus/job/Amherst-NY/Intern_R92326"
+            )
+            assert parsed is not None
+            res = await WorkdayClient().fetch_raw_result(parsed, client)
+            assert res.raw is not None
+            assert res.status_code == 200
+            assert "<li>Build SQL and Python reporting pipelines</li>" in (res.raw.raw_description or "")
+
+    asyncio.run(_run())
+
+
+def test_extract_salary_connectors_and_abbreviation_additive_guards() -> None:
+    from src.discovery.universal_connectors import GenericRssConnector, RssFeedConfig
+    from src.extraction.salary_parser import extract_salary
+
+    # 1) Single U.S. range with abbreviation dot parses cleanly
+    ms_single = (
+        "The typical base pay range for this role across the U.S. is USD $85,400 - $168,100 per year."
+    )
+    sal_single = extract_salary("simplifyjobs", {}, description=ms_single, location_hint="Redmond, WA")
+    assert sal_single is not None
+    assert (sal_single.minimum, sal_single.maximum, sal_single.currency, sal_single.period) == (
+        85400,
+        168100,
+        "USD",
+        "year",
+    )
+
+    # 2) Microsoft 2-tier U.S. + SF/NYC stays None rather than mislabeling SF/NYC pay for Redmond
+    ms_dual = (
+        "The typical base pay range for this role across the U.S. is USD $85,400 - $168,100 per year. "
+        "There is a different range applicable to specific work locations, within the San Francisco Bay area "
+        "and New York City metropolitan area, and the base pay range for this role in those locations is "
+        "USD $111,100 - $183,700 per year."
+    )
+    assert extract_salary("simplifyjobs", {}, description=ms_dual, location_hint="Redmond, WA") is None
+
+    # 3) Bonus/OTE negative guards remain strict
+    assert extract_salary("simplifyjobs", {}, description="Sign-on bonus: $15,000") is None
+    assert (
+        extract_salary("simplifyjobs", {}, description="Compensation: $150,000 OTE including bonus")
+        is None
+    )
+
+    # 4) SimplifyJobs connector extracts labelled base pay even with years of experience, 401(k), bonus & equity
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    sj_html = (
+        "<html><head><script type=\"application/ld+json\">"
+        + json.dumps(
+            {
+                "@context": "https://schema.org",
+                "@type": "JobPosting",
+                "title": "Software Engineer",
+                "hiringOrganization": {"name": "BetaCorp"},
+                "description": (
+                    "Requirements: 2+ years of experience in Python and distributed systems. "
+                    "Comprehensive benefits including 401(k) matching. "
+                    "The annual base salary range for this position is $120,000 - $155,000 plus annual bonus and equity."
+                ),
+            }
+        )
+        + "</script></head><body></body></html>"
+    )
+
+    def _sj_handler(request: httpx.Request) -> httpx.Response:
+        if "listings.json" in str(request.url):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "company_name": "BetaCorp",
+                        "title": "Software Engineer",
+                        "url": "https://betacorp.example/jobs/swe-1",
+                        "locations": ["San Francisco, CA"],
+                        "date_posted": now_ts,
+                        "active": True,
+                        "is_visible": True,
+                        "sponsorship": "Other",
+                    }
+                ],
+            )
+        return httpx.Response(200, text=sj_html)
+
+    sj_jobs = asyncio.run(
+        SimplifyJobsConnector(
+            SimplifyJobsConfig(
+                source_id="simplify_new_grad",
+                listings_json_url=dict(DEFAULT_SIMPLIFY_FEEDS)["simplify_new_grad"],
+                max_items_per_run=5,
+                hydrate_detail=True,
+            ),
+            transport=httpx.MockTransport(_sj_handler),
+        ).fetch_jobs()
+    )
+    assert len(sj_jobs) == 1
+    assert isinstance(sj_jobs[0].salary, JobSalary)
+    assert (sj_jobs[0].salary.minimum, sj_jobs[0].salary.maximum, sj_jobs[0].salary.currency) == (
+        120000,
+        155000,
+        "USD",
+    )
+
+    # 5) GenericRssConnector (myjobmag) extracts bare Naira salary even with years of experience & bonus text
+    mjm_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>MyJobMag</title>
+      <item>
+        <title>Senior Accountant at Zenith Foods</title>
+        <link>https://www.myjobmag.com/jobs/senior-accountant-at-zenith-foods</link>
+        <description>Accounting role in Lagos.</description>
+      </item>
+    </channel></rss>"""
+    mjm_detail = """<html><body><ul class="read-body"><li id="printable" class="job-description">
+      <h2>Job Description</h2>
+      <p>We are looking for a Senior Accountant with 5+ years of experience in financial reporting across Nigeria.</p>
+      <p>Salary: N250,000 - N350,000 / month.</p>
+      <p>Bonus and pension included. Send applications early to join our growing Lagos finance department.</p>
+    </li></ul></body></html>"""
+
+    def _mjm_handler(request: httpx.Request) -> httpx.Response:
+        if "jobsxml.xml" in str(request.url):
+            return httpx.Response(200, text=mjm_rss)
+        return httpx.Response(200, text=mjm_detail)
+
+    mjm_jobs = asyncio.run(
+        GenericRssConnector(
+            RssFeedConfig(
+                source_id="myjobmag_ng",
+                feed_url="https://www.myjobmag.com/jobsxml.xml",
+                provider_name="myjobmag",
+                default_country="Nigeria",
+                hydrate_detail=True,
+                max_items_per_run=5,
+            ),
+            transport=httpx.MockTransport(_mjm_handler),
+        ).fetch_jobs()
+    )
+    assert len(mjm_jobs) == 1
+    assert isinstance(mjm_jobs[0].salary, JobSalary)
+    assert (
+        mjm_jobs[0].salary.minimum,
+        mjm_jobs[0].salary.maximum,
+        mjm_jobs[0].salary.currency,
+        mjm_jobs[0].salary.period,
+    ) == (250000, 350000, "NGN", "month")

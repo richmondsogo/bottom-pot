@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import re
 from dataclasses import dataclass
@@ -439,6 +440,8 @@ def _extract_ats_probe_items(
         for row in payload.get("jobs") or []:
             if not isinstance(row, dict):
                 continue
+            if org_name is None:
+                org_name = str(row.get("company_name") or "").strip() or None
             url = safe_http_url(str(row.get("absolute_url") or ""))
             title = str(row.get("title") or "").strip()
             if title and url:
@@ -505,6 +508,84 @@ def _extract_ats_probe_items(
     return org_name, items
 
 
+_BOARD_TITLE_PREFIX_RE = re.compile(
+    r"^(?:jobs|careers|open\s+roles|work|hiring)\s+at\s+", re.IGNORECASE
+)
+_BOARD_TITLE_SUFFIX_RE = re.compile(
+    r"\s+(?:jobs|careers|open\s+roles|job\s+board|hiring)$", re.IGNORECASE
+)
+_BOARD_TITLE_GENERIC: frozenset[str] = frozenset({
+    "jobs", "careers", "open roles", "job board", "hiring", "home",
+})
+
+
+def _clean_board_page_title(raw_title: str | None) -> str | None:
+    """Strip common ATS boilerplate from a board page ``<title>`` or ``og:title``."""
+    if not raw_title:
+        return None
+    text = re.sub(r"\s+", " ", html.unescape(raw_title)).strip()
+    if not text:
+        return None
+    for part in re.split(r"\s+[|\-–—]\s+", text):
+        cand = part.strip()
+        cand = _BOARD_TITLE_PREFIX_RE.sub("", cand).strip()
+        cand = _BOARD_TITLE_SUFFIX_RE.sub("", cand).strip()
+        if cand and cand.lower() not in _BOARD_TITLE_GENERIC:
+            return cand
+    return None
+
+
+async def _fetch_board_org_name(
+    client: httpx.AsyncClient, provider: str, token: str
+) -> str | None:
+    """Fetch board metadata org name ONLY after an HTTP 200 slug hit with non-empty postings."""
+    try:
+        if provider == "greenhouse":
+            status, body, _, _ = await fetch_public_https_bytes(
+                client,
+                f"https://boards-api.greenhouse.io/v1/boards/{token}",
+                timeout=6.0,
+                max_bytes=256 * 1024,
+            )
+            if status != 200 or not body:
+                return None
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+            if isinstance(payload, dict):
+                return str(payload.get("name") or "").strip() or None
+            return None
+        if provider == "ashby":
+            page_url = f"https://jobs.ashbyhq.com/{token}"
+        elif provider == "pinpointhq":
+            page_url = f"https://{token}.pinpointhq.com/"
+        else:
+            return None
+        status, body, _, _ = await fetch_public_https_bytes(
+            client, page_url, timeout=6.0, max_bytes=512 * 1024
+        )
+        if status != 200 or not body:
+            return None
+        text = body.decode("utf-8", errors="replace")
+        og = re.search(
+            r'property=["\']og:title["\'][^>]*content=["\']([^"\']+)["\']',
+            text,
+            re.IGNORECASE,
+        ) or re.search(
+            r'content=["\']([^"\']+)["\'][^>]*property=["\']og:title["\']',
+            text,
+            re.IGNORECASE,
+        )
+        if og:
+            cleaned = _clean_board_page_title(og.group(1))
+            if cleaned:
+                return cleaned
+        tm = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
+        if tm:
+            return _clean_board_page_title(tm.group(1))
+    except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError, OSError):
+        return None
+    return None
+
+
 @dataclass(frozen=True)
 class ResolvedAtsBoard:
     provider: str
@@ -514,15 +595,52 @@ class ResolvedAtsBoard:
     matched_by: str
 
 
+_MATCH_PRIORITY: dict[str, int] = {
+    "title": 0,
+    "known_board": 1,
+    "org_name": 1,
+    "compound_slug": 2,
+}
+
+
 async def resolve_company_direct_ats(
     client: httpx.AsyncClient,
     company_name: str,
     company_slug: str,
     himalayas_titles: list[str],
     *,
+    known_board: tuple[str, str] | None = None,
     concurrency: int = 12,
 ) -> ResolvedAtsBoard | None:
-    """Probe 7 zero-auth ATS APIs and accept ONLY verified title- or word-boundary org matches."""
+    """Probe verified known board first, then 7 zero-auth ATS APIs with strict anti-collision guards."""
+    endpoint_map = dict(_ATS_PROBE_ENDPOINTS)
+    if known_board:
+        kb_prov, kb_tok = known_board
+        builder = endpoint_map.get(kb_prov)
+        if builder is not None and kb_tok:
+            try:
+                status, body, _, _ = await fetch_public_https_bytes(
+                    client, builder(kb_tok), timeout=8.0, max_bytes=4 * 1024 * 1024
+                )
+                if status == 200 and body:
+                    payload = json.loads(body.decode("utf-8", errors="replace"))
+                    org_name, postings = _extract_ats_probe_items(kb_prov, kb_tok, payload)
+                    if postings:
+                        has_title = any(
+                            _titles_match(ht, p["title"])
+                            for ht in himalayas_titles
+                            for p in postings
+                        )
+                        return ResolvedAtsBoard(
+                            kb_prov,
+                            kb_tok,
+                            org_name or company_name,
+                            postings,
+                            "title" if has_title else "known_board",
+                        )
+            except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError, OSError):
+                pass
+
     variants = slug_variants(company_slug)
     if not variants:
         return None
@@ -548,9 +666,22 @@ async def resolve_company_direct_ats(
             if any(_titles_match(ht, p["title"]) for ht in himalayas_titles for p in postings):
                 hits.append(ResolvedAtsBoard(prov, token, org_name, postings, "title"))
                 return
-            # 2) Secondary verification: strict word-boundary org name match (e.g. "mini o" != "minio").
+            # 2) Enrich missing org name on HTTP 200 slug hit (Greenhouse /v1/boards, Ashby/Pinpoint HTML title).
+            if org_name is None and prov in ("greenhouse", "ashby", "pinpointhq"):
+                org_name = await _fetch_board_org_name(client, prov, token)
+            # 3) Secondary verification: strict word-boundary org name match (e.g. "mini o" != "minio").
             if target_norm and org_name and _norm_company_name(org_name) == target_norm:
                 hits.append(ResolvedAtsBoard(prov, token, org_name, postings, "org_name"))
+                return
+            # 4) Lever omits org name from JSON and `/` may 404; require exact multi-word compound slug (>=10 chars).
+            if (
+                prov == "lever"
+                and org_name is None
+                and len(target_norm.split()) >= 2
+                and len(token) >= 10
+                and token == target_norm.replace(" ", "")
+            ):
+                hits.append(ResolvedAtsBoard(prov, token, None, postings, "compound_slug"))
 
     await asyncio.gather(
         *(
@@ -561,8 +692,7 @@ async def resolve_company_direct_ats(
     )
     if not hits:
         return None
-    # Prefer title-verified matches over org-name-only matches, then richest active board.
-    hits.sort(key=lambda h: (0 if h.matched_by == "title" else 1, -len(h.postings)))
+    hits.sort(key=lambda h: (_MATCH_PRIORITY.get(h.matched_by, 9), -len(h.postings)))
     return hits[0]
 
 
@@ -590,7 +720,12 @@ class HimalayasConnector:
         self.last_stats: dict[str, int] = {}
         self.discovered_board_candidates: list[BoardCandidateInput] = []
 
-    async def fetch_jobs(self, *, known_urls: set[str] | None = None) -> list[JobListing]:
+    async def fetch_jobs(
+        self,
+        *,
+        known_urls: set[str] | None = None,
+        known_boards: dict[str, tuple[str, str]] | None = None,
+    ) -> list[JobListing]:
         if not self.config.enabled:
             return []
         self.discovered_board_candidates = []
@@ -686,6 +821,7 @@ class HimalayasConnector:
                     sample_job.company,
                     co_key,
                     [j.title for j in remaining_entries],
+                    known_board=(known_boards or {}).get(_norm_company_name(sample_job.company)),
                 )
                 if board is None:
                     stats["proxy_skipped"] += len(remaining_entries)

@@ -805,7 +805,7 @@ def extract_salary(
     if description:
         clean_desc = re.sub(r"\[([^\]]*)\]\([^)\s]*\)", r"\1", description)
         label_regex = re.compile(
-            rf"(?:^|\b)(?:(?:the\s+)?(?:annual\s+base\s+pay|base\s+pay|pay)\s+for\s+this\s+(?:position|role|job)|annual\s+(?:base\s+)?salary|starting\s+base\s+salary|base\s+salary(?:\s+range)?|salary(?:\s+compensation)?|compensation|pay\s*range|base\s*pay|pay(?=[*_\s]*:))[*_]*(?:\.(?=[*_]*\s)\s*|\s*(?:(?:[^\n\r:.]*?(?::|\bis\b))|(?:[^\n\r:.]{{0,80}}?(?=[*_]*\s*(?:{_CURR_SYMBOLS})))))\s*[*_\s]*(?P<cand>(?:[^\n\r<.]|\.(?=\d))+)",
+            rf"(?:^|\b)(?:(?:the\s+)?(?:annual\s+base\s+pay|base\s+pay|pay)\s+for\s+this\s+(?:position|role|job)|annual\s+(?:base\s+)?salary|starting\s+base\s+salary|base\s+salary(?:\s+range)?|salary(?:\s+compensation)?|compensation|pay\s*range|base\s*pay|pay(?=[*_\s]*:))[*_]*(?:\.(?=[*_]*\s)\s*|\s*(?:(?:(?:[^\n\r:.]|(?<=[A-Z])\.(?=[A-Z]|\s+is\b))*?(?::|\bis\b))|(?:[^\n\r:.]{{0,80}}?(?=[*_]*\s*(?:{_CURR_SYMBOLS})))))\s*[*_\s]*(?P<cand>(?:[^\n\r<.]|\.(?=\d))+)",
             re.IGNORECASE,
         )
         candidates: list[tuple[str, str | None]] = []
@@ -847,6 +847,18 @@ def extract_salary(
 
         saw_conflicting_candidate = False
         for cand_text, hinted_period in candidates:
+            # Strip trailing additive clauses (e.g. "$120k - $155k plus annual bonus and equity")
+            # only on labelled base-pay candidates when the prefix already holds a salary match.
+            additive_split = re.split(
+                r"(?:\s*,\s*|\s+)(?:plus|in\s+addition\s+to)\b",
+                cand_text,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )
+            if len(additive_split) == 2 and (
+                _RANGE_REGEX.search(additive_split[0]) or _SINGLE_REGEX.search(additive_split[0])
+            ):
+                cand_text = additive_split[0].strip(" \t,;*_-")
             range_hits = list(_RANGE_REGEX.finditer(cand_text))
             text_sal = parse_text_salary(
                 cand_text,
