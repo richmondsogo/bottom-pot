@@ -228,7 +228,11 @@ async def run_global_feeds_sync(
             )
             stats["stapply_bulk_lane_ingested"] += count
             stats["stapply_bulk_batches"] = len(plan.bulk_batches)
+            stats["stapply_shards_loaded"] = plan.shards_loaded
+            stats["stapply_shards_skipped"] = plan.shards_skipped
+            stats["stapply_scanned"] = plan.total_scanned
         except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
+            logger.warning(f"[global-feeds] stapply failed: {type(exc).__name__}: {exc}")
             stats["errors"].append(f"stapply:{type(exc).__name__}")
 
     # 4) Stage 4c: Config-driven Generic RSS & Generic Sitemap+JSON-LD feeds

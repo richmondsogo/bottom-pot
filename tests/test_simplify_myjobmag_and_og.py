@@ -24,6 +24,7 @@ from src.discovery.stapply_parquet_connector import (
     DEFAULT_STAPPLY_MANIFEST_URL,
     StapplyCohortConfig,
     StapplyParquetConnector,
+    filter_and_plan_stapply_cohort,
 )
 from src.extraction.field_normalizer import (
     format_myjobmag_markdown,
@@ -151,6 +152,111 @@ def test_stapply_v1_manifest_shards_filters_and_mapping() -> None:
     assert isinstance(job.salary, JobSalary)
     assert job.salary.minimum == 80000 and job.salary.currency == "USD"
     assert job.category == "engineering"
+
+
+def test_stapply_coerces_float_salaries_nan_swap_and_string_bools() -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    long_desc = (
+        "Design, build, and maintain reliable distributed backend services across global teams "
+        "using Python, PostgreSQL, and modern cloud infrastructure with strong testing habits."
+    )
+    rows = [
+        # Fractional hourly floats + blank salary_period -> rounded ints & period=None (never "year")
+        {
+            "title": "Support Specialist",
+            "company": "AlphaCo",
+            "ats_type": "pinpoint",
+            "apply_url": "https://alpha.pinpointhq.com/en/postings/1",
+            "location": "Remote",
+            "is_remote": "true",
+            "is_stale": "false",
+            "salary_min": 20.75,
+            "salary_max": 23.5,
+            "salary_currency": "usd",
+            "salary_period": "",
+            "description": long_desc,
+            "posted_at": now_iso,
+        },
+        # NaN salary values -> cleanly None without ValidationError
+        {
+            "title": "Platform Engineer",
+            "company": "BetaCo",
+            "ats_type": "pinpoint",
+            "apply_url": "https://beta.pinpointhq.com/en/postings/2",
+            "location": "Remote",
+            "is_remote": True,
+            "is_stale": "false",
+            "salary_min": float("nan"),
+            "salary_max": float("inf"),
+            "salary_currency": "USD",
+            "salary_period": "year",
+            "description": long_desc,
+            "posted_at": now_iso,
+        },
+        # Inverted min > max float salaries -> swapped and rounded
+        {
+            "title": "Staff Backend Engineer",
+            "company": "GammaCo",
+            "ats_type": "lever",
+            "apply_url": "https://jobs.lever.co/gamma/3",
+            "location": "Remote",
+            "is_remote": True,
+            "is_stale": False,
+            "salary_min": 120000.4,
+            "salary_max": 90000.2,
+            "salary_currency": "USD",
+            "salary_period": "annual",
+            "description": long_desc,
+            "posted_at": now_iso,
+        },
+        # String "false" for is_remote on US onsite -> MUST be dropped under remote_or_africa_only
+        {
+            "title": "Warehouse Clerk",
+            "company": "DeltaCo",
+            "ats_type": "pinpoint",
+            "apply_url": "https://delta.pinpointhq.com/en/postings/4",
+            "location": "Dallas, TX",
+            "country_iso": "US",
+            "is_remote": "false",
+            "workplace_type": "onsite",
+            "is_stale": "false",
+            "description": long_desc,
+            "posted_at": now_iso,
+        },
+        # String "true" for is_stale -> MUST be dropped
+        {
+            "title": "Old Remote Engineer",
+            "company": "EpsilonCo",
+            "ats_type": "pinpoint",
+            "apply_url": "https://epsilon.pinpointhq.com/en/postings/5",
+            "location": "Remote",
+            "is_remote": "true",
+            "is_stale": "true",
+            "description": long_desc,
+            "posted_at": now_iso,
+        },
+    ]
+    cfg = StapplyCohortConfig(
+        max_jobs_per_run=50,
+        max_per_company=4,
+        remote_or_africa_only=True,
+    )
+    plan = filter_and_plan_stapply_cohort(rows, config=cfg)
+    assert len(plan.net_new_jobs) == 3
+    by_company = {j.company: j for j in plan.net_new_jobs}
+    assert set(by_company) == {"AlphaCo", "BetaCo", "GammaCo"}
+
+    sal_a = by_company["AlphaCo"].salary
+    assert isinstance(sal_a, JobSalary)
+    assert sal_a.minimum == 21 and sal_a.maximum == 24
+    assert sal_a.currency == "USD" and sal_a.period is None
+
+    assert by_company["BetaCo"].salary is None
+
+    sal_g = by_company["GammaCo"].salary
+    assert isinstance(sal_g, JobSalary)
+    assert sal_g.minimum == 90000 and sal_g.maximum == 120000
+    assert sal_g.currency == "USD" and sal_g.period == "year"
 
 
 def test_simplify_2027_feed_and_retries_transient_503(monkeypatch) -> None:
