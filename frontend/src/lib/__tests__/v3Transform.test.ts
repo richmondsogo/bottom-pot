@@ -6,6 +6,7 @@ import { ALL_PLATFORMS, DEFAULT_POST_AGE, NIGERIAN_PLATFORM_IDS } from '../const
 import { evaluateEligibilityForCountry, formatApplicantStatusLabel } from '../eligibility';
 import { filterJobs } from '../filter';
 import { formatJobType, formatWorkModelLabel, hasSalary, normalizeJob } from '../normalize';
+import { resolveRoute, routeToPath } from '../router';
 import {
   buildShareableSearchUrl,
   hasExplicitUrlQuery,
@@ -90,6 +91,15 @@ describe('Bottom Pot v3 frontend transformation invariants', () => {
     });
     expect(hasExplicitUrlQuery({ applicantCountry: 'NG' })).toBe(false);
     expect(resolveInitialSearchParams(null, staleStored)).toEqual(staleStored);
+  });
+
+  it('routes unknown paths to not_found instead of defaulting to home', () => {
+    expect(resolveRoute('/does-not-exist')).toBe('not_found');
+    expect(resolveRoute('/bad/nested', '?q=engineer')).toBe('not_found');
+    expect(resolveRoute('/')).toBe('home');
+    expect(resolveRoute('/', '?q=engineer')).toBe('search');
+    expect(resolveRoute('/app')).toBe('search');
+    expect(routeToPath('not_found')).toBe('/404');
   });
 
   it('Bug #8: formats employment types and On-site label cleanly, hides undisclosed salary', () => {

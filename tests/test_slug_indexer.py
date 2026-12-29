@@ -157,6 +157,21 @@ def test_real_data_catches_roundup_titles_sidebar_chrome_and_design_engineer() -
     assert classify_category("Product Designer") == "design"
 
 
+def test_unknown_routes_return_real_http_404() -> None:
+    from fastapi.testclient import TestClient
+
+    from src.api.main import app
+
+    client = TestClient(app)
+    html_res = client.get("/does-not-exist", headers={"Accept": "text/html"})
+    assert html_res.status_code == 404
+    assert "noindex, nofollow" in html_res.headers.get("x-robots-tag", "")
+
+    api_res = client.get("/api/does-not-exist")
+    assert api_res.status_code == 404
+    assert api_res.json().get("detail") == "Not Found"
+
+
 def test_interleave_candidates_prevents_provider_starvation_and_tracks_jobs_ingested() -> None:
     cands = [
         SlugCandidate("greenhouse", "gh1", "common_crawl"),

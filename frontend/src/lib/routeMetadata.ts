@@ -113,6 +113,15 @@ export const ROUTE_METADATA: Record<AppRoute, RouteMetadataEntry> = {
     includeInSitemap: false,
     omitCanonical: true,
   },
+  not_found: {
+    route: 'not_found',
+    path: '/404',
+    title: 'Page not found · Bottom Pot',
+    description: 'The page you are looking for could not be found on Bottom Pot.',
+    robots: 'noindex,nofollow',
+    includeInSitemap: false,
+    omitCanonical: true,
+  },
 };
 
 export const PRERENDERED_SUBROUTES: Array<{ slug: string; route: AppRoute }> = [

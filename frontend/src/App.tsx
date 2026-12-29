@@ -58,6 +58,7 @@ const ChangelogPage = lazy(() => import('./pages/ChangelogPage').then((m) => ({ 
 const TakedownPage = lazy(() => import('./pages/TakedownPage').then((m) => ({ default: m.TakedownPage })));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
 const TermsPage = lazy(() => import('./pages/TermsPage').then((m) => ({ default: m.TermsPage })));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })));
 const Workspace = lazy(() => import('./components/Workspace').then((m) => ({ default: m.Workspace })));
 const AdminLogin = lazy(() => import('./components/AdminLogin').then((m) => ({ default: m.AdminLogin })));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
@@ -80,6 +81,7 @@ const PUBLIC_ROUTES = new Set([
   'takedown',
   'privacy',
   'terms',
+  'not_found',
 ]);
 
 function normalizeStoredPlatforms(stored: string[] | null): string[] {
@@ -735,6 +737,9 @@ export function App() {
             {route === 'takedown' && <TakedownPage onNavigate={navigateTo} />}
             {route === 'privacy' && <PrivacyPage onNavigate={navigateTo} />}
             {route === 'terms' && <TermsPage onNavigate={navigateTo} />}
+            {route === 'not_found' && (
+              <NotFoundPage onNavigate={navigateTo} onStartNewSearch={handleStartNewSearch} />
+            )}
           </Suspense>
         </main>
 

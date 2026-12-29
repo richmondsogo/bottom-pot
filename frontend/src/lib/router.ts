@@ -9,7 +9,8 @@ export type AppRoute =
   | 'takedown'
   | 'privacy'
   | 'terms'
-  | 'admin';
+  | 'admin'
+  | 'not_found';
 
 const WORKSPACE_ENTRY_PARAMS = new Set(['view', 'mock', 'q', 'role', 'k', 'saved']);
 
@@ -26,18 +27,21 @@ export function resolveRoute(pathname: string, search = ''): AppRoute {
   if (cleanPath === '/terms') return 'terms';
   if (cleanPath === '/app' || cleanPath === '/search') return 'search';
 
-  if (search) {
-    const params = new URLSearchParams(search);
-    for (const key of WORKSPACE_ENTRY_PARAMS) {
-      const val = params.get(key);
-      if (key === 'mock' && val !== null) return 'search';
-      if (key === 'view' && (val === 'workspace' || val === 'search' || val === 'app')) return 'search';
-      if (key === 'saved' && val === '1') return 'search';
-      if ((key === 'q' || key === 'role' || key === 'k') && val) return 'search';
+  if (cleanPath === '/') {
+    if (search) {
+      const params = new URLSearchParams(search);
+      for (const key of WORKSPACE_ENTRY_PARAMS) {
+        const val = params.get(key);
+        if (key === 'mock' && val !== null) return 'search';
+        if (key === 'view' && (val === 'workspace' || val === 'search' || val === 'app')) return 'search';
+        if (key === 'saved' && val === '1') return 'search';
+        if ((key === 'q' || key === 'role' || key === 'k') && val) return 'search';
+      }
     }
+    return 'home';
   }
 
-  return 'home';
+  return 'not_found';
 }
 
 export function routeToPath(route: AppRoute): string {
@@ -62,6 +66,8 @@ export function routeToPath(route: AppRoute): string {
       return '/terms';
     case 'admin':
       return '/admin';
+    case 'not_found':
+      return '/404';
     case 'home':
     default:
       return '/';

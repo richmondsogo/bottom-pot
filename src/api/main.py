@@ -10,11 +10,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.api.admin_routes import router as admin_ops_router
 from src.api.crawler_seo import extract_request_host, is_ai_crawler, is_vercel_app_host
@@ -118,6 +119,40 @@ def _safe_rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONRe
 app = FastAPI(title="Bottom Pot API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _safe_rate_limit_handler)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _safe_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    path = request.url.path or ""
+    accept = request.headers.get("accept", "").lower()
+    if (
+        exc.status_code == 404
+        and "text/html" in accept
+        and not path.startswith(("/api/", "/assets/"))
+    ):
+        for candidate in (dist_dir / "404.html", dist_dir / "_spa" / "not-found.html"):
+            if candidate.is_file():
+                return HTMLResponse(
+                    content=candidate.read_text(encoding="utf-8"),
+                    status_code=404,
+                    headers={
+                        "X-Robots-Tag": "noindex, nofollow",
+                        "Cache-Control": "no-cache, no-store, must-revalidate",
+                    },
+                )
+        return HTMLResponse(
+            content="<!doctype html><html><head><title>Page not found · Bottom Pot</title></head><body><h1>Page not found</h1><p>This link does not exist on Bottom Pot.</p><a href=\"/\">Back to home</a></body></html>",
+            status_code=404,
+            headers={
+                "X-Robots-Tag": "noindex, nofollow",
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+            },
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
 
 
 @app.exception_handler(RequestValidationError)
