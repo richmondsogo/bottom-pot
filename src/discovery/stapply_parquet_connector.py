@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from typing import Any, Iterable
 
 import httpx
 from loguru import logger
+from pydantic import ValidationError
 
 from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobListing, JobSalary
@@ -28,7 +30,7 @@ from src.extraction.category_classifier import classify_job_category_and_seniori
 from src.extraction.domain_extractor import extract_registrable_domain
 from src.extraction.field_normalizer import is_junk_or_roundup_title
 from src.extraction.llm_eligibility import canonical_apply_url, content_hash_for_job
-from src.extraction.salary_parser import parse_text_salary
+from src.extraction.salary_parser import normalize_currency_code, parse_text_salary
 from src.extraction.work_model import resolve_work_model
 from src.safety.url_safety import (
     UnsafeRedirectError,
@@ -137,11 +139,36 @@ class StapplyIngestPlan:
     shards_skipped: list[str] = field(default_factory=list)
 
 
+def _parse_bool(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no", ""):
+            return False
+        return False
+    if isinstance(raw, (int, float)):
+        return math.isfinite(float(raw)) and float(raw) != 0.0
+    return False
+
+
 def _parse_ts(raw: Any) -> datetime | None:
+    if isinstance(raw, bool):
+        return None
     if isinstance(raw, datetime):
         return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
-    if isinstance(raw, (int, float)) and raw > 0:
-        return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not math.isfinite(val) or val <= 0:
+            return None
+        if val > 1e11:
+            val /= 1000.0
+        try:
+            return datetime.fromtimestamp(val, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
     if isinstance(raw, str) and raw.strip():
         try:
             dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
@@ -162,28 +189,37 @@ def _normalize_work_model(raw_wm: Any, *, is_remote: bool) -> str | None:
     return "remote" if is_remote else None
 
 
+def _coerce_salary_int(raw: Any) -> int | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0:
+        return None
+    return int(round(val))
+
+
 def _parse_stapply_salary(row: dict[str, Any]) -> JobSalary | str | None:
-    smin = row.get("salary_min")
-    smax = row.get("salary_max")
-    cur = str(row.get("salary_currency") or "").strip().upper() or None
+    min_i = _coerce_salary_int(row.get("salary_min"))
+    max_i = _coerce_salary_int(row.get("salary_max"))
+    if min_i is not None and max_i is not None and min_i > max_i:
+        min_i, max_i = max_i, min_i
+    cur = normalize_currency_code(str(row.get("salary_currency") or ""))
     per_raw = str(row.get("salary_period") or "").strip().lower()
-    per = _PERIOD_NORM.get(per_raw, per_raw or "year")
-    try:
-        min_v = float(smin) if smin not in (None, "", 0) else None
-    except (TypeError, ValueError):
-        min_v = None
-    try:
-        max_v = float(smax) if smax not in (None, "", 0) else None
-    except (TypeError, ValueError):
-        max_v = None
-    if cur and (min_v is not None or max_v is not None):
-        return JobSalary(
-            minimum=min_v,
-            maximum=max_v,
-            currency=cur,
-            period=per,
-            source="stapply_structured",
-        )
+    per = _PERIOD_NORM.get(per_raw) if per_raw else None
+    if cur and (min_i is not None or max_i is not None):
+        try:
+            return JobSalary(
+                minimum=min_i,
+                maximum=max_i,
+                currency=cur,
+                period=per,
+                source="stapply_structured",
+            )
+        except ValueError:
+            pass
     summary = str(row.get("salary_summary") or row.get("salary") or "").strip()
     if summary:
         parsed = parse_text_salary(summary)
@@ -262,7 +298,7 @@ def filter_and_plan_stapply_cohort(
         if not isinstance(row, dict):
             continue
         plan.total_scanned += 1
-        if row.get("is_stale") is True:
+        if _parse_bool(row.get("is_stale")):
             plan.filtered_out += 1
             continue
 
@@ -294,7 +330,7 @@ def filter_and_plan_stapply_cohort(
         raw_wp = row.get("workplace_type") or row.get("work_model")
         loc_low = (location or "").lower()
         is_remote = (
-            bool(row.get("is_remote"))
+            _parse_bool(row.get("is_remote"))
             or str(raw_wp or "").strip().lower() in ("remote", "fully_remote", "anywhere")
             or ("remote" in loc_low)
         )
@@ -349,32 +385,37 @@ def filter_and_plan_stapply_cohort(
         )
 
         jid_hash = hashlib.sha256(f"stapply:{canon_url}".encode("utf-8")).hexdigest()[:16]
-        job = JobListing(
-            id=f"stapply:{jid_hash}",
-            title=title,
-            company=company,
-            company_domain=company_domain,
-            location=location,
-            is_remote=is_remote,
-            work_model=work_model,
-            work_model_source=wm_source,
-            work_model_evidence=wm_evidence,
-            work_model_inferred=(wm_source == "location_inferred"),
-            employment_type=employment_type,
-            department=department,
-            category=cat,
-            seniority=sen,
-            salary=_parse_stapply_salary(row),
-            description=desc,
-            apply_url=url,
-            source_url=url,
-            query_used="stapply_cohort",
-            ats_source=prov,
-            posted_at=posted_dt.isoformat() if posted_dt else None,
-            provider=prov,
-            data_source="api",
-            scraped_at=datetime.now(timezone.utc),
-        )
+        try:
+            job = JobListing(
+                id=f"stapply:{jid_hash}",
+                title=title,
+                company=company,
+                company_domain=company_domain,
+                location=location,
+                is_remote=is_remote,
+                work_model=work_model,
+                work_model_source=wm_source,
+                work_model_evidence=wm_evidence,
+                work_model_inferred=(wm_source == "location_inferred"),
+                employment_type=employment_type,
+                department=department,
+                category=cat,
+                seniority=sen,
+                salary=_parse_stapply_salary(row),
+                description=desc,
+                apply_url=url,
+                source_url=url,
+                query_used="stapply_cohort",
+                ats_source=prov,
+                posted_at=posted_dt.isoformat() if posted_dt else None,
+                provider=prov,
+                data_source="api",
+                scraped_at=datetime.now(timezone.utc),
+            )
+        except ValidationError as exc:
+            logger.debug(f"[stapply] skipping invalid row ({title[:40]}): {exc.error_count()} errors")
+            plan.filtered_out += 1
+            continue
         chash = content_hash_for_job(job)
         if chash in seen_hashes:
             plan.deduped_existing += 1
