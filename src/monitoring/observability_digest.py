@@ -269,7 +269,7 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     eligibility_resolved_pct = (
         round((eligibility_resolved_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
     )
-    db_limit_mb = 1024
+    db_limit_mb = 512
     db_size_mb = round(db_size_bytes / (1024 * 1024), 1)
     db_usage_pct = round((db_size_mb / db_limit_mb) * 100.0, 1) if db_limit_mb > 0 else 0.0
     active_supported_boards = sum(boards_by_source.values())

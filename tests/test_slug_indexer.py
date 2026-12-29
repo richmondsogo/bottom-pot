@@ -6,6 +6,9 @@ import json
 from types import SimpleNamespace
 
 from src.discovery.slug_indexer import (
+    SlugCandidate,
+    SlugDiscoveryResult,
+    _interleave_candidates,
     parse_cdx_url_to_slug,
     parse_crtsh_entries,
     score_board_quality,
@@ -152,3 +155,27 @@ def test_real_data_catches_roundup_titles_sidebar_chrome_and_design_engineer() -
     assert classify_category("Principal Data Center Design Engineer") == "engineering"
     assert classify_category("Staff Design Engineer") == "design"
     assert classify_category("Product Designer") == "design"
+
+
+def test_interleave_candidates_prevents_provider_starvation_and_tracks_jobs_ingested() -> None:
+    cands = [
+        SlugCandidate("greenhouse", "gh1", "common_crawl"),
+        SlugCandidate("greenhouse", "gh2", "common_crawl"),
+        SlugCandidate("greenhouse", "gh3", "common_crawl"),
+        SlugCandidate("lever", "lv1", "common_crawl"),
+        SlugCandidate("recruitee", "rc1", "crtsh"),
+        SlugCandidate("pinpointhq", "pp1", "db_harvest"),
+        SlugCandidate("ashby", "ab1", "db_harvest"),
+    ]
+    ordered = _interleave_candidates(cands)
+    # Harvested slugs come first, then external providers are interleaved round-robin
+    assert [(c.ats_provider, c.board_token) for c in ordered[:5]] == [
+        ("pinpointhq", "pp1"),
+        ("ashby", "ab1"),
+        ("greenhouse", "gh1"),
+        ("lever", "lv1"),
+        ("recruitee", "rc1"),
+    ]
+    res = SlugDiscoveryResult(jobs_ingested=42, rejected_persisted=3)
+    assert res.jobs_ingested == 42
+    assert res.rejected_persisted == 3

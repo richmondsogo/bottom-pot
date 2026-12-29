@@ -30,6 +30,8 @@ from loguru import logger
 
 from src.ats.ats_url_parser import is_valid_board_slug, parse_ats_url
 from src.core.exceptions import ResponseTooLargeError, SafetyError
+from src.core.models import JobListing
+from src.core.settings import settings
 from src.extraction.category_classifier import is_tech_or_remote_signal
 from src.extraction.field_normalizer import humanize_slug
 from src.providers.board_adapters import BOARD_ADAPTERS
@@ -38,6 +40,7 @@ from src.safety.url_safety import (
     create_ssrf_safe_async_client,
     fetch_public_https_bytes,
 )
+from src.storage.companies_store import ensure_companies_table, upsert_companies_from_jobs
 from src.storage.company_board_registry import (
     CompanyBoard,
     CompanyBoardRegistry,
@@ -93,13 +96,104 @@ class SlugDiscoveryResult:
     candidates_found: int = 0
     candidates_probed: int = 0
     boards_registered: int = 0
+    jobs_ingested: int = 0
     rejected_empty: int = 0
     rejected_low_signal: int = 0
     rejected_failed: int = 0
+    rejected_persisted: int = 0
     paused_reason: str | None = None
     registered_boards: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     duration_ms: int = 0
+
+
+def _round_robin_by_provider(items: list[SlugCandidate]) -> list[SlugCandidate]:
+    """Interleave candidates across ATS providers so no single engine starves others."""
+    buckets: dict[str, list[SlugCandidate]] = {}
+    order: list[str] = []
+    for item in items:
+        if item.ats_provider not in buckets:
+            buckets[item.ats_provider] = []
+            order.append(item.ats_provider)
+        buckets[item.ats_provider].append(item)
+    out: list[SlugCandidate] = []
+    idx = 0
+    while True:
+        added = False
+        for prov in order:
+            bucket = buckets[prov]
+            if idx < len(bucket):
+                out.append(bucket[idx])
+                added = True
+        if not added:
+            break
+        idx += 1
+    return out
+
+
+def _interleave_candidates(candidates: list[SlugCandidate]) -> list[SlugCandidate]:
+    """Order ``db_harvest`` first, then interleave external sources round-robin by provider."""
+    harvested = [c for c in candidates if c.source == "db_harvest"]
+    external = [c for c in candidates if c.source != "db_harvest"]
+    return _round_robin_by_provider(harvested) + _round_robin_by_provider(external)
+
+
+def _persist_rejected_slugs(
+    registry: CompanyBoardRegistry,
+    rejected: list[SlugCandidate],
+) -> int:
+    """Record permanently dead or mega-bloat slugs so future runs skip re-probing them."""
+    if not rejected:
+        return 0
+    now = time.time()
+    rows: list[tuple[Any, ...]] = []
+    for cand in rejected:
+        board_url = build_canonical_board_url(cand.ats_provider, cand.board_token)
+        if not board_url:
+            continue
+        rows.append(
+            (
+                humanize_slug(cand.board_token) or cand.board_token,
+                cand.board_token,
+                cand.ats_provider,
+                cand.board_token,
+                board_url,
+                f"slug_indexer:{cand.source}",
+                cand.sample_url,
+                now,
+                now,
+                "rejected",
+                "supported",
+                1,
+                0,
+                0,
+            )
+        )
+    if not rows:
+        return 0
+    try:
+        with registry._get_connection() as conn:
+            conn.execute_values(
+                "INSERT INTO company_boards ("
+                "company_name, company_slug, ats_provider, board_token, board_url, "
+                "discovery_source, source_posting_url, first_discovered_at, last_discovered_at, "
+                "verification_status, monitoring_capability, failure_count, polling_priority, active_job_count"
+                ") VALUES %s "
+                "ON CONFLICT(ats_provider, board_token) DO UPDATE SET "
+                "verification_status = CASE "
+                "  WHEN company_boards.verification_status = 'verified' THEN company_boards.verification_status "
+                "  ELSE 'rejected' "
+                "END, "
+                "last_discovered_at = excluded.last_discovered_at",
+                rows,
+            )
+            conn.commit()
+        return len(rows)
+    except SafetyError:
+        raise
+    except DB_ERRORS as exc:
+        logger.debug(f"[slug-indexer] failed persisting rejected slugs: {exc}")
+        return 0
 
 
 def parse_cdx_url_to_slug(provider: str, raw_url: str) -> str | None:
@@ -292,8 +386,8 @@ def harvest_slugs_from_db(
             existing = {(str(p), str(t)) for p, t in existing_rows if p and t}
             url_rows = conn.execute(
                 "SELECT apply_url, source_url FROM monitored_jobs "
-                "WHERE status = 'active' AND (apply_url IS NOT NULL OR source_url IS NOT NULL) "
-                "ORDER BY first_discovered_at DESC LIMIT 2500"
+                "WHERE apply_url IS NOT NULL OR source_url IS NOT NULL "
+                "ORDER BY last_checked_at DESC NULLS LAST LIMIT 4000"
             ).fetchall()
     except SafetyError:
         raise
@@ -412,13 +506,15 @@ async def run_slug_discovery(
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 res.errors.append(f"crtsh:{type(exc).__name__}")
 
-        res.candidates_found = len(candidates)
-        probe_list = candidates[: max(0, int(max_probes))]
+        ordered_candidates = _interleave_candidates(candidates)
+        res.candidates_found = len(ordered_candidates)
+        probe_list = ordered_candidates[: max(0, int(max_probes))]
         sem = asyncio.Semaphore(4)
-        to_register: list[BoardCandidateInput] = []
+        accepted_pairs: list[tuple[BoardCandidateInput, list[JobListing]]] = []
+        permanent_rejects: list[SlugCandidate] = []
 
         async def _probe_one(cand: SlugCandidate) -> None:
-            if len(to_register) >= max_register:
+            if len(accepted_pairs) >= max_register:
                 return
             adapter = BOARD_ADAPTERS.get(cand.ats_provider)
             board_url = build_canonical_board_url(cand.ats_provider, cand.board_token)
@@ -439,7 +535,7 @@ async def run_slug_discovery(
                 monitoring_capability="supported",
             )
             async with sem:
-                if len(to_register) >= max_register:
+                if len(accepted_pairs) >= max_register:
                     return
                 res.candidates_probed += 1
                 try:
@@ -454,6 +550,13 @@ async def run_slug_discovery(
                         res.rejected_empty += 1
                     else:
                         res.rejected_failed += 1
+                        fk = (
+                            check.failure_kind.value
+                            if hasattr(check.failure_kind, "value")
+                            else str(check.failure_kind or "")
+                        ).lower()
+                        if fk in ("not_found", "gone"):
+                            permanent_rejects.append(cand)
                     return
                 accepted, _ratio, reason = score_board_quality(check.listings)
                 if not accepted:
@@ -461,6 +564,8 @@ async def run_slug_discovery(
                         res.rejected_empty += 1
                     else:
                         res.rejected_low_signal += 1
+                        if reason == "mega_non_tech_bloat":
+                            permanent_rejects.append(cand)
                     return
                 comp_name = next(
                     (
@@ -470,29 +575,100 @@ async def run_slug_discovery(
                     ),
                     temp_board.company_name,
                 )
-                to_register.append(
-                    BoardCandidateInput(
-                        ats_provider=cand.ats_provider,
-                        board_token=cand.board_token,
-                        company_name=comp_name,
-                        source_url=cand.sample_url or board_url,
-                        board_url=board_url,
-                        discovery_source=f"slug_indexer:{cand.source}",
-                        verified_active_job_count=len(check.listings),
+                accepted_pairs.append(
+                    (
+                        BoardCandidateInput(
+                            ats_provider=cand.ats_provider,
+                            board_token=cand.board_token,
+                            company_name=comp_name,
+                            source_url=cand.sample_url or board_url,
+                            board_url=board_url,
+                            discovery_source=f"slug_indexer:{cand.source}",
+                            verified_active_job_count=len(check.listings),
+                        ),
+                        list(check.listings),
                     )
                 )
 
         await asyncio.gather(*(_probe_one(c) for c in probe_list))
 
-        if to_register:
+        if accepted_pairs:
+            selected_pairs = accepted_pairs[:max_register]
+            board_inputs = [pair[0] for pair in selected_pairs]
             registered = registry.register_candidates_batch(
-                to_register[:max_register],
+                board_inputs,
                 max_per_request=max_register,
             )
             res.boards_registered = registered
             res.registered_boards = [
-                f"{b.ats_provider}:{b.board_token}" for b in to_register[:registered]
+                f"{b.ats_provider}:{b.board_token}" for b in board_inputs[:registered]
             ]
+
+            # Persist already-fetched listings inline so verified jobs are never thrown away.
+            board_id_map: dict[tuple[str, str], int] = {}
+            try:
+                pair_keys = [(b.ats_provider.lower(), b.board_token.lower()) for b in board_inputs]
+                with registry._get_connection() as conn:
+                    rows = conn.execute(
+                        "SELECT id, LOWER(ats_provider), LOWER(board_token) FROM company_boards "
+                        "WHERE LOWER(ats_provider) = ANY(?)",
+                        (sorted({k[0] for k in pair_keys}),),
+                    ).fetchall()
+                    for bid, prov, tok in rows:
+                        if (str(prov), str(tok)) in set(pair_keys):
+                            board_id_map[(str(prov), str(tok))] = int(bid)
+            except SafetyError:
+                raise
+            except DB_ERRORS as exc:
+                res.errors.append(f"board_id_lookup:{type(exc).__name__}")
+
+            max_per_board = max(0, int(settings.per_board_max_active_jobs))
+            all_ingested: list[JobListing] = []
+            for b_input, listings in selected_pairs:
+                bid = board_id_map.get((b_input.ats_provider.lower(), b_input.board_token.lower()))
+                if bid is None or not listings:
+                    continue
+                capped = list(listings)
+                if max_per_board > 0 and len(capped) > max_per_board:
+                    def _cap_rank(j: JobListing) -> tuple[int, float]:
+                        sig = 1 if is_tech_or_remote_signal(
+                            j.title,
+                            location=j.location,
+                            work_model=j.work_model,
+                            department=j.department,
+                        ) else 0
+                        ts = j.posted_at.timestamp() if j.posted_at else 0.0
+                        return (sig, ts)
+
+                    capped.sort(key=_cap_rank, reverse=True)
+                    capped = capped[:max_per_board]
+                try:
+                    upserted = registry.upsert_monitored_jobs_batch(capped, board_id=bid)
+                    registry.record_check_success(
+                        bid,
+                        active_job_count=len(capped),
+                        interval_seconds=settings.monitoring_board_interval_seconds,
+                    )
+                    res.jobs_ingested += int(upserted or 0)
+                    all_ingested.extend(capped)
+                except SafetyError:
+                    raise
+                except DB_ERRORS as exc:
+                    res.errors.append(f"ingest:{b_input.ats_provider}:{b_input.board_token}:{type(exc).__name__}")
+
+            if all_ingested:
+                try:
+                    with registry._get_connection() as conn:
+                        ensure_companies_table(conn)
+                        upsert_companies_from_jobs(conn, all_ingested)
+                        conn.commit()
+                except SafetyError:
+                    raise
+                except DB_ERRORS as exc:
+                    res.errors.append(f"companies_sync:{type(exc).__name__}")
+
+        if permanent_rejects:
+            res.rejected_persisted = _persist_rejected_slugs(registry, permanent_rejects)
 
     res.duration_ms = int((time.monotonic() - started) * 1000)
     return res

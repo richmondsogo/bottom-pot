@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiUrl } from '../../lib/apiBase';
-import { toSafeExternalUrl } from '../../lib/normalize';
+import { formatWorkModelLabel, toSafeExternalUrl } from '../../lib/normalize';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
@@ -578,7 +578,7 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                           j.company
                         )}
                         {j.location ? ` · ${j.location}` : ''}
-                        {j.category ? ` · ${j.category.replace(/_/g, ' ')}` : ''}
+                        {j.category ? ` · ${CATEGORY_FILTER_LABELS[j.category] ?? j.category.replace(/_/g, ' ')}` : ''}
                         {typeof j.desc_len === 'number' ? ` · ${j.desc_len}c` : ''}
                       </div>
                     </TableCell>
@@ -598,8 +598,8 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                         j.provider
                       )}
                     </TableCell>
-                    <TableCell className="text-[13.5px] capitalize text-[var(--ink-muted)]">
-                      {(j.work_model || 'unstated').replace('_', ' ')}
+                    <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
+                      {formatWorkModelLabel(j.work_model) ?? 'Unstated'}
                     </TableCell>
                     <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
                       {j.eligibility}

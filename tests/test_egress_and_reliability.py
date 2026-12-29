@@ -331,7 +331,7 @@ def test_health_summary_reports_db_size_eligibility_and_ignores_unpolled_zero_jo
     summary = collect_health_summary(reg)
     assert summary["db_size_bytes"] > 0
     assert summary["db_size_mb"] > 0
-    assert summary["db_limit_mb"] == 1024
+    assert summary["db_limit_mb"] == 512
     assert 0.0 <= summary["db_usage_pct"] <= 100.0
     assert summary["failing_boards_count"] == 0
     assert summary["eligibility_resolved_count"] == 2

@@ -576,7 +576,8 @@ def execute_company_boards_batch_upsert(
         is_verified = cand.verified_active_job_count is not None
         ver_status = "verified" if is_verified else "candidate"
         last_check = ts if is_verified else None
-        next_check = (ts + max(300, int(board_interval_seconds))) if is_verified else ts
+        # Keep next_check immediate so newly registered verified boards get their listings ingested right away.
+        next_check = ts
         active_cnt = int(cand.verified_active_job_count or 0)
 
         rows.append(

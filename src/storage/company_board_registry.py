@@ -62,7 +62,7 @@ def evaluate_auto_discovery_guard(
     db_size_bytes: int,
     board_cap: int | None = None,
     db_pct_cap: float | None = None,
-    db_limit_mb: int = 1024,
+    db_limit_mb: int = 512,
 ) -> dict[str, Any]:
     """Determine whether search-driven board auto-discovery should pause under high load."""
     eff_board_cap = max(

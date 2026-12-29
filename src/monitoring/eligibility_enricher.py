@@ -90,6 +90,9 @@ _CANDIDATE_SQL = (
     "SELECT 1 FROM enrichment_job_states e WHERE e.job_id = monitored_jobs.job_id AND e.state = 'dead_letter'"
     ") "
     "ORDER BY "
+    "CASE WHEN canonical_json NOT LIKE '%\"eligibility\"%' "
+    "OR canonical_json LIKE '%\"classification\":\"unknown\"%' "
+    "OR canonical_json NOT LIKE '%\"classification\":%' THEN 0 ELSE 1 END ASC, "
     "CASE "
     "WHEN LOWER(COALESCE(ats_provider, '')) IN ('ashby', 'greenhouse', 'lever', 'recruitee', 'pinpointhq', 'teamtailor', 'workable', 'simplifyjobs') THEN 0 "
     "WHEN LOWER(COALESCE(ats_provider, '')) NOT IN ('jobberman', 'myjobmag', 'hotnigerianjobs', 'ngcareers') THEN 1 "
@@ -97,6 +100,16 @@ _CANDIDATE_SQL = (
     "END ASC, "
     "CASE WHEN LOWER(COALESCE(work_model, '')) = 'remote' OR LOWER(COALESCE(location, '')) LIKE '%remote%' THEN 0 ELSE 1 END ASC, "
     "first_discovered_at DESC LIMIT ?"
+)
+
+_UNKNOWN_ONLY_CANDIDATE_SQL = _CANDIDATE_SQL.replace(
+    "AND NOT EXISTS (",
+    "AND (canonical_json NOT LIKE '%\"eligibility\"%' "
+    "OR canonical_json LIKE '%\"classification\":\"unknown\"%' "
+    "OR canonical_json NOT LIKE '%\"classification\":%' "
+    "OR canonical_json ~* '\"classification\"\\s*:\\s*\"unknown\"') "
+    "AND NOT EXISTS (",
+    1,
 )
 
 
@@ -114,7 +127,7 @@ def _resolve_model_pool() -> list[str]:
 
 
 def _prepare_and_load_candidates(
-    registry: Any, limit: int
+    registry: Any, limit: int, *, only_unknown_eligibility: bool = False
 ) -> tuple[list[tuple[str, JobListing]], dict[str, int], dict[str, int], dict[str, Any]]:
     """Run startup maintenance (48h reaper, reservation reaper, Neon pruning) and load candidates."""
     out: list[tuple[str, JobListing]] = []
@@ -132,7 +145,8 @@ def _prepare_and_load_candidates(
             rss_ttl_days=settings.neon_rss_ttl_days,
         )
         spend = get_spend_summary(conn)
-        rows = conn.execute(_CANDIDATE_SQL, (limit,)).fetchall()
+        sql = _UNKNOWN_ONLY_CANDIDATE_SQL if only_unknown_eligibility else _CANDIDATE_SQL
+        rows = conn.execute(sql, (limit,)).fetchall()
 
     for row in rows:
         jid, desc, cj, first_ts, checked_ts = row[:5]
@@ -161,6 +175,10 @@ def _prepare_and_load_candidates(
             )
         except (ValueError, TypeError):
             continue
+        if only_unknown_eligibility:
+            elig_cls = (job.eligibility.classification if job.eligibility else None) or "unknown"
+            if elig_cls != "unknown":
+                continue
         needs_field_fill = (
             not (job.work_model and job.work_model not in ("", "unknown"))
             or job.work_model_source == "location_inferred"
@@ -273,6 +291,7 @@ async def run_enrichment(
     registry: Any,
     *,
     http_transport: httpx.AsyncBaseTransport | None = None,
+    only_unknown_eligibility: bool = False,
 ) -> dict[str, Any]:
     started = time.monotonic()
     stats: dict[str, Any] = {
@@ -290,7 +309,10 @@ async def run_enrichment(
     }
     pool_limit = max(25, min(250, settings.gemini_max_calls_per_run * 4))
     candidates, reaped, pruned, initial_spend = await asyncio.to_thread(
-        _prepare_and_load_candidates, registry, pool_limit
+        _prepare_and_load_candidates,
+        registry,
+        pool_limit,
+        only_unknown_eligibility=only_unknown_eligibility,
     )
     stats["candidates"] = len(candidates)
     stats["reaped"] = reaped
@@ -652,6 +674,11 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Bottom Pot Universal Eligibility Enricher")
     parser.add_argument("--max-runs", type=int, default=6, help="Sequential enrichment batches per run")
+    parser.add_argument(
+        "--only-unknown",
+        action="store_true",
+        help="Enrich strictly unknown ('Check listing') eligibility rows",
+    )
     args = parser.parse_args()
 
     registry = CompanyBoardRegistry()
@@ -662,7 +689,9 @@ def main() -> None:
     try:
         runs = []
         for _ in range(max(1, args.max_runs)):
-            res = asyncio.run(run_enrichment(registry))
+            res = asyncio.run(
+                run_enrichment(registry, only_unknown_eligibility=bool(args.only_unknown))
+            )
             runs.append(res)
             if (
                 res.get("skipped")

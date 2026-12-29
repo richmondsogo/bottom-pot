@@ -20,6 +20,17 @@ import {
   type RuntimeConfig,
 } from './adminTypes';
 
+const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
+  engineering: 'Engineering',
+  data_ai: 'Data & AI',
+  design: 'Design',
+  product: 'Product',
+  operations: 'Operations',
+  marketing_sales: 'Marketing & Sales',
+  finance: 'Finance',
+  other: 'Other',
+};
+
 export const MANUAL_TRIGGERS: Array<[string, string]> = [
   ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
   ['Discover ATS slugs (free)', '/api/admin/actions/discover-slugs'],
@@ -193,7 +204,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
           {summary && summary.db_usage_pct !== undefined
-            ? `${summary.db_usage_pct}% of ${summary.db_limit_mb ?? 1024} MB`
+            ? `${summary.db_usage_pct}% of ${summary.db_limit_mb ?? 512} MB`
             : '—'}
         </span>
       </div>
@@ -309,8 +320,8 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
               .sort((a, b) => b[1] - a[1])
               .map(([cat, cnt]) => (
                 <span key={cat} className="inline-flex items-center gap-1.5 tabular-nums">
-                  <span className="capitalize text-[var(--ink)] font-medium">
-                    {cat.replace(/_/g, ' ')}
+                  <span className="text-[var(--ink)] font-medium">
+                    {CATEGORY_DISPLAY_LABELS[cat] ?? cat.replace(/_/g, ' ')}
                   </span>
                   <span className="text-[var(--ink-subtle)]">{cnt.toLocaleString()}</span>
                 </span>

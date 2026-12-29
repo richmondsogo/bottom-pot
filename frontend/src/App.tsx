@@ -257,6 +257,7 @@ export function App() {
   // Sync active workspace filters to URL query parameters
   useEffect(() => {
     if (!isWorkspaceRoute || (isAdminRoute && adminAuth !== 'authenticated')) return;
+    if (isAdminRoute && adminView !== 'workspace') return;
     syncStateToUrl(
       session.screen,
       {
@@ -277,6 +278,7 @@ export function App() {
   }, [
     isAdminRoute,
     adminAuth,
+    adminView,
     session.screen,
     isWorkspaceRoute,
     searchParams,
