@@ -4,8 +4,8 @@ name: Eligibility Enrichment
 # Runs directly against Neon DATABASE_URL when configured (zero Vercel 300s timeout).
 on:
   schedule:
-    # Twice daily off-the-hour (:23) to stay well within Neon Free Tier egress/CU limits.
-    - cron: '23 */12 * * *'
+    # Four times daily off-the-hour (:23) to drain backlogs safely inside free-tier quotas.
+    - cron: '23 */6 * * *'
   workflow_dispatch:
     inputs:
       max_runs:

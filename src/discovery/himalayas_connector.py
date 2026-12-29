@@ -64,6 +64,8 @@ TALENT_POOL_SPAM_SLUGS: frozenset[str] = frozenset({
     "telus-international",
     "appen",
     "welocalize",
+    "weekday-1",
+    "weekday-ai",
 })
 
 _NON_AFRICA_TITLE_LOCK_RE = re.compile(

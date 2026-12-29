@@ -1033,3 +1033,166 @@ def test_salary_parser_cad_dollar_label_period_and_currencyless_guards() -> None
     assert parse_text_salary("0-2+ years of experience", source="backfill_text") is None
     assert parse_text_salary("Budget 1000 - 1400", source="backfill_text") is None
     assert extract_salary("workday", {}, description="Salary: 1000 - 1400") is None
+
+
+def test_board_adapters_never_emit_hollow_shells_and_preserve_present_ids() -> None:
+    from src.providers.greenhouse import GreenhouseBoardAdapter
+    from src.providers.lever import LeverBoardAdapter
+    from src.providers.workable import WorkableBoardAdapter
+    from src.storage.company_board_registry import CompanyBoard
+
+    def _board(provider: str, token: str, name: str) -> CompanyBoard:
+        return CompanyBoard(
+            id=1,
+            company_name=name,
+            company_slug=token,
+            ats_provider=provider,
+            board_token=token,
+            board_url=f"https://example.com/{token}",
+            discovery_source="test",
+            source_posting_url=None,
+            first_discovered_at=1.0,
+            last_discovered_at=1.0,
+            last_successful_check=None,
+            next_scheduled_check=None,
+            verification_status="verified",
+            monitoring_capability="supported",
+            failure_count=0,
+            active_job_count=0,
+            content_fingerprint=None,
+            etag=None,
+            last_modified=None,
+            polling_priority=1,
+            company_logo_checked_at=1.0,
+        )
+
+    long_html = (
+        "<p>Build resilient distributed systems in Python and PostgreSQL across global engineering "
+        "teams with strong mentorship, automated testing, code review, and clear ownership.</p>"
+    )
+
+    # 1) Greenhouse metadata_only fallback (primary ?content=true exceeds byte cap)
+    def _gh_handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "/jobs?" in u and "content=true" in u:
+            # Exceed tiny primary_max_bytes to trigger metadata_only fallback
+            return httpx.Response(200, content=b"x" * 100_000, headers={"content-length": "100000"})
+        if u.endswith("/jobs"):
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {"id": 101, "title": "Role A", "absolute_url": "https://boards.greenhouse.io/mega/jobs/101", "updated_at": "2026-12-29T00:00:00Z"},
+                        {"id": 102, "title": "Role B", "absolute_url": "https://boards.greenhouse.io/mega/jobs/102", "updated_at": "2026-12-28T00:00:00Z"},
+                        {"id": 103, "title": "Role C", "absolute_url": "https://boards.greenhouse.io/mega/jobs/103", "updated_at": "2026-12-27T00:00:00Z"},
+                    ]
+                },
+            )
+        if "/jobs/101" in u:
+            return httpx.Response(
+                200,
+                json={
+                    "id": 101,
+                    "title": "Role A",
+                    "absolute_url": "https://boards.greenhouse.io/mega/jobs/101",
+                    "content": long_html,
+                },
+            )
+        return httpx.Response(404)
+
+    # 2) Lever skips blank 0-char posting and keeps hydrated posting
+    def _lever_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "blank-1",
+                    "text": "Blank Role",
+                    "hostedUrl": "https://jobs.lever.co/hp/blank-1",
+                    "description": "",
+                    "descriptionPlain": "",
+                    "lists": [],
+                },
+                {
+                    "id": "full-2",
+                    "text": "Backend Engineer",
+                    "hostedUrl": "https://jobs.lever.co/hp/full-2",
+                    "description": long_html,
+                    "descriptionPlain": long_html,
+                    "lists": [],
+                },
+            ],
+        )
+
+    # 3) Workable emits ONLY hydrated role, 0 empty widget_fallback shells, preserves all 3 present_job_ids
+    def _workable_handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "/api/v1/widget/accounts/" in u:
+            return httpx.Response(
+                200,
+                json={
+                    "name": "Infleqtion",
+                    "jobs": [
+                        {"shortcode": "SC1", "title": "Quantum Eng 1", "url": "https://apply.workable.com/infleqtion/j/SC1/"},
+                        {"shortcode": "SC2", "title": "Quantum Eng 2", "url": "https://apply.workable.com/infleqtion/j/SC2/"},
+                        {"shortcode": "SC3", "title": "Quantum Eng 3", "url": "https://apply.workable.com/infleqtion/j/SC3/"},
+                    ],
+                },
+            )
+        if "/api/v2/accounts/infleqtion/jobs/SC1" in u:
+            return httpx.Response(
+                200,
+                json={
+                    "shortcode": "SC1",
+                    "title": "Quantum Eng 1",
+                    "url": "https://apply.workable.com/infleqtion/j/SC1/",
+                    "description": long_html,
+                },
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        from src.core.settings import settings as _settings
+
+        old_primary = _settings.greenhouse_full_content_max_bytes
+        _settings.greenhouse_full_content_max_bytes = 1024
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_gh_handler)) as gh_client:
+                gh_res = await GreenhouseBoardAdapter().check_board(
+                    _board("greenhouse", "mega", "MegaCo"),
+                    gh_client,
+                    max_detail_fetches=1,
+                )
+        finally:
+            _settings.greenhouse_full_content_max_bytes = old_primary
+        assert gh_res.success is True
+        assert [j.id for j in gh_res.listings] == ["greenhouse:mega:101"]
+        assert all(len((j.description or "").strip()) >= 120 for j in gh_res.listings)
+        assert gh_res.present_job_ids == {
+            "greenhouse:mega:101",
+            "greenhouse:mega:102",
+            "greenhouse:mega:103",
+        }
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_lever_handler)) as lv_client:
+            lv_res = await LeverBoardAdapter().check_board(
+                _board("lever", "hp", "HP"),
+                lv_client,
+            )
+        assert lv_res.success is True
+        assert [j.id for j in lv_res.listings] == ["lever:hp:full-2"]
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_workable_handler)) as wk_client:
+            wk_res = await WorkableBoardAdapter(max_detail_fetches=1).check_board(
+                _board("workable", "infleqtion", "Infleqtion"),
+                wk_client,
+            )
+        assert wk_res.success is True
+        assert [j.id for j in wk_res.listings] == ["workable:infleqtion:SC1"]
+        assert wk_res.present_job_ids == {
+            "workable:infleqtion:SC1",
+            "workable:infleqtion:SC2",
+            "workable:infleqtion:SC3",
+        }
+
+    asyncio.run(_run())

@@ -187,7 +187,7 @@ class GreenhouseBoardAdapter:
                         client,
                         url,
                         headers=headers,
-                        timeout=min(timeout, 10.0),
+                        timeout=min(timeout, 15.0),
                         max_bytes=primary_max_bytes,
                         resolver=resolver,
                     )
@@ -328,6 +328,7 @@ class GreenhouseBoardAdapter:
 
                 company_name = board.company_name or humanize_slug(board.board_token)
                 listings: list[JobListing] = []
+                present_job_ids: set[str] = set()
 
                 jobs_needing_detail.sort(
                     key=lambda item: (
@@ -390,6 +391,8 @@ class GreenhouseBoardAdapter:
                     apply_url = (item.get("absolute_url") or "").strip()
                     if not title or not apply_url:
                         continue
+                    if job_id:
+                        present_job_ids.add(f"greenhouse:{board.board_token}:{job_id}")
 
                     detail = fetched_details_map.get(job_id) or {}
                     item_for_raw = dict(item)
@@ -438,6 +441,8 @@ class GreenhouseBoardAdapter:
                                 listing.salary = known_job.salary
                             if listing.posted_at is None and known_job.posted_at is not None:
                                 listing.posted_at = known_job.posted_at
+                    if len((listing.description or "").strip()) < 120:
+                        continue
                     listings.append(listing)
 
                 return BoardCheckResult(
@@ -447,6 +452,7 @@ class GreenhouseBoardAdapter:
                     etag=new_etag,
                     last_modified=new_last_mod,
                     content_fingerprint=fingerprint,
+                    present_job_ids=present_job_ids,
                     reconciliation_policy=policy,
                 )
             except asyncio.CancelledError:
