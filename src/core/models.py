@@ -111,8 +111,11 @@ class JobListing(BaseModel):
     work_model: str | None = None
     work_model_source: str | None = None
     work_model_evidence: str | None = None
+    work_model_inferred: bool = False
     raw_workplace_type: str | None = None
     department: str | None = None
+    category: str | None = None
+    seniority: str | None = None
     # "full_time" | "contract" | "part_time" | None
 
     # ── Extracted content (Phase 1) ───────────────────────────────────
@@ -313,7 +316,13 @@ EligibilityFactDimension = Literal[
 ]
 EmploymentArrangement = Literal["employee", "contractor", "eor"]
 VisaSponsorshipStatus = Literal["available", "not_available", "conditional"]
-EligibilityStatus = Literal["eligible", "restricted", "unknown"]
+EligibilityStatus = Literal[
+    "eligible",
+    "likely_open",
+    "likely_restricted",
+    "restricted",
+    "unknown",
+]
 EligibilityClassification = Literal[
     "worldwide",
     "country_restricted",
@@ -382,6 +391,10 @@ class JobEligibility(BaseModel):
     objective_scope_label: str | None = None
     nigeria_eligible: bool | None = None
     nigeria_eligibility_reason: str | None = None
+    us_benefits_clues: bool | None = None
+    local_currency_code: str | None = None
+    global_friendly_clues: bool | None = None
+    likely_country_lock: str | None = None
     facts: list[EligibilityFact] = Field(default_factory=list)
 
     @field_validator("visa_sponsorship_status", mode="before")
@@ -494,8 +507,11 @@ class CanonicalJob(BaseModel):
     work_model: Optional[str] = None
     work_model_source: Optional[str] = None
     work_model_evidence: Optional[str] = None
+    work_model_inferred: bool = False
     raw_workplace_type: Optional[str] = None
     department: Optional[str] = None
+    category: Optional[str] = None
+    seniority: Optional[str] = None
     employment_type: Optional[str] = None
     salary: Optional[JobSalary] = None
     description: Optional[str] = None

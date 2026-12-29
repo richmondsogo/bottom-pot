@@ -15,12 +15,26 @@ import {
   type AuditEntry,
   type BoardStatusTab,
   type HealthSummary,
+  type JobHygieneFilter,
   type JobStatusTab,
   type RuntimeConfig,
 } from './adminTypes';
 
+const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
+  engineering: 'Engineering',
+  data_ai: 'Data & AI',
+  design: 'Design',
+  product: 'Product',
+  operations: 'Operations',
+  marketing_sales: 'Marketing & Sales',
+  finance: 'Finance',
+  other: 'Other',
+};
+
 export const MANUAL_TRIGGERS: Array<[string, string]> = [
   ['Poll due boards (5)', '/api/admin/actions/monitor?max_boards=5'],
+  ['Discover ATS slugs (free)', '/api/admin/actions/discover-slugs'],
+  ['Clean hollow shells', '/api/admin/actions/cleanup-hygiene'],
   ['Run eligibility enricher', '/api/admin/actions/enrich'],
   ['Sync global & RSS feeds', '/api/admin/actions/sync-feeds'],
   ['Sync companies from jobs', '/api/admin/actions/sync-companies'],
@@ -50,7 +64,13 @@ interface AdminOverviewSectionProps {
   onRunAction: (label: string, path: string) => Promise<void>;
   onSelectSection: (section: AdminSectionId) => void;
   onOpenBoardsFor: (opts: { status?: BoardStatusTab; provider?: string }) => void;
-  onOpenJobsFor: (opts: { provider?: string; company?: string; status?: JobStatusTab; q?: string }) => void;
+  onOpenJobsFor: (opts: {
+    provider?: string;
+    company?: string;
+    status?: JobStatusTab;
+    q?: string;
+    eligibility?: JobHygieneFilter;
+  }) => void;
   onOpenSearchWorkspace: () => void;
   onLogout: () => void;
 }
@@ -184,7 +204,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </span>
         <span className="text-[13px] text-[var(--ink-muted)] tabular-nums">
           {summary && summary.db_usage_pct !== undefined
-            ? `${summary.db_usage_pct}% of ${summary.db_limit_mb ?? 1024} MB`
+            ? `${summary.db_usage_pct}% of ${summary.db_limit_mb ?? 512} MB`
             : '—'}
         </span>
       </div>
@@ -205,6 +225,111 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         </span>
       </button>
     </section>
+
+    {/* Data Hygiene & Fill-Rate Strip */}
+    {summary && (
+      <section aria-label="Data hygiene and fill rates" className="flex flex-col gap-4">
+        <div className="flex items-baseline justify-between gap-4">
+          <h2 className="text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+            Data hygiene &amp; fill rates
+          </h2>
+          {summary.slug_indexer_last_run?.summary && (
+            <span className="text-[12.5px] text-[var(--ink-subtle)] truncate max-w-[420px]">
+              Slug indexer: {summary.slug_indexer_last_run.summary}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-x-8 gap-y-6 py-4 border-y border-[var(--border-subtle)]">
+          <div className="flex flex-col gap-1">
+            <span className="text-[12.5px] font-medium text-[var(--ink-subtle)]">Work model filled</span>
+            <span className="text-[24px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+              {summary.work_model_filled_pct !== undefined ? `${summary.work_model_filled_pct}%` : '—'}
+            </span>
+            <span className="text-[12.5px] text-[var(--ink-muted)] tabular-nums">
+              {summary.work_model_filled_count !== undefined
+                ? `${summary.work_model_filled_count.toLocaleString()} roles`
+                : 'Not measured'}
+            </span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-[12.5px] font-medium text-[var(--ink-subtle)]">Pre-click eligibility</span>
+            <span className="text-[24px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+              {summary.eligibility_actionable_pct !== undefined
+                ? `${summary.eligibility_actionable_pct}%`
+                : summary.eligibility_resolved_pct !== undefined
+                  ? `${summary.eligibility_resolved_pct}%`
+                  : '—'}
+            </span>
+            <span className="text-[12.5px] text-[var(--ink-muted)] tabular-nums">
+              Actionable signal
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenJobsFor({ status: 'active', eligibility: 'hollow' })}
+            className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+          >
+            <span className="text-[12.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+              Hollow shells
+            </span>
+            <span
+              className={`text-[24px] font-semibold tracking-[-0.03em] tabular-nums transition-colors ${
+                (summary.hollow_shells_count ?? 0) > 0
+                  ? 'text-[var(--elig-likely-restricted-text)]'
+                  : 'text-[var(--elig-eligible-text)]'
+              }`}
+            >
+              {summary.hollow_shells_count !== undefined
+                ? summary.hollow_shells_count.toLocaleString()
+                : '—'}
+            </span>
+            <span className="text-[12.5px] text-[var(--ink-muted)]">Inspect &lt;120 chars</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenJobsFor({ status: 'active', eligibility: 'leaked' })}
+            className="group text-left flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
+          >
+            <span className="text-[12.5px] font-medium text-[var(--ink-subtle)] group-hover:text-[var(--ink)] transition-colors">
+              Leaked nav chrome
+            </span>
+            <span
+              className={`text-[24px] font-semibold tracking-[-0.03em] tabular-nums transition-colors ${
+                (summary.leaked_chrome_count ?? 0) > 0
+                  ? 'text-destructive'
+                  : 'text-[var(--elig-eligible-text)]'
+              }`}
+            >
+              {summary.leaked_chrome_count !== undefined
+                ? summary.leaked_chrome_count.toLocaleString()
+                : '—'}
+            </span>
+            <span className="text-[12.5px] text-[var(--ink-muted)]">Inspect RSS dumps</span>
+          </button>
+          <div className="flex flex-col gap-1">
+            <span className="text-[12.5px] font-medium text-[var(--ink-subtle)]">Avg row size</span>
+            <span className="text-[24px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+              {summary.avg_row_kb !== undefined ? `${summary.avg_row_kb} KB` : '—'}
+            </span>
+            <span className="text-[12.5px] text-[var(--ink-muted)]">monitored_jobs</span>
+          </div>
+        </div>
+        {summary.category_counts && Object.keys(summary.category_counts).length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-[var(--ink-muted)]">
+            {Object.entries(summary.category_counts)
+              .sort((a, b) => b[1] - a[1])
+              .map(([cat, cnt]) => (
+                <span key={cat} className="inline-flex items-center gap-1.5 tabular-nums">
+                  <span className="text-[var(--ink)] font-medium">
+                    {CATEGORY_DISPLAY_LABELS[cat] ?? cat.replace(/_/g, ' ')}
+                  </span>
+                  <span className="text-[var(--ink-subtle)]">{cnt.toLocaleString()}</span>
+                </span>
+              ))}
+          </div>
+        )}
+      </section>
+    )}
 
     {summary && getAutoDiscoveryNotice(summary) && (
       <div
@@ -228,7 +353,7 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     {summary && summary.zero_job_alarms.length > 0 && (
       <div
         role="alert"
-        className="px-4 py-3 rounded-xl bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[14px]"
+        className="px-4 py-3 rounded-lg bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-4 text-[14px]"
       >
         <span className="text-[var(--ink)]">
           Zero active listings on{' '}

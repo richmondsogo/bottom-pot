@@ -32,10 +32,10 @@ class Settings(BaseSettings):
     direct_board_max_probes_per_request: int = 9
     direct_board_negative_cache_ttl_days: int = 7
     max_board_registrations_per_search: int = 25
-    # High-traffic guardrails: automatically pause Serper search board auto-discovery
-    # before tracked boards or Neon Postgres storage grow large (leaves small traffic untouched).
-    auto_discovery_max_boards: int = 120
-    auto_discovery_max_db_usage_pct: float = 60.0
+    # High-traffic guardrails: storage-first safety ceiling for board auto-discovery
+    auto_discovery_max_boards: int = 1500
+    auto_discovery_max_db_usage_pct: float = 50.0
+    per_board_max_active_jobs: int = 350
     relevance_mode: str = "filter"  # "filter" | "off"
 
     # Monitoring & Registry
@@ -53,10 +53,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: str = "gemini-3.1-flash-lite"
     gemini_free_tier_mode: bool = False
-    gemini_free_call_interval_seconds: float = 7.0
+    gemini_free_call_interval_seconds: float = 8.0
     gemini_free_max_calls_per_run: int = 30
-    gemini_batch_size: int = 8
-    gemini_max_calls_per_run: int = 25
+    gemini_batch_size: int = 5
+    gemini_max_calls_per_run: int = 40
     gemini_call_interval_seconds: float = 1.0
     gemini_run_budget_seconds: float = 170.0
     gemini_monthly_budget_usd: float = 8.00
@@ -70,10 +70,13 @@ class Settings(BaseSettings):
     universal_feeds_enabled: bool = True
     simplify_jobs_enabled: bool = True
     stapply_parquet_enabled: bool = True
+    himalayas_feed_enabled: bool = True
 
     # Neon storage retention limits
-    neon_unseen_job_retention_days: int = 7
+    neon_unseen_job_retention_days: int = 5
     neon_rss_ttl_days: int = 21
+    neon_hollow_shell_hours: int = 48
+    neon_stale_active_days: int = 90
 
     # SEO / GEO / AEO & Push Indexing
     google_indexing_access_token: str = ""

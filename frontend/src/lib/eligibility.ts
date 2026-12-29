@@ -34,6 +34,9 @@ export function buildObjectiveScopeLabel(
 ): string | null {
   const authoritative = eligibility?.objective_scope_label?.trim();
   if (authoritative) {
+    if (authoritative.toLowerCase() === 'eligibility unverified') {
+      return 'Check listing';
+    }
     return authoritative;
   }
   return legacyBuildObjectiveScopeLabel(eligibility, workModel, location);
@@ -63,8 +66,10 @@ export function formatApplicantStatusLabel(
   countryName: string
 ): string {
   if (status === 'eligible') return `Eligible from ${countryName}`;
+  if (status === 'likely_open') return `Likely open from ${countryName}`;
+  if (status === 'likely_restricted') return `Likely restricted for ${countryName}`;
   if (status === 'restricted') return `Not eligible from ${countryName}`;
-  return `Eligibility unverified for ${countryName}`;
+  return `Check listing for ${countryName}`;
 }
 
 export function buildCombinedWorkEligibilityLabel(
@@ -82,7 +87,7 @@ export function buildCombinedWorkEligibilityLabel(
       : arrangement === 'hybrid'
         ? 'Hybrid'
         : arrangement === 'onsite'
-          ? 'Onsite'
+          ? 'On-site'
           : null;
   if (workPrefix && scopeLabel) return `${workPrefix} · ${scopeLabel}`;
   return scopeLabel || workPrefix;

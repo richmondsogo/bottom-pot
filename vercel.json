@@ -15,6 +15,10 @@
     {
       "path": "/api/cron/monitor?max_boards=20",
       "schedule": "11 6 * * *"
+    },
+    {
+      "path": "/api/cron/enrich-eligibility",
+      "schedule": "37 14 * * *"
     }
   ],
   "rewrites": [
@@ -149,10 +153,6 @@
     {
       "source": "/admin",
       "destination": "/_spa/admin.html"
-    },
-    {
-      "source": "/((?!assets/|_vercel/|_spa/|easter/|favicon\\.svg|og-image\\.png|robots\\.txt|sitemap\\.xml|sitemaps/|llms\\.txt|jobs/|roles/|companies/|api/|health$|subscribe$).*)",
-      "destination": "/_spa/home.html"
     }
   ],
   "headers": [
@@ -199,11 +199,20 @@
       ]
     },
     {
-      "source": "/(admin|_spa/admin\\.html)",
+      "source": "/(admin|_spa/admin\\.html|404\\.html|_spa/not-found\\.html)",
       "headers": [
         {
           "key": "X-Robots-Tag",
           "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/(404\\.html|_spa/not-found\\.html)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
         }
       ]
     },

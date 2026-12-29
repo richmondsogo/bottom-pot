@@ -1,6 +1,7 @@
 import React, { type RefObject } from 'react';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import type { EligibilityFilterMode } from '../types';
+import { formatJobType } from '../lib/normalize';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { Kbd } from './ui/kbd';
@@ -45,9 +46,12 @@ interface ToolbarProps {
 
 const ELIGIBILITY_FILTER_LABELS: Record<EligibilityFilterMode, string> = {
   '': 'All statuses',
-  eligible_and_unknown: 'Eligible or unverified',
+  eligible_or_likely: 'Eligible or likely open',
+  eligible_and_unknown: 'Eligible or check listing',
   eligible: 'Eligible only',
-  unknown: 'Unverified only',
+  likely_open: 'Likely open',
+  unknown: 'Check listing',
+  likely_restricted: 'Likely restricted',
   restricted: 'Restricted only',
 };
 
@@ -197,7 +201,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                       >
                         <SelectValue placeholder="All job types">
                           {employmentFilter
-                            ? employmentFilter.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+                            ? formatJobType(employmentFilter, 'table')
                             : 'All job types'}
                         </SelectValue>
                       </SelectTrigger>
@@ -205,7 +209,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                         <SelectItem value="all">All job types</SelectItem>
                         {availableEmploymentTypes.map((et) => (
                           <SelectItem key={et} value={et}>
-                            {et.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                            {formatJobType(et, 'table')}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -272,7 +276,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     ) : remoteFilter === 'hybrid' ? (
                       'Hybrid'
                     ) : remoteFilter === 'in_person' ? (
-                      'In-person'
+                      'On-site'
                     ) : (
                       <>
                         <span className="max-md:hidden">All arrangements</span>
@@ -285,7 +289,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   <SelectItem value="all">All arrangements</SelectItem>
                   <SelectItem value="remote">Remote</SelectItem>
                   <SelectItem value="hybrid">Hybrid</SelectItem>
-                  <SelectItem value="in_person">In-person</SelectItem>
+                  <SelectItem value="in_person">On-site</SelectItem>
                 </SelectContent>
               </Select>
               <select
@@ -300,7 +304,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <option value="">All arrangements</option>
                 <option value="remote">Remote</option>
                 <option value="hybrid">Hybrid</option>
-                <option value="in_person">In-person</option>
+                <option value="in_person">On-site</option>
               </select>
             </div>
 
@@ -330,9 +334,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   </SelectTrigger>
                   <SelectContent align="start">
                     <SelectItem value="all">All statuses</SelectItem>
-                    <SelectItem value="eligible_and_unknown">Eligible or unverified</SelectItem>
+                    <SelectItem value="eligible_or_likely">Eligible or likely open</SelectItem>
                     <SelectItem value="eligible">Eligible only</SelectItem>
-                    <SelectItem value="unknown">Unverified only</SelectItem>
+                    <SelectItem value="likely_open">Likely open</SelectItem>
+                    <SelectItem value="unknown">Check listing</SelectItem>
+                    <SelectItem value="likely_restricted">Likely restricted</SelectItem>
                     <SelectItem value="restricted">Restricted only</SelectItem>
                   </SelectContent>
                 </Select>
@@ -348,9 +354,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   tabIndex={-1}
                 >
                   <option value="">All statuses</option>
-                  <option value="eligible_and_unknown">Eligible or unverified</option>
+                  <option value="eligible_or_likely">Eligible or likely open</option>
                   <option value="eligible">Eligible only</option>
-                  <option value="unknown">Unverified only</option>
+                  <option value="likely_open">Likely open</option>
+                  <option value="unknown">Check listing</option>
+                  <option value="likely_restricted">Likely restricted</option>
                   <option value="restricted">Restricted only</option>
                 </select>
               </div>
@@ -423,7 +431,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <option value="">All job types</option>
                 {availableEmploymentTypes.map((et) => (
                   <option key={et} value={et}>
-                    {et.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                    {formatJobType(et, 'table')}
                   </option>
                 ))}
               </select>

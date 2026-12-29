@@ -62,7 +62,7 @@ def evaluate_auto_discovery_guard(
     db_size_bytes: int,
     board_cap: int | None = None,
     db_pct_cap: float | None = None,
-    db_limit_mb: int = 1024,
+    db_limit_mb: int = 512,
 ) -> dict[str, Any]:
     """Determine whether search-driven board auto-discovery should pause under high load."""
     eff_board_cap = max(
@@ -763,7 +763,9 @@ class CompanyBoardRegistry:
         try:
             with self._get_connection() as conn:
                 row = conn.execute(
-                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at, status "
+                    "SELECT canonical_json, description, requirements, first_discovered_at, last_checked_at, status, "
+                    "job_id, ats_provider, company_slug, company_name, title, location, work_model, "
+                    "employment_type, salary, posted_at, source_url, apply_url, confidence_score, category, seniority "
                     "FROM monitored_jobs WHERE job_id = ?",
                     (job_id,),
                 ).fetchone()
@@ -774,6 +776,21 @@ class CompanyBoardRegistry:
                         requirements=row[2],
                         first_discovered_at=row[3],
                         last_checked_at=row[4],
+                        job_id=row[6],
+                        ats_provider=row[7],
+                        company_slug=row[8],
+                        company_name=row[9],
+                        title=row[10],
+                        location=row[11],
+                        work_model=row[12],
+                        employment_type=row[13],
+                        salary=row[14],
+                        posted_at=row[15],
+                        source_url=row[16],
+                        apply_url=row[17],
+                        confidence_score=row[18],
+                        category=row[19],
+                        seniority=row[20],
                     )
                     return job, str(row[5] or "active")
         except SafetyError:
@@ -812,7 +829,10 @@ class CompanyBoardRegistry:
             with self._get_connection() as conn:
                 rows = conn.execute(
                     """
-                    SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at
+                    SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at,
+                           ats_provider, company_slug, company_name, title, location, work_model,
+                           employment_type, salary, posted_at, source_url, apply_url, confidence_score,
+                           category, seniority
                     FROM monitored_jobs
                     WHERE board_id = ? AND status = 'active'
                     """,
@@ -829,6 +849,21 @@ class CompanyBoardRegistry:
                             requirements=row[4],
                             first_discovered_at=row[5],
                             last_checked_at=last_checked_val,
+                            job_id=job_id_val,
+                            ats_provider=row[6],
+                            company_slug=row[7],
+                            company_name=row[8],
+                            title=row[9],
+                            location=row[10],
+                            work_model=row[11],
+                            employment_type=row[12],
+                            salary=row[13],
+                            posted_at=row[14],
+                            source_url=row[15],
+                            apply_url=row[16],
+                            confidence_score=row[17],
+                            category=row[18],
+                            seniority=row[19],
                         )
                     except (ValueError, TypeError):
                         continue
@@ -887,7 +922,10 @@ class CompanyBoardRegistry:
                     placeholders = ",".join("?" for _ in chunk)
                     rows = conn.execute(
                         f"""
-                        SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at
+                        SELECT job_id, canonical_json, last_checked_at, description, requirements, first_discovered_at,
+                               ats_provider, company_slug, company_name, title, location, work_model,
+                               employment_type, salary, posted_at, source_url, apply_url, confidence_score,
+                               category, seniority
                         FROM monitored_jobs
                         WHERE job_id IN ({placeholders})
                         """,
@@ -904,6 +942,21 @@ class CompanyBoardRegistry:
                                 requirements=row[4],
                                 first_discovered_at=row[5],
                                 last_checked_at=last_checked_val,
+                                job_id=job_id_val,
+                                ats_provider=row[6],
+                                company_slug=row[7],
+                                company_name=row[8],
+                                title=row[9],
+                                location=row[10],
+                                work_model=row[11],
+                                employment_type=row[12],
+                                salary=row[13],
+                                posted_at=row[14],
+                                source_url=row[15],
+                                apply_url=row[16],
+                                confidence_score=row[17],
+                                category=row[18],
+                                seniority=row[19],
                             )
                         except (ValueError, TypeError):
                             continue

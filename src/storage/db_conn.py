@@ -26,7 +26,7 @@ DB_ERRORS: tuple[type[BaseException], ...] = (
 _PG_POOLS_LOCK = threading.RLock()
 _PG_POOLS: dict[str, ThreadedConnectionPool] = {}
 _PG_LAST_OK: dict[int, float] = {}
-_PG_HEALTHCHECK_INTERVAL_S = 30.0
+_PG_HEALTHCHECK_INTERVAL_S = 15.0
 
 
 def _is_pg_dsn(value: str | None) -> bool:
@@ -150,15 +150,20 @@ def _get_or_create_pool(db_url: str) -> ThreadedConnectionPool:
                 maxconn=10,
                 dsn=db_url,
                 connect_timeout=10,
+                keepalives=1,
+                keepalives_idle=20,
+                keepalives_interval=5,
+                keepalives_count=3,
             )
             _PG_POOLS[db_url] = pool
         return pool
 
 
 def _acquire_healthy_pg_conn(pool: ThreadedConnectionPool) -> Any:
-    """Borrow a live connection from the pool, revalidating idle handles periodically."""
+    """Borrow a live connection from the pool, draining stale sockets before returning."""
     now = time.monotonic()
-    for attempt in range(2):
+    max_attempts = max(3, int(getattr(pool, "maxconn", 10)) + 1)
+    for _ in range(max_attempts):
         conn = pool.getconn()
         if getattr(conn, "closed", 0) == 0:
             last_ok = _PG_LAST_OK.get(id(conn), 0.0)
@@ -177,11 +182,22 @@ def _acquire_healthy_pg_conn(pool: ThreadedConnectionPool) -> Any:
             pool.putconn(conn, close=True)
         except DB_ERRORS:
             pass
-        if attempt == 1:
-            break
     conn = pool.getconn()
-    _PG_LAST_OK.pop(id(conn), None)
-    return conn
+    try:
+        if getattr(conn, "closed", 0) != 0:
+            raise psycopg2.OperationalError("PostgreSQL pool returned a closed connection")
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        conn.rollback()
+        _PG_LAST_OK[id(conn)] = time.monotonic()
+        return conn
+    except DB_ERRORS:
+        _PG_LAST_OK.pop(id(conn), None)
+        try:
+            pool.putconn(conn, close=True)
+        except DB_ERRORS:
+            pass
+        raise
 
 
 @contextmanager

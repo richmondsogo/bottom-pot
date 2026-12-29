@@ -62,14 +62,28 @@ export function hasAnySalary(jobs: (JobListing | NormalizedJob)[]): boolean {
 
 export function formatJobType(value?: string | null, mode: 'table' | 'detail' = 'table'): string {
   if (!value) return mode === 'table' ? EMPTY_VALUE : 'Not specified';
+  const normalized = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
   const map: Record<string, string> = {
     full_time: 'Full-time',
+    fulltime: 'Full-time',
     part_time: 'Part-time',
+    parttime: 'Part-time',
     internship: 'Internship',
+    intern: 'Internship',
     contract: 'Contract',
+    contractor: 'Contract',
     temporary: 'Temporary',
+    temp: 'Temporary',
+    permanent: 'Full-time',
   };
-  return map[value] || value.replace(/_/g, ' ');
+  return (
+    map[normalized] ||
+    normalized
+      .split('_')
+      .filter(Boolean)
+      .map((part, idx) => (idx === 0 ? part.charAt(0).toUpperCase() + part.slice(1) : part))
+      .join(' ')
+  );
 }
 
 export type NormalizedWorkModel = 'remote' | 'hybrid' | 'in_person' | null;
@@ -88,7 +102,7 @@ export function formatWorkModelLabel(value?: string | null): string | null {
   const kind = normalizeWorkModelKind(value);
   if (kind === 'remote') return 'Remote';
   if (kind === 'hybrid') return 'Hybrid';
-  if (kind === 'in_person') return 'In-person';
+  if (kind === 'in_person') return 'On-site';
   return null;
 }
 
@@ -481,9 +495,13 @@ export function formatEligibility(
     normCountry === 'NG' && assessment
       ? assessment.status === 'eligible'
         ? 'Eligible from Nigeria'
-        : assessment.status === 'restricted'
-          ? 'Not eligible from Nigeria'
-          : null
+        : assessment.status === 'likely_open'
+          ? 'Likely open from Nigeria'
+          : assessment.status === 'likely_restricted'
+            ? 'Likely restricted for Nigeria'
+            : assessment.status === 'restricted'
+              ? 'Not eligible from Nigeria'
+              : null
       : null;
 
   if (eligibility?.physical_location_country && (items.length > 0 || statusLabel !== null || scopeLabel !== null)) {

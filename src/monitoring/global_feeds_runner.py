@@ -24,6 +24,7 @@ from loguru import logger
 from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.core.settings import settings
+from src.discovery.himalayas_connector import HimalayasConnector, HimalayasFeedConfig
 from src.discovery.simplify_jobs_connector import SimplifyJobsConfig, SimplifyJobsConnector
 from src.discovery.stapply_parquet_connector import StapplyCohortConfig, StapplyParquetConnector
 from src.discovery.universal_connectors import (
@@ -35,6 +36,7 @@ from src.discovery.universal_connectors import (
 from src.discovery.universal_feed_configs import (
     GLOBAL_RSS_FEEDS,
     GLOBAL_SITEMAP_FEEDS,
+    HIMALAYAS_FEED_CONFIG,
     NIGERIAN_RSS_FEEDS,
     SIMPLIFY_JOBS_CONFIGS,
     STAPPLY_COHORT_CONFIG,
@@ -142,6 +144,7 @@ async def run_global_feeds_sync(
     global_sitemap_feeds: tuple[SitemapJsonLdConfig, ...] = GLOBAL_SITEMAP_FEEDS,
     simplify_configs: tuple[SimplifyJobsConfig, ...] = SIMPLIFY_JOBS_CONFIGS,
     stapply_config: StapplyCohortConfig | None = STAPPLY_COHORT_CONFIG,
+    himalayas_config: HimalayasFeedConfig | None = HIMALAYAS_FEED_CONFIG,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Run one full Stage 2 + Stage 4 ingestion & retention sweep."""
@@ -152,6 +155,7 @@ async def run_global_feeds_sync(
         "simplify_fast_lane_ingested": 0,
         "stapply_bulk_lane_ingested": 0,
         "stapply_bulk_batches": 0,
+        "himalayas_ingested": 0,
         "universal_rss_ingested": 0,
         "universal_sitemap_ingested": 0,
         "errors": [],
@@ -184,7 +188,14 @@ async def run_global_feeds_sync(
             if not scfg.enabled:
                 continue
             try:
-                jobs = await SimplifyJobsConnector(scfg, transport=transport).fetch_jobs(known_urls=known_urls)
+                s_conn = SimplifyJobsConnector(scfg, transport=transport)
+                jobs = await s_conn.fetch_jobs(known_urls=known_urls)
+                if s_conn.discovered_board_candidates:
+                    await asyncio.to_thread(
+                        registry.register_candidates_batch,
+                        s_conn.discovered_board_candidates,
+                        max_per_request=25,
+                    )
                 count = await asyncio.to_thread(
                     persist_ingested_jobs,
                     registry,
@@ -255,6 +266,23 @@ async def run_global_feeds_sync(
                 )
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 stats["errors"].append(f"global_sitemap:{mcfg.source_id}:{type(exc).__name__}")
+
+    # 4d) Guarded Himalayas public JSON API (worldwide + Nigeria remote roles)
+    if settings.himalayas_feed_enabled and himalayas_config and himalayas_config.enabled:
+        try:
+            h_conn = HimalayasConnector(himalayas_config, transport=transport)
+            h_jobs = await h_conn.fetch_jobs(known_urls=known_urls)
+            stats["himalayas_stats"] = h_conn.last_stats
+            stats["himalayas_ingested"] += await asyncio.to_thread(
+                persist_ingested_jobs,
+                registry,
+                h_jobs,
+                source_board_slug=himalayas_config.source_id,
+                ats_provider="himalayas",
+                lane="fast",
+            )
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            stats["errors"].append(f"himalayas:{type(exc).__name__}")
 
     # 5) Retention & Push Indexing URL_DELETED (close DB connection BEFORE network I/O)
     from src.api.push_indexing import notify_job_urls

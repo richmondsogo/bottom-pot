@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { SearchParams, DoneMetrics } from '../types';
-import { ALL_PLATFORMS } from '../lib/constants';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE } from '../lib/constants';
 import {
   Search,
   MapPin,
@@ -131,7 +131,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   } else if (searchParams.workModel === 'onsite') {
     scopeNotes.push('Exclude remote');
   }
-  if (searchParams.postAge !== '7') {
+  if (searchParams.postAge !== DEFAULT_POST_AGE) {
     scopeNotes.push(`Past ${searchParams.postAge}d`);
   }
 
@@ -258,7 +258,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
               variant="outline"
               size="sm"
               onClick={onNewSearch}
-              className="h-8 rounded-full text-xs px-3 border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] font-medium cursor-pointer max-md:h-11 max-md:min-w-11"
+              className="pressable h-8 rounded-md text-xs px-3 border-[var(--border-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--ink)] font-medium cursor-pointer max-md:h-11 max-md:min-w-11"
             >
               <Plus className="size-3.5 mr-1 text-[var(--ink-muted)]" aria-hidden="true" />
               <span>New search</span>

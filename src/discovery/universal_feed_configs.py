@@ -7,6 +7,7 @@ verifying robots.txt and redistribution terms.
 
 from __future__ import annotations
 
+from src.discovery.himalayas_connector import HimalayasFeedConfig
 from src.discovery.simplify_jobs_connector import DEFAULT_SIMPLIFY_FEEDS, SimplifyJobsConfig
 from src.discovery.stapply_parquet_connector import StapplyCohortConfig
 from src.discovery.universal_connectors import RssFeedConfig, SitemapJsonLdConfig
@@ -54,6 +55,16 @@ STAPPLY_COHORT_CONFIG = StapplyCohortConfig(
     max_jobs_per_run=1000,
     remote_only=False,
     bulk_batch_size=300,
+    enabled=True,
+)
+
+# Stage 4: Guarded Himalayas public JSON API (worldwide + Nigeria remote roles)
+HIMALAYAS_FEED_CONFIG = HimalayasFeedConfig(
+    source_id="himalayas_remote",
+    max_pages_worldwide=4,
+    max_pages_nigeria=4,
+    max_items_per_run=160,
+    max_per_company=4,
     enabled=True,
 )
 

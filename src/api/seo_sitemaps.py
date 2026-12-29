@@ -191,7 +191,9 @@ def _load_role_hub_candidates(
         with registry._get_connection() as conn:
             blocked_slugs = get_blocked_company_slugs(conn)
             rows = conn.execute(
-                "SELECT canonical_json, first_discovered_at, last_checked_at "
+                "SELECT canonical_json, first_discovered_at, last_checked_at, "
+                "job_id, ats_provider, company_slug, company_name, title, location, work_model, "
+                "employment_type, salary, posted_at, source_url, apply_url, confidence_score, category, seniority "
                 "FROM monitored_jobs "
                 f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
                 f"AND {' AND '.join(extra_clauses)} "
@@ -202,7 +204,8 @@ def _load_role_hub_candidates(
         raise
     except DB_ERRORS:
         return []
-    for cj, first_ts, checked_ts in rows:
+    for row in rows:
+        cj, first_ts, checked_ts = row[0], row[1], row[2]
         try:
             job = deserialize_monitored_job(
                 cj,
@@ -210,6 +213,21 @@ def _load_role_hub_candidates(
                 requirements=None,
                 first_discovered_at=first_ts,
                 last_checked_at=checked_ts,
+                job_id=row[3],
+                ats_provider=row[4],
+                company_slug=row[5],
+                company_name=row[6],
+                title=row[7],
+                location=row[8],
+                work_model=row[9],
+                employment_type=row[10],
+                salary=row[11],
+                posted_at=row[12],
+                source_url=row[13],
+                apply_url=row[14],
+                confidence_score=row[15],
+                category=row[16],
+                seniority=row[17],
             )
         except (ValueError, TypeError):
             continue
@@ -286,7 +304,9 @@ def query_company_hub_jobs(registry: Any, company_slug: str) -> list[JobListing]
                 return []
             like_op = "ILIKE"
             rows = conn.execute(
-                "SELECT canonical_json, first_discovered_at, last_checked_at "
+                "SELECT canonical_json, first_discovered_at, last_checked_at, "
+                "job_id, ats_provider, company_slug, company_name, title, location, work_model, "
+                "employment_type, salary, posted_at, source_url, apply_url, confidence_score, category, seniority "
                 "FROM monitored_jobs "
                 f"WHERE status = 'active' AND canonical_json IS NOT NULL{gate_sql} "
                 f"AND (LOWER(COALESCE(company_slug, '')) = ? OR company_name {like_op} ?) "
@@ -297,7 +317,8 @@ def query_company_hub_jobs(registry: Any, company_slug: str) -> list[JobListing]
         raise
     except DB_ERRORS:
         return []
-    for cj, first_ts, checked_ts in rows:
+    for row in rows:
+        cj, first_ts, checked_ts = row[0], row[1], row[2]
         try:
             job = deserialize_monitored_job(
                 cj,
@@ -305,6 +326,21 @@ def query_company_hub_jobs(registry: Any, company_slug: str) -> list[JobListing]
                 requirements=None,
                 first_discovered_at=first_ts,
                 last_checked_at=checked_ts,
+                job_id=row[3],
+                ats_provider=row[4],
+                company_slug=row[5],
+                company_name=row[6],
+                title=row[7],
+                location=row[8],
+                work_model=row[9],
+                employment_type=row[10],
+                salary=row[11],
+                posted_at=row[12],
+                source_url=row[13],
+                apply_url=row[14],
+                confidence_score=row[15],
+                category=row[16],
+                seniority=row[17],
             )
         except (ValueError, TypeError):
             continue

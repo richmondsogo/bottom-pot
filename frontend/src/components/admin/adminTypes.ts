@@ -21,6 +21,23 @@ export type JobEnrichmentFilter =
   | 'dead_letter'
   | 'untracked';
 export type JobSortKey = 'checked' | 'posted' | 'company' | 'title';
+export type JobCategoryFilter =
+  | ''
+  | 'engineering'
+  | 'data_ai'
+  | 'design'
+  | 'product'
+  | 'operations'
+  | 'marketing_sales'
+  | 'finance'
+  | 'other';
+export type JobHygieneFilter =
+  | ''
+  | 'hollow'
+  | 'leaked'
+  | 'unknown'
+  | 'eligible'
+  | 'restricted';
 
 export interface BoardTabCounts {
   all: number;
@@ -37,6 +54,14 @@ export interface HealthSummary {
   eligibility_resolved_count?: number;
   eligibility_unknown_count?: number;
   eligibility_resolved_pct?: number;
+  eligibility_actionable_pct?: number;
+  work_model_filled_count?: number;
+  work_model_filled_pct?: number;
+  hollow_shells_count?: number;
+  leaked_chrome_count?: number;
+  avg_row_kb?: number;
+  category_counts?: Record<string, number>;
+  slug_indexer_last_run?: { ran_at?: number; summary?: string } | null;
   llm_verified_count?: number;
   total_boards: number;
   due_boards: number;
@@ -98,6 +123,9 @@ export interface AdminJobRow {
   eligibility: string;
   llm_checked: boolean;
   enrichment_state: string;
+  category?: string | null;
+  seniority?: string | null;
+  desc_len?: number;
 }
 
 export interface AdminJobDetail {
@@ -150,6 +178,9 @@ export interface RuntimeConfig {
   gemini_free_max_calls_per_run: number;
   gemini_monthly_budget_usd: number;
   gemini_daily_budget_usd: number;
+  auto_discovery_max_boards?: number;
+  auto_discovery_max_db_usage_pct?: number;
+  per_board_max_active_jobs?: number;
   simplify_jobs_enabled: boolean;
   stapply_parquet_enabled: boolean;
   universal_feeds_enabled: boolean;

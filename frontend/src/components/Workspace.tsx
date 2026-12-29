@@ -6,7 +6,10 @@ import type {
   SearchParams,
   SortField,
   EligibilityFilterMode,
+  FeedCategoryId,
+  FeedFacets,
 } from '../types';
+import { FEED_CATEGORIES } from '../lib/constants';
 import { isJobSaved, getJobStage, type SavedJobEntry, type ApplicationStage } from '../lib/savedJobs';
 import type { RecentSearchPreset } from '../lib/urlState';
 import type { AppRoute } from '../lib/router';
@@ -95,6 +98,10 @@ export interface WorkspaceFilterProps {
   availableEmploymentTypes: string[];
   handleClearFilters: () => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
+  feedCategory?: FeedCategoryId;
+  onSelectCategory?: (category: FeedCategoryId) => void;
+  feedFacets?: FeedFacets | null;
+  isFeedMode?: boolean;
 }
 
 export interface WorkspaceResultProps {
@@ -193,6 +200,9 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
     availableEmploymentTypes,
     handleClearFilters,
     searchInputRef,
+    feedCategory = 'all',
+    onSelectCategory,
+    feedFacets = null,
   } = filters;
 
   const {
@@ -353,6 +363,58 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
               fullWidth
             />
 
+            {/* Quiet hairline underline category tabs (zero pill clutter) */}
+            {onSelectCategory && (
+              <nav
+                aria-label="Job categories"
+                className="w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg)] px-4 sm:px-6 overflow-x-auto"
+                style={{ scrollbarWidth: 'none' }}
+              >
+                <div className="flex items-center gap-6 min-w-max">
+                  {FEED_CATEGORIES.map((cat) => {
+                    const active = !onlySavedJobs && feedCategory === cat.id;
+                    const count =
+                      cat.id === 'all'
+                        ? feedFacets?.total_active_jobs
+                        : feedFacets?.categories?.[cat.id];
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => onSelectCategory(cat.id)}
+                        aria-current={active ? 'true' : undefined}
+                        className={`hairline-tab pt-2.5 text-[13.5px] cursor-pointer inline-flex items-center gap-1.5 ${
+                          active ? 'hairline-tab-active' : ''
+                        }`}
+                      >
+                        <span>{cat.label}</span>
+                        {typeof count === 'number' && count > 0 && (
+                          <span className="text-[11.5px] tabular-nums text-[var(--ink-subtle)]">
+                            {count.toLocaleString()}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => onSelectCategory('saved')}
+                    aria-current={onlySavedJobs ? 'true' : undefined}
+                    className={`hairline-tab pt-2.5 text-[13.5px] cursor-pointer inline-flex items-center gap-1.5 ${
+                      onlySavedJobs ? 'hairline-tab-active' : ''
+                    }`}
+                  >
+                    <span>Saved</span>
+                    {savedCount > 0 && (
+                      <span className="text-[11.5px] tabular-nums text-[var(--ink-subtle)]">
+                        {savedCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </nav>
+            )}
+
             {/* Filter Toolbar with Kbd hint, Selects, Toggles, and Count */}
             {(rawResults.length > 0 || onlySavedJobs) && (
               <Toolbar
@@ -427,7 +489,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 <WorkspaceStatusBanners
                   budgetExhausted={Boolean(metrics?.budget_exhausted || metrics?.incomplete)}
                 />
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--ink-muted)]">
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-[var(--ink-muted)]">
                   {mode !== 'admin' && (
                     <div className="flex justify-center mb-3">
                       <EyeTracker />

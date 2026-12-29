@@ -46,6 +46,10 @@ export function routeMetadataPlugin(siteOrigin: string): Plugin {
         }
       }
 
+      const notFoundHtml = injectRouteMetadata(rootHtml, "not_found", siteOrigin)
+      fs.writeFileSync(path.join(spaDir, "not-found.html"), notFoundHtml, "utf-8")
+      fs.writeFileSync(path.join(outDir, "404.html"), notFoundHtml, "utf-8")
+
       if (vercelSpaRouting) {
         // Remove root index.html + static robots.txt/sitemap.xml so Vercel evaluates rewrites first
         fs.rmSync(rootHtmlPath, { force: true })

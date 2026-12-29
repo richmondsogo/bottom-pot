@@ -96,7 +96,11 @@ def execute_monitored_jobs_search(
     fetch_limit = max(limit * 3, 1) if relevance_active else limit * 2
     query_units = _filter_query_units(query, relevance_active)
 
-    where_clauses = ["m.status = 'active'"]
+    where_clauses = [
+        "m.status = 'active'",
+        "COALESCE(m.description, '') NOT LIKE 'Sponsorship metadata:%'",
+        "COALESCE(m.detail_status, 'hydrated') = 'hydrated'",
+    ]
     params: list[Any] = []
 
     if settings.enforce_hard_publish_gate:
@@ -140,6 +144,11 @@ def execute_monitored_jobs_search(
         clean_plats = [p.strip().lower() for p in platforms if p and p.strip()]
         if not clean_plats:
             return []
+        local_boards = {"myjobmag", "hotnigerianjobs", "jobberman"}
+        if any(p not in local_boards for p in clean_plats):
+            for feed_prov in ("simplifyjobs", "stapply", "himalayas"):
+                if feed_prov not in clean_plats:
+                    clean_plats.append(feed_prov)
         placeholders = ",".join("?" for _ in clean_plats)
         where_clauses.append(f"m.ats_provider IN ({placeholders})")
         params.extend(clean_plats)
@@ -429,11 +438,16 @@ def execute_monitored_jobs_search(
                 for start in range(0, len(selected_ids), 200):
                     chunk = selected_ids[start : start + 200]
                     placeholders = ",".join("?" for _ in chunk)
-                    hydrate_cols = (
+                    base_cols = (
                         "m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at, "
-                        "m.description, m.requirements"
+                        "m.ats_provider, m.company_slug, m.company_name, m.title, m.location, "
+                        "m.work_model, m.employment_type, m.salary, m.posted_at, "
+                        "m.source_url, m.apply_url, m.confidence_score, m.category, m.seniority"
+                    )
+                    hydrate_cols = (
+                        f"{base_cols}, m.description, m.requirements"
                         if include_description
-                        else "m.job_id, m.canonical_json, m.first_discovered_at, m.last_checked_at"
+                        else base_cols
                     )
                     rows = conn.execute(
                         f"SELECT {hydrate_cols} FROM monitored_jobs m WHERE m.job_id IN ({placeholders})",
@@ -441,8 +455,8 @@ def execute_monitored_jobs_search(
                     ).fetchall()
                     for row in rows:
                         job_id_raw, json_data, first_ts, checked_ts = row[0], row[1], row[2], row[3]
-                        desc_val = row[4] if len(row) > 4 else None
-                        req_val = row[5] if len(row) > 5 else None
+                        desc_val = row[18] if len(row) > 18 else None
+                        req_val = row[19] if len(row) > 19 else None
                         try:
                             job = deserialize_monitored_job(
                                 json_data,
@@ -450,6 +464,21 @@ def execute_monitored_jobs_search(
                                 requirements=req_val,
                                 first_discovered_at=first_ts,
                                 last_checked_at=checked_ts,
+                                job_id=job_id_raw,
+                                ats_provider=row[4],
+                                company_slug=row[5],
+                                company_name=row[6],
+                                title=row[7],
+                                location=row[8],
+                                work_model=row[9],
+                                employment_type=row[10],
+                                salary=row[11],
+                                posted_at=row[12],
+                                source_url=row[13],
+                                apply_url=row[14],
+                                confidence_score=row[15],
+                                category=row[16],
+                                seniority=row[17],
                             )
                         except (ValueError, TypeError):
                             continue

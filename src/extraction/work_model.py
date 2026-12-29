@@ -191,6 +191,32 @@ def _scan(text: str) -> dict[str, str]:
         return {"hybrid": found["hybrid"]}
     return found
 
+_NON_PHYSICAL_LOCATION_RE = re.compile(
+    r"^(?:remote|anywhere|worldwide|global|distributed|international|emea|apac|latam|"
+    r"europe|africa|north\s+america|south\s+america|americas|multiple\s+locations|"
+    r"various(?:\s+locations)?|tbd|n/?a|unknown|home[- ]?based|virtual|hybrid|flexible|any)$",
+    re.IGNORECASE,
+)
+
+
+def _is_physical_office_location(location: str | None) -> bool:
+    """Return True when ``location`` looks like a real physical office city/state/country."""
+    if not location:
+        return False
+    raw = location.strip()
+    if len(raw) < 2 or _NON_PHYSICAL_LOCATION_RE.match(raw):
+        return False
+    segments = [seg.strip() for seg in re.split(r"[;|]", raw) if seg.strip()]
+    if not segments:
+        return False
+    # If any segment explicitly says remote/anywhere/worldwide/hybrid, do not infer onsite.
+    if any(_LOC_REMOTE.search(seg) or _LOC_HYBRID.search(seg) for seg in segments):
+        return False
+    if all(_NON_PHYSICAL_LOCATION_RE.match(seg) for seg in segments):
+        return False
+    return bool(re.search(r"[A-Za-zÀ-ÿ]{2,}", segments[0]))
+
+
 def resolve_work_model(
     *,
     workplace_type: Any = None,
@@ -308,5 +334,14 @@ def resolve_work_model(
     if li_model == "in_person":
         return WorkModelResult("in_person", "li_tag", "li_tag_onsite")
 
-    # 8. Unknown
+    # 8. Location-inferred On-site (Bug #5): physical city/office with zero remote/hybrid terms
+    #    lets candidates assume in-person while showing an honest tooltip.
+    if _is_physical_office_location(location):
+        return WorkModelResult(
+            "in_person",
+            "location_inferred",
+            "Listed with an office location — check listing for hybrid or remote flexibility.",
+        )
+
+    # 9. Unknown
     return WorkModelResult()

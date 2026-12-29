@@ -60,7 +60,7 @@ export function CompanyMark({
         data-logo-source={activeCandidate.source}
         className={cn(
           sizeClass,
-          'rounded-md flex items-center justify-center shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-subtle)] overflow-hidden p-0.5',
+          'company-mark-ring rounded-md flex items-center justify-center shrink-0 bg-[var(--surface-subtle)] overflow-hidden p-0.5',
           className
         )}
       >
@@ -92,7 +92,7 @@ export function CompanyMark({
       data-logo-source="monogram"
       className={cn(
         sizeClass,
-        'rounded-sm flex items-center justify-center font-bold shrink-0 border',
+        'company-mark-ring rounded-md flex items-center justify-center font-bold shrink-0',
         className
       )}
       style={{

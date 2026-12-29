@@ -15,6 +15,7 @@ const SEARCH_URL_KEYS = [
   'ng',
   'cc',
   'elig',
+  'cat',
   'flt',
   'prov',
   'rem',
@@ -38,6 +39,7 @@ export function useAppRouting() {
     return 'dashboard';
   });
   const autoSearchDecidedRef = useRef(false);
+  const [urlChangeNonce, setUrlChangeNonce] = useState(0);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
@@ -122,6 +124,7 @@ export function useAppRouting() {
       setIsAdminRoute(window.location.pathname === '/admin');
       autoSearchDecidedRef.current = false;
       setRoute(resolveRoute(window.location.pathname, window.location.search));
+      setUrlChangeNonce((n) => n + 1);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -155,6 +158,7 @@ export function useAppRouting() {
     adminView,
     setAdminView,
     autoSearchDecidedRef,
+    urlChangeNonce,
     theme,
     handleToggleTheme,
     navigateTo,

@@ -870,7 +870,48 @@ def extract_eligibility(
         timezone_req,
         hybrid_attendance_confirmed,
     ])
-    if not has_any_signal and not (description and description.strip()):
+    desc_text = description or ""
+    us_benefits_clues = bool(
+        re.search(
+            r"\b(?:401\s*\(?k\)?|W-?2\s+(?:employee|role|position|only|payroll)|"
+            r"medical,?\s+dental,?\s+(?:and\s+)?vision|california\s+(?:consumer\s+privacy|pay\s+transparency)|"
+            r"colorado\s+equal\s+pay|new\s+york\s+(?:city\s+)?salary\s+range|"
+            r"e-?verify|i-?9\s+verification|hsa\s*/?\s*fsa|pto\s+and\s+401k)\b",
+            desc_text,
+            re.IGNORECASE,
+        )
+    ) if desc_text else False
+    global_friendly_clues = bool(
+        re.search(
+            r"\b(?:distributed\s+(?:team|company|workforce)|async[\s-]*first|"
+            r"employer\s+of\s+record|\bEOR\b|\bdeel\b|remote\.com|oyster\s+hr|"
+            r"global\s+(?:remote\s+)?team|international\s+contractors?|"
+            r"hire\s+(?:globally|worldwide|internationally))\b",
+            desc_text,
+            re.IGNORECASE,
+        )
+    ) if desc_text else False
+    local_currency_code: str | None = None
+    if isinstance(raw_fields, dict):
+        for cur_key in ("currency", "currencyCode", "salary_currency_iso_code"):
+            raw_cur = raw_fields.get(cur_key)
+            if isinstance(raw_cur, str) and len(raw_cur.strip()) == 3:
+                local_currency_code = raw_cur.strip().upper()
+                break
+    if not local_currency_code and desc_text:
+        if re.search(r"\bGBP\b|£\s?\d{2,3}[,\d]*", desc_text):
+            local_currency_code = "GBP"
+        elif re.search(r"\bCAD\b|CA\$\s?\d{2,3}", desc_text):
+            local_currency_code = "CAD"
+        elif re.search(r"\bAUD\b|AU\$\s?\d{2,3}", desc_text):
+            local_currency_code = "AUD"
+        elif re.search(r"\bNGN\b|₦\s?\d", desc_text):
+            local_currency_code = "NGN"
+        elif re.search(r"\bINR\b|₹\s?\d", desc_text):
+            local_currency_code = "INR"
+        elif re.search(r"\bZAR\b", desc_text):
+            local_currency_code = "ZAR"
+    if not has_any_signal and not (desc_text.strip()):
         return None
 
     elig = JobEligibility(
@@ -900,6 +941,9 @@ def extract_eligibility(
         evidence_excerpt=evidence_excerpt,
         source=source_name,
         verified_at=verified_at,
+        us_benefits_clues=True if us_benefits_clues else None,
+        global_friendly_clues=True if global_friendly_clues else None,
+        local_currency_code=local_currency_code,
         facts=facts,
     )
     elig.objective_scope_label = build_objective_scope_label(

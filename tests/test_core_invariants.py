@@ -67,3 +67,31 @@ def test_xss_sanitization_salary_and_url_normalization() -> None:
     norm = normalize_job_url("https://boards.greenhouse.io/acme/jobs/123?utm_source=x&gh_src=abc")
     assert norm is not None
     assert "utm_source" not in norm
+
+
+def test_conftest_refuses_prod_or_implicit_database_url(monkeypatch) -> None:
+    import pytest
+
+    from tests import conftest as test_conftest
+
+    # Never fall back to DATABASE_URL when TEST_DATABASE_URL is unset
+    monkeypatch.delenv("TEST_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://remote-prod.example/neondb")
+    assert test_conftest._active_test_db_url() is None
+
+    # Localhost works without opt-in
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://localhost:5432/testdb")
+    monkeypatch.delenv("ALLOW_REMOTE_TEST_DB", raising=False)
+    assert test_conftest._active_test_db_url() == "postgresql://localhost:5432/testdb"
+
+    # Remote host blocked without ALLOW_REMOTE_TEST_DB=1
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://ep-test-branch.aws.neon.tech/neondb")
+    with pytest.raises(RuntimeError, match="ALLOW_REMOTE_TEST_DB=1"):
+        test_conftest._active_test_db_url()
+
+    # Remote host matching .env DATABASE_URL blocked even WITH ALLOW_REMOTE_TEST_DB=1
+    monkeypatch.setenv("ALLOW_REMOTE_TEST_DB", "1")
+    monkeypatch.setattr(test_conftest, "_DOTENV_DB_HOST", "ep-prod-branch.aws.neon.tech")
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://ep-prod-branch.aws.neon.tech/neondb")
+    with pytest.raises(RuntimeError, match="same non-local"):
+        test_conftest._active_test_db_url()

@@ -120,6 +120,25 @@
   --destructive-foreground: #FFFFFF;
   --danger-text: #A24A16;
 
+  /* 5-State Eligibility Tokens (Light, WCAG AA >= 4.5:1 on white & subtle) */
+  --elig-eligible-text: #0B6A2E;
+  --elig-eligible-bg: rgba(34, 229, 104, 0.13);
+  --elig-eligible-border: rgba(18, 158, 68, 0.32);
+
+  --elig-likely-open-text: #0E6B4D;
+  --elig-likely-open-bg: rgba(16, 185, 129, 0.10);
+  --elig-likely-open-border: rgba(14, 107, 77, 0.28);
+
+  --elig-likely-restricted-text: #8A4A0B;
+  --elig-likely-restricted-bg: #FDF3DC;
+  --elig-likely-restricted-border: rgba(180, 83, 9, 0.32);
+
+  --elig-restricted-text: #991B1B;
+  --elig-restricted-bg: #FEF2F2;
+  --elig-restricted-border: rgba(185, 28, 28, 0.28);
+
+  --elig-unknown-text: #5A5D59;
+
   /* Work Model Badges (WCAG AA/AAA verified on white & subtle) */
   --tag-remote-bg: rgba(34, 229, 104, 0.13);
   --tag-remote-text: #0B6A2E;
@@ -238,6 +257,25 @@
   --destructive-foreground: #FFFFFF;
   --danger-text: #E2AA6B;
 
+  /* 5-State Eligibility Tokens (Dark, WCAG AA) */
+  --elig-eligible-text: #6CF49E;
+  --elig-eligible-bg: rgba(34, 229, 104, 0.14);
+  --elig-eligible-border: rgba(34, 229, 104, 0.34);
+
+  --elig-likely-open-text: #5EEAD4;
+  --elig-likely-open-bg: rgba(45, 212, 191, 0.12);
+  --elig-likely-open-border: rgba(94, 234, 212, 0.30);
+
+  --elig-likely-restricted-text: #FCD34D;
+  --elig-likely-restricted-bg: rgba(217, 119, 6, 0.18);
+  --elig-likely-restricted-border: rgba(251, 191, 36, 0.38);
+
+  --elig-restricted-text: #FCA5A5;
+  --elig-restricted-bg: rgba(239, 68, 68, 0.16);
+  --elig-restricted-border: rgba(248, 113, 113, 0.34);
+
+  --elig-unknown-text: #9CA098;
+
   /* Work Model Badges in Dark Mode */
   --tag-remote-bg: rgba(34, 229, 104, 0.13);
   --tag-remote-text: #6CF49E;
@@ -330,7 +368,7 @@
     letter-spacing: -0.01em;
     font-optical-sizing: auto;
     font-synthesis: none;
-    font-feature-settings: "calt" 1;
+    font-feature-settings: "calt" 1, "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -457,6 +495,63 @@
     margin-right: auto;
     padding-left: var(--page-gutter);
     padding-right: var(--page-gutter);
+  }
+
+  /* Portfolio-grade tactile press & micro-interactions */
+  .pressable {
+    transition: transform 150ms var(--ease-out);
+  }
+  .pressable:active {
+    transform: scale(0.97);
+  }
+
+  .external-arrow {
+    transition: transform 150ms var(--ease-out);
+  }
+  .group:hover .external-arrow {
+    transform: translate(2px, -2px);
+  }
+
+  .company-mark-ring {
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  }
+  .dark .company-mark-ring {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+
+  .hairline-tab {
+    position: relative;
+    padding-bottom: 10px;
+    color: var(--ink-muted);
+    transition: color 140ms var(--ease-out);
+    white-space: nowrap;
+  }
+  .hairline-tab:hover {
+    color: var(--ink);
+  }
+  .hairline-tab-active {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .hairline-tab-active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background-color: var(--ink);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pressable,
+    .external-arrow {
+      transition: none;
+    }
+    .pressable:active,
+    .group:hover .external-arrow {
+      transform: none;
+    }
   }
 }
 

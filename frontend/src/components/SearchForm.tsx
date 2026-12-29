@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { SearchParams } from '../types';
 import type { RecentSearchPreset } from '../lib/urlState';
-import { ALL_PLATFORMS } from '../lib/constants';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE, QUICK_COUNTRY_PICKS } from '../lib/constants';
 import { areAllNigerianSelected, toggleNigerianPlatforms } from '../lib/nigerianPlatforms';
 import { Search, ChevronDown, Check, SlidersHorizontal, Bookmark, MapPin, Clock } from 'lucide-react';
 import { Button } from './ui/button';
@@ -90,14 +90,14 @@ export const SearchForm: React.FC<SearchFormProps> = ({
   // Active secondary filters count for the badge
   const activeSecondaryCount =
     (searchParams.location.trim() ? 1 : 0) +
-    (searchParams.postAge !== '7' ? 1 : 0) +
+    (searchParams.postAge !== DEFAULT_POST_AGE ? 1 : 0) +
     (selectedPlatforms.length !== ALL_PLATFORMS.length ? 1 : 0);
 
   const activeFilterSummaryParts: string[] = [];
   if (searchParams.location.trim()) {
     activeFilterSummaryParts.push(`Location: ${searchParams.location.trim()}`);
   }
-  if (searchParams.postAge !== '7') {
+  if (searchParams.postAge !== DEFAULT_POST_AGE) {
     const ageLabel =
       POST_AGE_OPTIONS.find((opt) => opt.value === searchParams.postAge)?.label ??
       `Past ${searchParams.postAge} days`;
@@ -113,7 +113,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
     setSearchParams((prev) => ({
       ...prev,
       location: '',
-      postAge: '7',
+      postAge: DEFAULT_POST_AGE,
     }));
     setSelectedPlatforms(ALL_PLATFORMS.map((p) => p.id));
   };
@@ -162,7 +162,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
           >
             <div
               data-testid="search-composer"
-              className="w-full rounded-2xl bg-[var(--surface)] border border-[var(--border-strong)] p-4 sm:p-5 shadow-[var(--shadow-elevated)] transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--accent-border)] focus-within:ring-4 focus-within:ring-[var(--accent-tint)] flex flex-col gap-3.5"
+              className="w-full rounded-lg bg-[var(--surface)] border border-[var(--border-strong)] p-4 sm:p-5 shadow-[var(--shadow-elevated)] transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--accent-border)] focus-within:ring-4 focus-within:ring-[var(--accent-tint)] flex flex-col gap-3.5"
             >
               {/* Row 1 (Desktop): Input + Inline Neon CTA | Mobile uses flex order so CTA sits cleanly at bottom */}
               <div
@@ -182,12 +182,11 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                     id="keywords-input"
                     name="keywords"
                     type="text"
-                    required
                     value={searchParams.keywords}
                     onChange={(e) =>
                       setSearchParams({ ...searchParams, keywords: e.target.value })
                     }
-                    placeholder="e.g. Backend Engineer or Python"
+                    placeholder="e.g. Backend Engineer, Python, or leave blank to browse"
                     aria-label="Role or keyword"
                     autoComplete="off"
                     className="w-full min-w-0 h-10 max-md:h-11 bg-transparent border-0 outline-none focus:outline-none focus-visible:outline-none text-base md:text-lg font-medium tracking-[-0.012em] text-[var(--ink)] placeholder:text-[13px] md:placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-subtle)] placeholder:opacity-85"
@@ -197,61 +196,61 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                 {/* Primary Neon Submit CTA: inline right on desktop, full-width order-3 bottom on mobile */}
                 <Button
                   type="submit"
-                  className="order-3 md:order-2 w-full md:w-auto h-11 px-6 rounded-[10px] font-semibold text-[14.5px] tracking-[-0.012em] border border-[rgba(5,22,11,0.12)] transition-[background-color,opacity,transform] duration-140 ease-out active:scale-[0.98] hover:opacity-95 cursor-pointer select-none shrink-0 motion-reduce:transform-none motion-reduce:transition-none"
+                  className="pressable order-3 md:order-2 w-full md:w-auto h-11 px-6 rounded-md font-semibold text-[14.5px] tracking-[-0.012em] border border-[rgba(5,22,11,0.12)] transition-[background-color,opacity,transform] duration-140 ease-out hover:opacity-95 cursor-pointer select-none shrink-0"
                   style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
                 >
                   <Search className="size-3.5 mr-1.5" aria-hidden="true" />
-                  <span>Search jobs</span>
+                  <span>{searchParams.keywords.trim() ? 'Search jobs' : 'Browse live jobs'}</span>
                 </Button>
               </div>
 
-              {/* Row 2: Pill Country Selector + Tactile Work Setup Segmented Control + Filters Drawer Trigger */}
-              <div className="order-2 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 md:gap-3">
-                {/* Left: Selectable Applicant Country Pill */}
-                {onChangeApplicantCountry && (
-                  <div className="w-full md:w-[270px] shrink-0">
-                    <CountryCombobox
-                      pill
-                      align="start"
-                      value={applicantCountry}
-                      onChange={onChangeApplicantCountry}
-                      idPrefix="form-applicant-country"
-                    />
-                  </div>
-                )}
+              {/* Row 2: Country Selector + Quick Picks + Work Setup Segmented Control + Filters */}
+              <div className="order-2 flex flex-col gap-2.5">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 md:gap-3">
+                  {/* Left: Selectable Applicant Country */}
+                  {onChangeApplicantCountry && (
+                    <div className="w-full md:w-[260px] shrink-0">
+                      <CountryCombobox
+                        pill
+                        align="start"
+                        value={applicantCountry}
+                        onChange={onChangeApplicantCountry}
+                        idPrefix="form-applicant-country"
+                      />
+                    </div>
+                  )}
 
-                {/* Right: Segmented Work Setup + Filters Trigger */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto md:ml-auto">
-                  {/* Tactile 3-way segmented control (matches prototype .seg-group) */}
-                  <div
-                    role="radiogroup"
-                    aria-label="Work arrangement"
-                    id="work-model-segmented"
-                    className="grid grid-cols-[0.72fr_0.92fr_1.36fr] sm:grid-cols-3 p-[3px] gap-[3px] rounded-[10px] bg-[var(--surface-subtle)] border border-[var(--border)] w-full sm:w-auto"
-                  >
-                    {WORK_MODEL_SEGMENTS.map((seg) => {
-                      const active = searchParams.workModel === seg.value;
-                      return (
-                        <button
-                          key={seg.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          title={seg.title}
-                          onClick={() =>
-                            setSearchParams({ ...searchParams, workModel: seg.value })
-                          }
-                          className={`h-[34px] max-md:h-[38px] px-2 sm:px-3.5 rounded-[7px] text-[12.5px] sm:text-[13.5px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none ${
-                            active
-                              ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-sm)]'
-                              : 'bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                          }`}
-                        >
-                          {seg.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {/* Right: Intrinsic-width Segmented Work Setup + Filters Trigger */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto md:ml-auto">
+                    <div
+                      role="radiogroup"
+                      aria-label="Work arrangement"
+                      id="work-model-segmented"
+                      className="flex items-center p-[3px] gap-[3px] rounded-md bg-[var(--surface-subtle)] border border-[var(--border)] w-full sm:w-auto"
+                    >
+                      {WORK_MODEL_SEGMENTS.map((seg) => {
+                        const active = searchParams.workModel === seg.value;
+                        return (
+                          <button
+                            key={seg.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            title={seg.title}
+                            onClick={() =>
+                              setSearchParams({ ...searchParams, workModel: seg.value })
+                            }
+                            className={`pressable h-[34px] max-md:h-[38px] px-3 sm:px-3.5 rounded-[4px] text-[12.5px] sm:text-[13px] font-medium whitespace-nowrap flex-1 sm:flex-initial transition-[background-color,color,box-shadow] duration-140 ease-out cursor-pointer select-none ${
+                              active
+                                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-sm)]'
+                                : 'bg-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            {seg.label}
+                          </button>
+                        );
+                      })}
+                    </div>
 
                   {/* Canonical accessible sr-only select for screen readers & form semantics */}
                   <label htmlFor="work-model-select" className="sr-only">
@@ -311,6 +310,30 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                     />
                   </CollapsibleTrigger>
                 </div>
+                </div>
+                {onChangeApplicantCountry && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5" role="group" aria-label="Quick country picks">
+                    <span className="text-xs text-[var(--ink-subtle)] mr-1">Quick pick:</span>
+                    {QUICK_COUNTRY_PICKS.map((item) => {
+                      const active = applicantCountry === item.code;
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => onChangeApplicantCountry(item.code)}
+                          aria-pressed={active}
+                          className={`pressable h-7 max-md:h-9 px-2.5 rounded-md text-xs font-medium border transition-[background-color,border-color,color] duration-140 cursor-pointer select-none whitespace-nowrap ${
+                            active
+                              ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
+                              : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -318,7 +341,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
             <CollapsibleContent
               keepMounted
               data-testid="filters-drawer"
-              className="p-5 sm:p-6 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-sm)] flex flex-col gap-5"
+              className="p-5 sm:p-6 rounded-lg bg-[var(--surface)] border border-[var(--border)] shadow-[var(--shadow-sm)] flex flex-col gap-5"
             >
               {/* Active Filters Summary + Reset */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-[var(--border-subtle)]">
@@ -328,7 +351,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                 >
                   {activeFilterSummaryParts.length > 0
                     ? activeFilterSummaryParts.join(' · ')
-                    : `All ${ALL_PLATFORMS.length} sources · Past 7 days`}
+                    : `All ${ALL_PLATFORMS.length} sources · Past 30 days`}
                 </span>
                 {activeSecondaryCount > 0 && (
                   <button
@@ -557,7 +580,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                         type="button"
                         data-testid="recent-search-chip"
                         onClick={() => onSelectRecentSearch(preset)}
-                        className="h-8 max-md:h-11 max-md:min-w-11 px-3.5 rounded-full text-xs border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[color,background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none inline-flex items-center gap-1.5 max-w-full"
+                        className="pressable h-8 max-md:h-11 max-md:min-w-11 px-3 rounded-md text-xs border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[color,background-color,border-color] duration-140 ease-out cursor-pointer select-none inline-flex items-center gap-1.5 max-w-full"
                       >
                         <Clock className="size-3 text-[var(--ink-subtle)] shrink-0" aria-hidden="true" />
                         <span className="truncate">{label}</span>
@@ -604,7 +627,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
           <div className="mt-8 pt-6 border-t border-[var(--border-subtle)]">
             <p className="text-xs text-[var(--ink-subtle)]">
               Supported platforms: Greenhouse · Lever · Ashby · Workable · Recruitee ·
-              SmartRecruiters · Teamtailor · Personio · Pinpoint · Workday · Jobberman · MyJobMag ·
+              SmartRecruiters · Teamtailor · Personio · Pinpoint · Workday · MyJobMag ·
               HotNigerianJobs
             </p>
           </div>

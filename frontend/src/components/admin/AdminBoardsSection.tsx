@@ -127,8 +127,8 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
           onClick={() => setShowAdd((v) => !v)}
           className={
             showAdd
-              ? 'rounded-full px-5 cursor-pointer'
-              : 'rounded-full px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer'
+              ? 'pressable rounded-md px-5 cursor-pointer'
+              : 'pressable rounded-md px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer'
           }
         >
           {showAdd ? 'Cancel' : 'Add board'}
@@ -138,7 +138,7 @@ export const AdminBoardsSection: React.FC<AdminBoardsSectionProps> = ({
       {showAdd && (
         <form
           onSubmit={(e) => void handleSubmitNew(e)}
-          className="p-5 rounded-xl bg-[var(--surface-subtle)] flex flex-wrap items-end gap-4"
+          className="p-5 rounded-lg bg-[var(--surface-subtle)] flex flex-wrap items-end gap-4"
         >
           <div className="flex flex-col gap-1.5 text-[13px] text-[var(--ink-muted)]">
             <span>Provider</span>

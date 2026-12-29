@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -12,6 +14,27 @@ os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password-123")
 os.environ.setdefault("ADMIN_SESSION_SECRET", "test-admin-session-secret-at-least-32-chars")
 os.environ.setdefault("CRON_SECRET", "test-cron-secret-123")
 os.environ.setdefault("SERPER_MODE", "cache_only")
+
+
+def _dotenv_database_host() -> str:
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+    if not env_path.is_file():
+        return ""
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or not line.startswith("DATABASE_URL="):
+                continue
+            val = line.split("=", 1)[1].strip().strip('"').strip("'")
+            return (urlsplit(val).hostname or "").strip().lower()
+    except OSError:
+        return ""
+    return ""
+
+
+_DOTENV_DB_HOST = _dotenv_database_host()
+# Never let src.core.settings inherit .env's DATABASE_URL during pytest runs.
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "")
 
 from src.api.rate_limit import limiter  # noqa: E402
 from src.core.http_resilience import resilience_manager  # noqa: E402
@@ -30,6 +53,9 @@ from src.storage.eligibility_llm_store import ensure_table as ensure_llm_cache_t
 from src.storage.eligibility_state_machine import ensure_state_tables  # noqa: E402
 from src.storage.job_reports_store import ensure_job_reports_table  # noqa: E402
 from src.storage.subscriptions import ensure_subscriptions_table  # noqa: E402
+
+if not os.environ.get("TEST_DATABASE_URL", "").strip():
+    settings.database_url = ""
 
 _TRUNCATE_TABLES = (
     "monitored_jobs",
@@ -54,14 +80,33 @@ _TRUNCATE_TABLES = (
 
 
 def _active_test_db_url() -> str | None:
-    return resolve_database_url(os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL"))
+    raw = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not raw:
+        return None
+    dsn = resolve_database_url(raw)
+    if not dsn:
+        raise RuntimeError("TEST_DATABASE_URL must be a valid postgres:// or postgresql:// URL.")
+    host = (urlsplit(dsn).hostname or "").strip().lower()
+    is_local = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local")
+    if not is_local:
+        if _DOTENV_DB_HOST and host == _DOTENV_DB_HOST:
+            raise RuntimeError(
+                "Refusing to run destructive pytest fixtures against the same non-local "
+                "database host configured in .env DATABASE_URL."
+            )
+        if os.environ.get("ALLOW_REMOTE_TEST_DB") != "1":
+            raise RuntimeError(
+                f"Refusing to run destructive pytest fixtures against non-local host '{host}'. "
+                "Use local Postgres or set ALLOW_REMOTE_TEST_DB=1 with an isolated test branch."
+            )
+    return dsn
 
 
 @pytest.fixture(scope="session")
 def pg_url() -> str:
     dsn = _active_test_db_url()
     if not dsn:
-        pytest.skip("DATABASE_URL (PostgreSQL) is not set; skipping real-Postgres tests.")
+        pytest.skip("TEST_DATABASE_URL is not set; skipping real-Postgres tests.")
     settings.database_url = dsn
     settings.serper_mode = "cache_only"
     settings.admin_password = os.environ["ADMIN_PASSWORD"]

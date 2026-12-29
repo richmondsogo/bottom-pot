@@ -49,6 +49,14 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     eligibility_resolved_count = 0
     eligibility_unknown_count = 0
     llm_verified_count = 0
+    work_model_filled_count = 0
+    hollow_shells_count = 0
+    leaked_chrome_count = 0
+    avg_row_bytes = 0.0
+    category_counts: dict[str, int] = {}
+    slug_indexer_last_run = 0.0
+    last_board_poll_at = 0.0
+    last_job_discovered_at = 0.0
     publish_gate_rejections = 0
     ghost_risk_count = 0
     open_reports_count = 0
@@ -110,9 +118,15 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
             elig_row = conn.execute(
                 "SELECT "
                 "COUNT(*) FILTER (WHERE pg_input_is_valid(canonical_json, 'jsonb') "
-                "  AND COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') NOT IN ('', 'unknown')), "
+                "  AND (COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') NOT IN ('', 'unknown') "
+                "       OR NULLIF(TRIM(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'likely_country_lock', '')), '') IS NOT NULL "
+                "       OR LOWER(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'us_benefits_clues', 'false')) = 'true' "
+                "       OR LOWER(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'global_friendly_clues', 'false')) = 'true')), "
                 "COUNT(*) FILTER (WHERE NOT pg_input_is_valid(canonical_json, 'jsonb') "
-                "  OR COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') IN ('', 'unknown')), "
+                "  OR (COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') IN ('', 'unknown') "
+                "      AND NULLIF(TRIM(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'likely_country_lock', '')), '') IS NULL "
+                "      AND LOWER(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'us_benefits_clues', 'false')) != 'true' "
+                "      AND LOWER(COALESCE(canonical_json::jsonb -> 'eligibility' ->> 'global_friendly_clues', 'false')) != 'true')), "
                 "COUNT(*) FILTER (WHERE pg_input_is_valid(canonical_json, 'jsonb') "
                 "  AND (canonical_json::jsonb -> 'eligibility' ->> 'llm_checked_fp') IS NOT NULL) "
                 "FROM monitored_jobs WHERE status = 'active'"
@@ -197,12 +211,96 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         fx_last_synced_at = float(
             _safe_scalar(conn, "obs_fx_ts", "SELECT MAX(fetched_at) FROM fx_rates")
         )
+        work_model_filled_count = int(
+            _safe_scalar(
+                conn,
+                "obs_wm_filled",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND work_model IS NOT NULL AND LOWER(TRIM(work_model)) NOT IN ('', 'unknown')",
+            )
+        )
+        hollow_shells_count = int(
+            _safe_scalar(
+                conn,
+                "obs_hollow_shells",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND (description IS NULL OR length(TRIM(description)) < 120 "
+                "OR description LIKE 'Sponsorship metadata:%' OR COALESCE(detail_status, 'hydrated') != 'hydrated')",
+            )
+        )
+        leaked_chrome_count = int(
+            _safe_scalar(
+                conn,
+                "obs_leaked_chrome",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND ((description ILIKE '%Login%Signup%Abia%Abuja%') "
+                "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%'))",
+            )
+        )
+        avg_row_bytes = float(
+            _safe_scalar(
+                conn,
+                "obs_avg_row_bytes",
+                "SELECT COALESCE(AVG(COALESCE(length(description),0) + COALESCE(length(requirements),0) + COALESCE(length(canonical_json),0)), 0) "
+                "FROM monitored_jobs WHERE status = 'active'",
+            )
+        )
+        try:
+            conn.execute("SAVEPOINT obs_cat_counts")
+            for cat_raw, cat_cnt in conn.execute(
+                "SELECT COALESCE(category, 'other'), COUNT(*) FROM monitored_jobs "
+                "WHERE status = 'active' GROUP BY 1"
+            ).fetchall():
+                category_counts[str(cat_raw or "other")] = int(cat_cnt or 0)
+            conn.execute("RELEASE SAVEPOINT obs_cat_counts")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT obs_cat_counts")
+                conn.execute("RELEASE SAVEPOINT obs_cat_counts")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
+        slug_indexer_last_run = float(
+            _safe_scalar(
+                conn,
+                "obs_slug_last_run",
+                "SELECT MAX(created_at) FROM admin_audit_log WHERE action = 'discover_slugs'",
+            )
+        )
+        last_board_poll_at = float(
+            _safe_scalar(
+                conn,
+                "obs_last_board_poll",
+                "SELECT MAX(last_successful_check) FROM company_boards "
+                "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected'",
+            )
+        )
+        last_job_discovered_at = float(
+            _safe_scalar(
+                conn,
+                "obs_last_job_ts",
+                "SELECT MAX(first_discovered_at) FROM monitored_jobs WHERE status = 'active'",
+            )
+        )
+
+    now_ts = time.time()
+    hours_since_last_board_poll = (
+        round((now_ts - last_board_poll_at) / 3600.0, 1) if last_board_poll_at > 0 else None
+    )
+    hours_since_last_job_discovered = (
+        round((now_ts - last_job_discovered_at) / 3600.0, 1) if last_job_discovered_at > 0 else None
+    )
 
     hydration_pct = round((hydrated_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    work_model_filled_pct = round((work_model_filled_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    avg_row_kb = round(avg_row_bytes / 1024.0, 2) if avg_row_bytes > 0 else 0.0
     eligibility_resolved_pct = (
         round((eligibility_resolved_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
     )
-    db_limit_mb = 1024
+    db_limit_mb = 512
     db_size_mb = round(db_size_bytes / (1024 * 1024), 1)
     db_usage_pct = round((db_size_mb / db_limit_mb) * 100.0, 1) if db_limit_mb > 0 else 0.0
     active_supported_boards = sum(boards_by_source.values())
@@ -225,9 +323,21 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "total_active_jobs": total_active,
         "hydrated_jobs": hydrated_count,
         "hydration_pct": hydration_pct,
+        "work_model_filled_count": work_model_filled_count,
+        "work_model_filled_pct": work_model_filled_pct,
+        "hollow_shells_count": hollow_shells_count,
+        "leaked_chrome_count": leaked_chrome_count,
+        "avg_row_kb": avg_row_kb,
+        "category_counts": category_counts,
+        "slug_indexer_last_run": slug_indexer_last_run,
+        "last_board_poll_at": last_board_poll_at,
+        "last_job_discovered_at": last_job_discovered_at,
+        "hours_since_last_board_poll": hours_since_last_board_poll,
+        "hours_since_last_job_discovered": hours_since_last_job_discovered,
         "eligibility_resolved_count": eligibility_resolved_count,
         "eligibility_unknown_count": eligibility_unknown_count,
         "eligibility_resolved_pct": eligibility_resolved_pct,
+        "eligibility_actionable_pct": eligibility_resolved_pct,
         "llm_verified_count": llm_verified_count,
         "total_boards": total_boards,
         "due_boards": due_boards,
@@ -263,6 +373,14 @@ def format_digest_message(summary: dict[str, Any]) -> str:
     """Format a concise daily health digest for Discord or Telegram."""
     alarms = summary.get("zero_job_alarms") or []
     alarm_str = ", ".join(alarms) if alarms else "none"
+    stale_hours = summary.get("hours_since_last_board_poll")
+    stale_note = (
+        f"\n- Board poll staleness: {stale_hours}h since last successful poll"
+        if stale_hours is not None and stale_hours > 36
+        else ""
+    )
+    issues = summary.get("health_issues") or []
+    issues_note = f"\n- Issues: {', '.join(issues)}" if issues else ""
     return (
         f"Bottom Pot Daily Health ({'OK' if summary.get('healthy') else 'ATTENTION'})\n"
         f"- Active jobs: {summary.get('total_active_jobs', 0)} "
@@ -270,7 +388,7 @@ def format_digest_message(summary: dict[str, Any]) -> str:
         f"LLM verified {summary.get('llm_verified_count', 0)})\n"
         f"- Boards: {summary.get('total_boards', 0)} total / {summary.get('due_boards', 0)} due / "
         f"{summary.get('failing_boards_count', 0)} failing\n"
-        f"- Database storage: {summary.get('db_size_mb', 0.0)} MB / {summary.get('db_limit_mb', 1024)} MB "
+        f"- Database storage: {summary.get('db_size_mb', 0.0)} MB / {summary.get('db_limit_mb', 512)} MB "
         f"({summary.get('db_usage_pct', 0.0)}%)\n"
         f"- 0-job source alarms: {alarm_str}\n"
         f"- Gemini spend: ${summary.get('mtd_gemini_spend_usd', 0.0):.4f} / ${summary.get('month_cap_usd', 8.0):.2f} MTD "
@@ -278,6 +396,7 @@ def format_digest_message(summary: dict[str, Any]) -> str:
         f"- Publish-gate rejections: {summary.get('publish_gate_rejections', 0)} | "
         f"Open QA reports: {summary.get('open_reports_count', 0)} | "
         f"Blocked companies: {summary.get('blocked_companies_count', 0)}"
+        f"{stale_note}{issues_note}"
     )
 
 

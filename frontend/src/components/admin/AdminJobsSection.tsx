@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiUrl } from '../../lib/apiBase';
-import { toSafeExternalUrl } from '../../lib/normalize';
+import { formatWorkModelLabel, toSafeExternalUrl } from '../../lib/normalize';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
@@ -32,7 +32,9 @@ import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 import {
   type AdminJobDetail,
   type AdminJobRow,
+  type JobCategoryFilter,
   type JobEnrichmentFilter,
+  type JobHygieneFilter,
   type JobSortKey,
   type JobStatusTab,
   type JobWorkModelFilter,
@@ -82,6 +84,27 @@ const JOB_SORT_LABELS: Record<JobSortKey, string> = {
   title: 'Sort: Title A–Z',
 };
 
+const CATEGORY_FILTER_LABELS: Record<string, string> = {
+  all: 'All categories',
+  engineering: 'Engineering',
+  data_ai: 'Data & AI',
+  design: 'Design',
+  product: 'Product',
+  operations: 'Operations',
+  marketing_sales: 'Marketing & Sales',
+  finance: 'Finance',
+  other: 'Other',
+};
+
+const HYGIENE_FILTER_LABELS: Record<string, string> = {
+  all: 'All hygiene states',
+  hollow: 'Hollow shells (<120 chars)',
+  leaked: 'Leaked nav chrome',
+  unknown: 'Unverified / check listing',
+  eligible: 'Eligible',
+  restricted: 'Restricted',
+};
+
 
 interface AdminJobsSectionProps {
   jobs: AdminJobRow[];
@@ -91,6 +114,8 @@ interface AdminJobsSectionProps {
   jobProvider?: string;
   jobWorkModel?: JobWorkModelFilter;
   jobEnrichment?: JobEnrichmentFilter;
+  jobCategory?: JobCategoryFilter;
+  jobHygiene?: JobHygieneFilter;
   jobSort?: JobSortKey;
   jobStatus: JobStatusTab;
   jobOffset?: number;
@@ -103,6 +128,8 @@ interface AdminJobsSectionProps {
   onChangeProvider?: (provider: string) => void;
   onChangeWorkModel?: (wm: JobWorkModelFilter) => void;
   onChangeEnrichment?: (state: JobEnrichmentFilter) => void;
+  onChangeCategory?: (cat: JobCategoryFilter) => void;
+  onChangeHygiene?: (hyg: JobHygieneFilter) => void;
   onChangeSort?: (sort: JobSortKey) => void;
   onChangeOffset?: (offset: number) => void;
   onChangeLimit?: (limit: number) => void;
@@ -123,6 +150,8 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
   jobProvider = '',
   jobWorkModel = '',
   jobEnrichment = '',
+  jobCategory = '',
+  jobHygiene = '',
   jobSort = 'checked',
   jobStatus,
   jobOffset = 0,
@@ -135,6 +164,8 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
   onChangeProvider,
   onChangeWorkModel,
   onChangeEnrichment,
+  onChangeCategory,
+  onChangeHygiene,
   onChangeSort,
   onChangeOffset,
   onChangeLimit,
@@ -218,6 +249,18 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
     activeChips.push({
       label: `Pipeline: ${jobEnrichment}`,
       onRemove: () => onChangeEnrichment?.(''),
+    });
+  }
+  if (jobCategory) {
+    activeChips.push({
+      label: `Category: ${CATEGORY_FILTER_LABELS[jobCategory] || jobCategory}`,
+      onRemove: () => onChangeCategory?.(''),
+    });
+  }
+  if (jobHygiene) {
+    activeChips.push({
+      label: `Hygiene: ${HYGIENE_FILTER_LABELS[jobHygiene] || jobHygiene}`,
+      onRemove: () => onChangeHygiene?.(''),
     });
   }
   if (jobQuery.trim()) {
@@ -328,6 +371,49 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                   <SelectItem value="retryable">Retryable</SelectItem>
                   <SelectItem value="dead_letter">Dead letter</SelectItem>
                   <SelectItem value="untracked">Untracked</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+            {onChangeCategory && (
+              <Select
+                value={jobCategory || 'all'}
+                onValueChange={(val) =>
+                  onChangeCategory((val === 'all' || !val ? '' : val) as JobCategoryFilter)
+                }
+              >
+                <SelectTrigger aria-label="Filter jobs by category" className="h-9 max-md:h-11">
+                  <SelectValue>{CATEGORY_FILTER_LABELS[jobCategory || 'all']}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All categories</SelectItem>
+                  <SelectItem value="engineering">Engineering</SelectItem>
+                  <SelectItem value="data_ai">Data &amp; AI</SelectItem>
+                  <SelectItem value="design">Design</SelectItem>
+                  <SelectItem value="product">Product</SelectItem>
+                  <SelectItem value="operations">Operations</SelectItem>
+                  <SelectItem value="marketing_sales">Marketing &amp; Sales</SelectItem>
+                  <SelectItem value="finance">Finance</SelectItem>
+                  <SelectItem value="other">Other</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+            {onChangeHygiene && (
+              <Select
+                value={jobHygiene || 'all'}
+                onValueChange={(val) =>
+                  onChangeHygiene((val === 'all' || !val ? '' : val) as JobHygieneFilter)
+                }
+              >
+                <SelectTrigger aria-label="Filter jobs by hygiene or eligibility" className="h-9 max-md:h-11">
+                  <SelectValue>{HYGIENE_FILTER_LABELS[jobHygiene || 'all']}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="all">All hygiene states</SelectItem>
+                  <SelectItem value="hollow">Hollow shells (&lt;120 chars)</SelectItem>
+                  <SelectItem value="leaked">Leaked nav chrome</SelectItem>
+                  <SelectItem value="unknown">Unverified / check listing</SelectItem>
+                  <SelectItem value="eligible">Eligible</SelectItem>
+                  <SelectItem value="restricted">Restricted</SelectItem>
                 </SelectContent>
               </Select>
             )}
@@ -492,6 +578,8 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                           j.company
                         )}
                         {j.location ? ` · ${j.location}` : ''}
+                        {j.category ? ` · ${CATEGORY_FILTER_LABELS[j.category] ?? j.category.replace(/_/g, ' ')}` : ''}
+                        {typeof j.desc_len === 'number' ? ` · ${j.desc_len}c` : ''}
                       </div>
                     </TableCell>
                     <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
@@ -510,8 +598,8 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                         j.provider
                       )}
                     </TableCell>
-                    <TableCell className="text-[13.5px] capitalize text-[var(--ink-muted)]">
-                      {(j.work_model || 'unstated').replace('_', ' ')}
+                    <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
+                      {formatWorkModelLabel(j.work_model) ?? 'Unstated'}
                     </TableCell>
                     <TableCell className="text-[13.5px] text-[var(--ink-muted)]">
                       {j.eligibility}
@@ -616,7 +704,7 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                   type="button"
                   size="sm"
                   onClick={() => onRequeueJob(inspectDetail.job_id)}
-                  className="rounded-full px-4 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
+                  className="pressable rounded-md px-4 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
                 >
                   Re-queue for Gemini
                 </Button>
@@ -630,7 +718,7 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
                       inspectDetail.status === 'active' ? 'closed' : 'active'
                     )
                   }
-                  className="rounded-full px-4 cursor-pointer"
+                  className="pressable rounded-md px-4 cursor-pointer"
                 >
                   {inspectDetail.status === 'active' ? 'Hide listing' : 'Restore listing'}
                 </Button>
@@ -699,7 +787,7 @@ export const AdminJobsSection: React.FC<AdminJobsSectionProps> = ({
 
               <div className="flex flex-col gap-2">
                 <h3 className="text-[15px] font-semibold text-[var(--ink)]">Canonical JSON</h3>
-                <pre className="p-4 rounded-xl bg-[var(--bg)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
+                <pre className="p-4 rounded-lg bg-[var(--bg)] text-[12.5px] font-mono text-[var(--ink-muted)] overflow-x-auto leading-relaxed">
                   {JSON.stringify(inspectDetail.canonical, null, 2)}
                 </pre>
               </div>

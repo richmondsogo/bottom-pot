@@ -1,0 +1,277 @@
+import { describe, expect, it } from 'vitest';
+import type { JobListing } from '../../types';
+import { MANUAL_TRIGGERS } from '../../components/admin/AdminOverviewSection';
+import { buildQuerySignature } from '../../hooks/useSearchSession';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE, NIGERIAN_PLATFORM_IDS } from '../constants';
+import { evaluateEligibilityForCountry, formatApplicantStatusLabel } from '../eligibility';
+import { filterJobs } from '../filter';
+import { formatJobType, formatWorkModelLabel, hasSalary, normalizeJob } from '../normalize';
+import { resolveRoute, routeToPath } from '../router';
+import {
+  buildShareableSearchUrl,
+  hasExplicitUrlQuery,
+  resolveInitialSearchParams,
+  syncStateToUrl,
+} from '../urlState';
+
+function makeJob(overrides: Partial<JobListing> = {}): JobListing {
+  return {
+    id: 'greenhouse:test:1',
+    provider: 'greenhouse',
+    data_source: 'api',
+    title: 'Software Engineer',
+    company: 'TestCo',
+    location: 'Remote',
+    work_model: 'remote',
+    apply_url: 'https://boards.greenhouse.io/test/jobs/1',
+    source_url: 'https://boards.greenhouse.io/test/jobs/1',
+    posted_at: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+describe('Bottom Pot v3 frontend transformation invariants', () => {
+  it('Bug #1: buildQuerySignature distinguishes direct URL queries from stale saved queries', () => {
+    const pmSig = buildQuerySignature({
+      keywords: 'Project Manager',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+      platforms: ALL_PLATFORMS.map((p) => p.id),
+      applicantCountry: 'NG',
+    });
+    const qaSig = buildQuerySignature({
+      keywords: 'QA Tester',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+      platforms: ALL_PLATFORMS.map((p) => p.id),
+      applicantCountry: 'NG',
+    });
+    expect(pmSig).not.toBe(qaSig);
+
+    const reorderedPlatforms = [...ALL_PLATFORMS.map((p) => p.id)].reverse();
+    const qaSameSig = buildQuerySignature({
+      keywords: ' qa tester ',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+      platforms: reorderedPlatforms,
+      applicantCountry: 'ng',
+    });
+    expect(qaSig).toBe(qaSameSig);
+  });
+
+  it('Bug #1b: direct category or search URLs never inherit stale localStorage keywords or filters', () => {
+    const staleStored = {
+      keywords: 'QA Tester',
+      location: 'Lagos',
+      workModel: 'remote',
+      postAge: '7',
+    };
+    expect(hasExplicitUrlQuery({ feedCategory: 'engineering', applicantCountry: 'NG' })).toBe(true);
+    expect(
+      resolveInitialSearchParams({ feedCategory: 'engineering', applicantCountry: 'NG' }, staleStored)
+    ).toEqual({
+      keywords: '',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+    });
+    expect(
+      resolveInitialSearchParams(
+        { searchParams: { keywords: 'Backend Engineer' }, applicantCountry: 'NG' },
+        staleStored
+      )
+    ).toEqual({
+      keywords: 'Backend Engineer',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+    });
+    expect(hasExplicitUrlQuery({ applicantCountry: 'NG' })).toBe(false);
+    expect(resolveInitialSearchParams(null, staleStored)).toEqual(staleStored);
+  });
+
+  it('routes unknown paths to not_found instead of defaulting to home', () => {
+    expect(resolveRoute('/does-not-exist')).toBe('not_found');
+    expect(resolveRoute('/bad/nested', '?q=engineer')).toBe('not_found');
+    expect(resolveRoute('/')).toBe('home');
+    expect(resolveRoute('/', '?q=engineer')).toBe('search');
+    expect(resolveRoute('/app')).toBe('search');
+    expect(routeToPath('not_found')).toBe('/404');
+  });
+
+  it('Bug #8: formats employment types and On-site label cleanly, hides undisclosed salary', () => {
+    expect(formatJobType('full-time')).toBe('Full-time');
+    expect(formatJobType('FULL_TIME')).toBe('Full-time');
+    expect(formatJobType('internship')).toBe('Internship');
+    expect(formatJobType('contract')).toBe('Contract');
+    expect(formatWorkModelLabel('in_person')).toBe('On-site');
+    expect(formatWorkModelLabel('onsite')).toBe('On-site');
+    expect(hasSalary(null)).toBe(false);
+    expect(hasSalary(undefined)).toBe(false);
+    expect(hasSalary('')).toBe(false);
+    expect(hasSalary({ minimum: 100000, maximum: 130000, currency: 'USD', period: 'year' })).toBe(true);
+  });
+
+  it('Bug #9: syncStateToUrl preserves ?q and ?cat while loading or on error, clears only on form', () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    let currentUrl = new URL('http://localhost:5173/app?q=QA+Tester&cc=NG&cat=engineering');
+    (globalThis as { window?: unknown }).window = {
+      get location() {
+        return {
+          href: currentUrl.href,
+          pathname: currentUrl.pathname,
+          search: currentUrl.search,
+          origin: currentUrl.origin,
+        };
+      },
+      history: {
+        replaceState: (_state: unknown, _title: string, nextUrl: string) => {
+          currentUrl = new URL(nextUrl, currentUrl.origin);
+        },
+      },
+    };
+    try {
+      syncStateToUrl(
+        'loading',
+        {
+          searchParams: { keywords: 'QA Tester', location: '', workModel: 'any', postAge: DEFAULT_POST_AGE },
+          selectedPlatforms: ALL_PLATFORMS.map((p) => p.id),
+          applicantCountry: 'NG',
+          eligibilityFilter: '',
+          feedCategory: 'engineering',
+          tableSearch: '',
+          providerFilter: '',
+          remoteFilter: '',
+          employmentFilter: '',
+          onlySalaryListed: false,
+          onlySavedJobs: false,
+        },
+        true
+      );
+      expect(currentUrl.search).toContain('q=QA+Tester');
+      expect(currentUrl.search).toContain('cat=engineering');
+
+      const shareUrl = buildShareableSearchUrl({
+        searchParams: { keywords: 'QA Tester', location: '', workModel: 'any', postAge: DEFAULT_POST_AGE },
+        selectedPlatforms: ALL_PLATFORMS.map((p) => p.id),
+        applicantCountry: 'NG',
+        eligibilityFilter: 'eligible_or_likely',
+        feedCategory: 'engineering',
+        tableSearch: '',
+        providerFilter: '',
+        remoteFilter: '',
+        employmentFilter: '',
+        onlySalaryListed: false,
+        onlySavedJobs: false,
+      });
+      expect(shareUrl).toContain('cat=engineering');
+      expect(shareUrl).toContain('elig=eligible_or_likely');
+
+      syncStateToUrl(
+        'form',
+        {
+          searchParams: { keywords: '', location: '', workModel: 'any', postAge: DEFAULT_POST_AGE },
+          tableSearch: '',
+          providerFilter: '',
+          remoteFilter: '',
+          employmentFilter: '',
+          onlySalaryListed: false,
+          onlySavedJobs: false,
+        },
+        true
+      );
+      expect(currentUrl.search).toBe('');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('Bug #11: excludes unconfigured jobberman from active platform lists', () => {
+    expect(ALL_PLATFORMS.some((p) => p.id === 'jobberman')).toBe(false);
+    expect([...NIGERIAN_PLATFORM_IDS]).toEqual(['myjobmag', 'hotnigerianjobs']);
+  });
+
+  it('supports 5-state eligibility, foreign hybrid restriction, and eligible_or_likely filter', () => {
+    expect(formatApplicantStatusLabel('likely_open', 'Nigeria')).toBe('Likely open from Nigeria');
+    expect(formatApplicantStatusLabel('likely_restricted', 'Nigeria')).toBe(
+      'Likely restricted for Nigeria'
+    );
+    expect(formatApplicantStatusLabel('unknown', 'Nigeria')).toBe('Check listing for Nigeria');
+
+    const hybridUk = evaluateEligibilityForCountry(
+      { physical_location_country: 'United Kingdom', physical_location_country_code: 'GB' },
+      'NG',
+      'hybrid',
+      'Bedford, United Kingdom'
+    );
+    expect(hybridUk?.status).toBe('restricted');
+
+    const now = Date.now();
+    const list = [
+      normalizeJob(
+        makeJob({
+          id: 'elig',
+          eligibility: {
+            global_remote_explicit: true,
+            applicant_assessment: {
+              applicant_country_code: 'NG',
+              applicant_country_name: 'Nigeria',
+              status: 'eligible',
+            },
+          },
+        }),
+        now,
+        'NG'
+      ),
+      normalizeJob(
+        makeJob({
+          id: 'likely-open',
+          eligibility: {
+            global_friendly_clues: true,
+            applicant_assessment: {
+              applicant_country_code: 'NG',
+              applicant_country_name: 'Nigeria',
+              status: 'likely_open',
+            },
+          },
+        }),
+        now,
+        'NG'
+      ),
+      normalizeJob(
+        makeJob({
+          id: 'likely-rest',
+          eligibility: {
+            us_benefits_clues: true,
+            applicant_assessment: {
+              applicant_country_code: 'NG',
+              applicant_country_name: 'Nigeria',
+              status: 'likely_restricted',
+            },
+          },
+        }),
+        now,
+        'NG'
+      ),
+    ];
+
+    const openOrLikely = filterJobs(list, {
+      applicantCountry: 'NG',
+      eligibilityFilter: 'eligible_or_likely',
+    });
+    expect(openOrLikely.map((j) => j.id)).toEqual(['elig', 'likely-open']);
+  });
+
+  it('exposes slug discovery and hygiene cleanup triggers in /admin overview', () => {
+    const paths = MANUAL_TRIGGERS.map(([, path]) => path);
+    expect(paths).toContain('/api/admin/actions/discover-slugs');
+    expect(paths).toContain('/api/admin/actions/cleanup-hygiene');
+  });
+});

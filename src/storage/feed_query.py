@@ -1,0 +1,498 @@
+"""Slim, CDN-cacheable live job feed queries with deduplication and company diversity.
+
+Zero description/requirements egress: list queries select only scalar SQL columns
+plus ultra-slim ``canonical_json`` metadata. Uses SQL-side ``length()`` guards to
+keep hollow stubs, roundup digests, and junk titles off candidate screens.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from loguru import logger
+
+from src.api.seo_pages import slugify
+from src.core.countries import normalize_country_code
+from src.core.exceptions import SafetyError
+from src.core.models import JobListing
+from src.extraction.category_classifier import classify_job_category_and_seniority
+from src.extraction.eligibility_evaluator import evaluate_eligibility_for_country
+from src.extraction.freshness import hydrate_listing_freshness
+from src.extraction.fx_rates import load_fx_rates, normalize_salary_usd_annual
+from src.extraction.ghost_detector import get_ghost_signals_batch
+from src.extraction.relevance_classifier import filter_and_rank_by_relevance
+from src.storage.companies_store import get_blocked_company_slugs
+from src.storage.db_conn import DB_ERRORS
+from src.storage.registry_schema import deserialize_monitored_job
+
+_SLIM_FEED_COLS = (
+    "m.job_id, m.ats_provider, m.company_slug, m.company_name, m.title, "
+    "m.location, m.work_model, m.employment_type, m.salary, m.posted_at, "
+    "m.first_discovered_at, m.last_checked_at, m.source_url, m.apply_url, "
+    "m.confidence_score, m.category, m.seniority, m.canonical_json, "
+    "COALESCE(length(m.description), 0)"
+)
+
+_CARD_FIELDS = (
+    "id",
+    "provider",
+    "title",
+    "company",
+    "company_slug",
+    "company_domain",
+    "company_logo_url",
+    "location",
+    "is_remote",
+    "work_model",
+    "work_model_inferred",
+    "employment_type",
+    "department",
+    "category",
+    "seniority",
+    "salary",
+    "posted_at",
+    "first_seen_at",
+    "last_verified_at",
+    "freshness",
+    "apply_url",
+    "listing_url",
+    "ats_source",
+)
+
+_JUNK_TITLE_RE = re.compile(
+    r"^(?:jobs?|vacanc(?:y|ies)|careers?|hiring|job\s+vacancies|latest\s+jobs|job\s+openings|"
+    r"current\s+vacancies|open\s+vacancies|career\s+opportunities|job\s+opportunities|"
+    r"job\s+recruitment|multiple\s+vacancies|various\s+positions|urgent\s+vacancies|"
+    r"ongoing\s+recruitment|graduate\s+vacancies|recruitment)$|"
+    r"(?:recruitment|vacancies|openings)\s*\(\s*\d+\s*positions?\s*\)",
+    re.IGNORECASE,
+)
+
+
+def _is_clean_quality_listing(title: str, desc_len: int, *, require_description: bool = True) -> bool:
+    clean_title = (title or "").strip()
+    if len(clean_title) <= 5 or _JUNK_TITLE_RE.search(clean_title):
+        return False
+    if require_description and desc_len < 120:
+        return False
+    return True
+
+
+def _richness_score(job: JobListing, desc_len: int) -> tuple[int, int, int, float]:
+    has_sal = 1 if job.salary else 0
+    elig_cls = getattr(job.eligibility, "classification", None) if job.eligibility else None
+    has_elig = 1 if elig_cls not in (None, "", "unknown") else 0
+    ts = job.posted_at.timestamp() if job.posted_at else (job.first_seen_at.timestamp() if job.first_seen_at else 0.0)
+    return (has_sal, has_elig, 1 if desc_len >= 200 else 0, ts)
+
+
+def deduplicate_jobs_by_company_title(
+    items: list[tuple[JobListing, int]],
+) -> list[tuple[JobListing, int]]:
+    """Collapse duplicate ``(company, title)`` rows keeping the richest/freshest listing."""
+    best: dict[tuple[str, str], tuple[JobListing, int]] = {}
+    order: list[tuple[str, str]] = []
+    for job, desc_len in items:
+        key = (
+            (job.company or "").strip().lower(),
+            re.sub(r"\s+", " ", (job.title or "").strip().lower()),
+        )
+        prev = best.get(key)
+        if prev is None:
+            best[key] = (job, desc_len)
+            order.append(key)
+        elif _richness_score(job, desc_len) > _richness_score(prev[0], prev[1]):
+            best[key] = (job, desc_len)
+    return [best[k] for k in order]
+
+
+def apply_company_diversity(
+    jobs: list[JobListing],
+    *,
+    query: str | None = None,
+    top_window: int = 10,
+    max_in_top_window: int = 2,
+    max_per_page: int = 4,
+    page_size: int = 40,
+) -> list[JobListing]:
+    """Prevent one employer (e.g. 5 BAE Systems rows) from flooding the top of results.
+
+    Skipped when the caller explicitly searches for that employer's name.
+    """
+    if len(jobs) <= max_in_top_window:
+        return jobs
+
+    q_low = (query or "").strip().lower()
+    if q_low:
+        # Check if the query directly targets the most frequent company in the top window.
+        first_co = (jobs[0].company or "").strip().lower()
+        if first_co and (q_low in first_co or first_co in q_low):
+            return jobs
+
+    primary: list[JobListing] = []
+    overflow: list[JobListing] = []
+    counts_all: dict[str, int] = {}
+    counts_top: dict[str, int] = {}
+
+    for job in jobs:
+        co = (job.company or "").strip().lower() or job.id
+        in_top = len(primary) < top_window
+        cap = max_in_top_window if in_top else max_per_page
+        current = counts_top.get(co, 0) if in_top else counts_all.get(co, 0)
+        if current < cap and len(primary) < page_size:
+            primary.append(job)
+            counts_all[co] = counts_all.get(co, 0) + 1
+            if in_top:
+                counts_top[co] = counts_top.get(co, 0) + 1
+        else:
+            overflow.append(job)
+
+    return primary + overflow
+
+
+def _serialize_feed_card(
+    job: JobListing,
+    *,
+    fx_rates: dict[str, float],
+    ghost_map: dict[str, dict[str, Any]],
+    norm_country: str | None,
+) -> dict[str, Any]:
+    usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
+    dumped = job.model_dump(mode="json", include=set(_CARD_FIELDS), exclude_none=True)
+    if job.work_model_source == "location_inferred":
+        dumped["work_model_inferred"] = True
+    if not dumped.get("category") or not dumped.get("seniority"):
+        cat, sen = classify_job_category_and_seniority(
+            job.title, department=job.department, employment_type=job.employment_type
+        )
+        dumped.setdefault("category", cat)
+        dumped.setdefault("seniority", sen)
+    if usd_min is not None:
+        dumped["salary_usd_annual_min"] = usd_min
+    if usd_max is not None:
+        dumped["salary_usd_annual_max"] = usd_max
+    ghost_sig = ghost_map.get(job.id)
+    if ghost_sig is not None:
+        dumped["ghost_signals"] = ghost_sig
+
+    elig_dict: dict[str, Any] | None = None
+    if job.eligibility is not None:
+        elig_dict = {
+            "classification": job.eligibility.classification,
+            "objective_scope_label": job.eligibility.objective_scope_label,
+            "allowed_country_codes": job.eligibility.allowed_country_codes,
+            "excluded_country_codes": job.eligibility.excluded_country_codes,
+            "allowed_regions": job.eligibility.allowed_regions,
+            "physical_location_country": job.eligibility.physical_location_country,
+            "physical_location_country_code": job.eligibility.physical_location_country_code,
+            "global_remote_explicit": job.eligibility.global_remote_explicit,
+            "residence_restriction_confirmed": job.eligibility.residence_restriction_confirmed,
+            "hybrid_attendance_confirmed": job.eligibility.hybrid_attendance_confirmed,
+            "nigeria_eligible": job.eligibility.nigeria_eligible,
+            "us_benefits_clues": job.eligibility.us_benefits_clues,
+            "local_currency_code": job.eligibility.local_currency_code,
+            "global_friendly_clues": job.eligibility.global_friendly_clues,
+            "likely_country_lock": job.eligibility.likely_country_lock,
+        }
+    if norm_country:
+        assessment = evaluate_eligibility_for_country(
+            job.eligibility,
+            norm_country,
+            work_model=job.work_model,
+            location=job.location,
+            provider=job.provider,
+        )
+        assessment_dump = assessment.model_dump(mode="json")
+        dumped["applicant_assessment"] = assessment_dump
+        if elig_dict is None:
+            elig_dict = {}
+        elig_dict["applicant_assessment"] = assessment_dump
+    if elig_dict is not None:
+        dumped["eligibility"] = elig_dict
+    return dumped
+
+
+def _query_facets(conn: Any) -> dict[str, Any]:
+    """Compute lightweight live feed facet counts without transferring text blobs."""
+    categories: dict[str, int] = {}
+    work_models: dict[str, int] = {}
+    total_active_jobs = 0
+    total_active_boards = 0
+
+    try:
+        cat_rows = conn.execute(
+            "SELECT COALESCE(category, 'other'), COUNT(*) FROM monitored_jobs "
+            "WHERE status = 'active' AND length(COALESCE(description, '')) >= 120 "
+            "AND COALESCE(description, '') NOT LIKE 'Sponsorship metadata:%' "
+            "GROUP BY 1"
+        ).fetchall()
+        for cat, cnt in cat_rows:
+            c = str(cat or "other")
+            n = int(cnt or 0)
+            categories[c] = n
+            total_active_jobs += n
+
+        wm_rows = conn.execute(
+            "SELECT LOWER(COALESCE(work_model, 'unknown')), COUNT(*) FROM monitored_jobs "
+            "WHERE status = 'active' AND length(COALESCE(description, '')) >= 120 "
+            "AND COALESCE(description, '') NOT LIKE 'Sponsorship metadata:%' "
+            "GROUP BY 1"
+        ).fetchall()
+        for wm, cnt in wm_rows:
+            w = "in_person" if wm in ("in_person", "onsite", "on_site") else str(wm or "unknown")
+            work_models[w] = work_models.get(w, 0) + int(cnt or 0)
+
+        board_row = conn.execute(
+            "SELECT COUNT(*) FROM company_boards "
+            "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected'"
+        ).fetchone()
+        total_active_boards = int(board_row[0] or 0) if board_row else 0
+    except SafetyError:
+        raise
+    except DB_ERRORS as exc:
+        logger.debug(f"[feed] facet query failed: {exc}")
+
+    return {
+        "categories": categories,
+        "work_models": work_models,
+        "total_active_jobs": total_active_jobs,
+        "total_active_boards": total_active_boards,
+    }
+
+
+def query_job_feed(
+    registry: Any,
+    *,
+    q: str | None = None,
+    location: str | None = None,
+    category: str | None = None,
+    work_model: str | None = None,
+    seniority: str | None = None,
+    platforms: list[str] | None = None,
+    posted_within_days: int | None = None,
+    applicant_country: str | None = None,
+    eligibility_mode: str | None = None,
+    min_salary_usd: float | None = None,
+    has_salary: bool = False,
+    sort: str = "freshness",
+    limit: int = 40,
+    offset: int = 0,
+    require_description: bool = True,
+) -> dict[str, Any]:
+    """Return paginated slim job cards + facets for instant live browsing and search."""
+    eff_limit = max(1, min(100, int(limit)))
+    eff_offset = max(0, min(5000, int(offset)))
+    cleaned_q = (q or "").strip()
+    norm_country = normalize_country_code(applicant_country) if applicant_country else None
+
+    clauses = ["m.status = 'active'"]
+    params: list[Any] = []
+
+    if require_description:
+        clauses.append("m.description IS NOT NULL AND length(TRIM(m.description)) >= 120")
+        clauses.append("m.description NOT LIKE 'Sponsorship metadata:%'")
+        clauses.append("COALESCE(m.detail_status, 'hydrated') = 'hydrated'")
+
+    clauses.append("length(TRIM(COALESCE(m.title, ''))) > 5")
+    clauses.append(
+        "LOWER(TRIM(COALESCE(m.title, ''))) NOT IN ("
+        "'jobs', 'job', 'vacancy', 'vacancies', 'careers', 'hiring', "
+        "'job vacancies', 'latest jobs', 'job openings', 'current vacancies', "
+        "'open vacancies', 'career opportunities', 'job opportunities', "
+        "'job recruitment', 'multiple vacancies', 'various positions', "
+        "'urgent vacancies', 'ongoing recruitment', 'graduate vacancies', 'recruitment')"
+    )
+    clauses.append("m.title !~* '(?:recruitment|vacancies|openings)\\s*\\(\\s*\\d+\\s*positions?\\s*\\)'")
+
+    if cleaned_q:
+        like_q = f"%{cleaned_q}%"
+        clauses.append("(m.title ILIKE ? OR m.company_name ILIKE ? OR m.location ILIKE ?)")
+        params.extend([like_q, like_q, like_q])
+
+    if location and location.strip():
+        loc_like = f"%{location.strip()}%"
+        clauses.append("m.location ILIKE ?")
+        params.append(loc_like)
+
+    if category and category.strip() and category.strip().lower() != "all":
+        cat_l = category.strip().lower()
+        if cat_l == "intern_junior":
+            clauses.append("LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')")
+        elif cat_l == "ops_growth":
+            clauses.append("LOWER(COALESCE(m.category, '')) IN ('operations', 'marketing_sales')")
+        else:
+            clauses.append("LOWER(COALESCE(m.category, '')) = ?")
+            params.append(cat_l)
+
+    if seniority and seniority.strip() and seniority.strip().lower() != "all":
+        clauses.append("LOWER(COALESCE(m.seniority, '')) = ?")
+        params.append(seniority.strip().lower())
+
+    if work_model and work_model.strip() and work_model.strip().lower() not in ("any", "all"):
+        wm_l = work_model.strip().lower()
+        if wm_l in ("in_person", "onsite", "on_site"):
+            clauses.append("LOWER(COALESCE(m.work_model, '')) IN ('in_person', 'onsite', 'on_site')")
+        else:
+            clauses.append("LOWER(COALESCE(m.work_model, '')) = ?")
+            params.append(wm_l)
+
+    if platforms is not None:
+        clean_plats = [p.strip().lower() for p in platforms if p and p.strip()]
+        if not clean_plats:
+            return {
+                "items": [],
+                "total": 0,
+                "offset": eff_offset,
+                "limit": eff_limit,
+                "has_more": False,
+                "facets": {"categories": {}, "work_models": {}, "total_active_jobs": 0, "total_active_boards": 0},
+            }
+        local_boards = {"myjobmag", "hotnigerianjobs", "jobberman"}
+        if any(p not in local_boards for p in clean_plats):
+            for feed_prov in ("simplifyjobs", "stapply", "himalayas"):
+                if feed_prov not in clean_plats:
+                    clean_plats.append(feed_prov)
+        ph = ",".join("?" for _ in clean_plats)
+        clauses.append(f"LOWER(m.ats_provider) IN ({ph})")
+        params.extend(clean_plats)
+
+    if posted_within_days and posted_within_days > 0:
+        cutoff_iso = datetime.fromtimestamp(time.time() - posted_within_days * 86400.0, tz=timezone.utc).isoformat()
+        clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
+        params.append(cutoff_iso)
+
+    if has_salary:
+        clauses.append("m.salary IS NOT NULL AND TRIM(m.salary) != ''")
+
+    elig_mode = (eligibility_mode or "").strip().lower()
+    needs_python_filter = bool(min_salary_usd is not None or (norm_country and elig_mode and elig_mode != "all"))
+    exact_sql_total: int | None = None
+    pool_limit = min(600, max(200, (eff_offset + eff_limit) * 4))
+    where_sql = " AND ".join(clauses)
+
+    with registry._get_connection() as conn:
+        blocked_slugs = get_blocked_company_slugs(conn)
+        facets = _query_facets(conn)
+        if not needs_python_filter and not cleaned_q:
+            cnt_row = conn.execute(
+                f"SELECT COUNT(*) FROM monitored_jobs m WHERE {where_sql}",
+                tuple(params),
+            ).fetchone()
+            exact_sql_total = int(cnt_row[0] or 0) if cnt_row else 0
+        rows = conn.execute(
+            f"SELECT {_SLIM_FEED_COLS} FROM monitored_jobs m "
+            f"WHERE {where_sql} "
+            "ORDER BY COALESCE(NULLIF(m.posted_at, ''), '') DESC, m.first_discovered_at DESC "
+            "LIMIT ?",
+            tuple([*params, pool_limit]),
+        ).fetchall()
+
+        decoded: list[tuple[JobListing, int]] = []
+        for row in rows:
+            try:
+                job = deserialize_monitored_job(
+                    row[17] or "{}",
+                    description=None,
+                    requirements=None,
+                    first_discovered_at=row[10],
+                    last_checked_at=row[11],
+                    job_id=row[0],
+                    ats_provider=row[1],
+                    company_slug=row[2],
+                    company_name=row[3],
+                    title=row[4],
+                    location=row[5],
+                    work_model=row[6],
+                    employment_type=row[7],
+                    salary=row[8],
+                    posted_at=row[9],
+                    source_url=row[12],
+                    apply_url=row[13],
+                    confidence_score=row[14],
+                    category=row[15],
+                    seniority=row[16],
+                )
+            except (ValueError, TypeError):
+                continue
+            if (
+                slugify(job.company_slug or "", "") in blocked_slugs
+                or slugify(job.company or "", "") in blocked_slugs
+            ):
+                continue
+            desc_len = int(row[18] or 0)
+            if not _is_clean_quality_listing(job.title, desc_len, require_description=require_description):
+                continue
+            decoded.append(
+                (
+                    hydrate_listing_freshness(
+                        job, first_discovered_at=row[10], last_checked_at=row[11]
+                    ),
+                    desc_len,
+                )
+            )
+
+        deduped = deduplicate_jobs_by_company_title(decoded)
+        jobs = [j for j, _ in deduped]
+        if cleaned_q:
+            ranked = filter_and_rank_by_relevance(cleaned_q, jobs)
+            jobs = ranked if ranked else jobs
+
+        fx_rates = load_fx_rates(conn)
+        ghost_map = get_ghost_signals_batch(conn, jobs)
+
+    # Filter by country eligibility mode & salary floor
+    filtered_cards: list[dict[str, Any]] = []
+    for job in jobs:
+        usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
+        if min_salary_usd is not None:
+            eff_max = usd_max if usd_max is not None else usd_min
+            if eff_max is None or eff_max < min_salary_usd:
+                continue
+        card = _serialize_feed_card(
+            job, fx_rates=fx_rates, ghost_map=ghost_map, norm_country=norm_country
+        )
+        if norm_country and elig_mode and elig_mode != "all":
+            status = (card.get("applicant_assessment") or {}).get("status") or "unknown"
+            if elig_mode == "eligible" and status != "eligible":
+                continue
+            if elig_mode == "eligible_or_likely" and status not in ("eligible", "likely_open"):
+                continue
+            if elig_mode == "restricted" and status not in ("restricted", "likely_restricted"):
+                continue
+            if elig_mode == "unknown" and status != "unknown":
+                continue
+        filtered_cards.append(card)
+
+    if sort == "salary":
+        filtered_cards.sort(
+            key=lambda c: float(c.get("salary_usd_annual_max") or c.get("salary_usd_annual_min") or -1.0),
+            reverse=True,
+        )
+    else:
+        # Apply gentle company diversity on default freshness/relevance order.
+        id_to_card = {str(c["id"]): c for c in filtered_cards}
+        diverse_jobs = apply_company_diversity(
+            [j for j in jobs if j.id in id_to_card],
+            query=cleaned_q or None,
+            top_window=10,
+            max_in_top_window=2,
+            max_per_page=4,
+            page_size=eff_limit + eff_offset,
+        )
+        filtered_cards = [id_to_card[j.id] for j in diverse_jobs if j.id in id_to_card]
+
+    total = exact_sql_total if exact_sql_total is not None else len(filtered_cards)
+    if total < len(filtered_cards):
+        total = len(filtered_cards)
+    page = filtered_cards[eff_offset : eff_offset + eff_limit]
+    return {
+        "items": page,
+        "total": total,
+        "offset": eff_offset,
+        "limit": eff_limit,
+        "has_more": (eff_offset + len(page)) < total and (eff_offset + eff_limit) < pool_limit,
+        "facets": facets,
+    }

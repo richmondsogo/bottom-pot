@@ -318,6 +318,8 @@ def query_admin_jobs(
     provider: str | None = None,
     work_model: str | None = None,
     enrichment_state: str | None = None,
+    category: str | None = None,
+    eligibility_filter: str | None = None,
     sort: str | None = "checked",
     limit: int = 100,
     offset: int = 0,
@@ -369,6 +371,51 @@ def query_admin_jobs(
             clauses.append("LOWER(COALESCE(e.state, '')) = ?")
             params.append(estate)
 
+    cat_val = (category or "").strip().lower()
+    if cat_val and cat_val != "all":
+        if cat_val == "uncategorized":
+            clauses.append("(m.category IS NULL OR TRIM(m.category) = '')")
+        else:
+            clauses.append("LOWER(COALESCE(m.category, '')) = ?")
+            params.append(cat_val)
+
+    elig_val = (eligibility_filter or "").strip().lower()
+    if elig_val and elig_val != "all":
+        if elig_val == "hollow":
+            clauses.append(
+                "(m.description IS NULL OR length(TRIM(m.description)) < 120 "
+                "OR m.description LIKE 'Sponsorship metadata:%' "
+                "OR COALESCE(m.detail_status, 'hydrated') != 'hydrated')"
+            )
+        elif elig_val in ("leaked", "leaked_chrome"):
+            clauses.append(
+                "((m.description ILIKE '%Login%Signup%Abia%Abuja%') "
+                "OR (m.description ILIKE '%Return to Homepage%Recruiter - Dashboard%'))"
+            )
+        elif elig_val == "eligible":
+            clauses.append(
+                "(m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
+                "AND LOWER(COALESCE(m.canonical_json::jsonb -> 'eligibility' ->> 'classification', '')) "
+                "IN ('worldwide', 'global_remote', 'likely_open', 'eligible'))"
+            )
+        elif elig_val == "restricted":
+            clauses.append(
+                "(m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
+                "AND LOWER(COALESCE(m.canonical_json::jsonb -> 'eligibility' ->> 'classification', '')) "
+                "IN ('country_restricted', 'region_restricted', 'onsite_or_hybrid_local', 'onsite_local', 'likely_restricted', 'restricted'))"
+            )
+        elif elig_val == "unknown":
+            clauses.append(
+                "(m.canonical_json IS NULL OR NOT pg_input_is_valid(m.canonical_json, 'jsonb') "
+                "OR COALESCE(m.canonical_json::jsonb -> 'eligibility' ->> 'classification', 'unknown') IN ('', 'unknown'))"
+            )
+        else:
+            clauses.append(
+                "(m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
+                "AND LOWER(COALESCE(m.canonical_json::jsonb -> 'eligibility' ->> 'classification', '')) = ?)"
+            )
+            params.append(elig_val)
+
     includes, excludes = _parse_search_tokens(q)
     job_search_expr = (
         "(LOWER(COALESCE(m.title, '')) LIKE ? "
@@ -400,7 +447,8 @@ def query_admin_jobs(
         "THEN m.canonical_json::jsonb -> 'eligibility' ->> 'classification' ELSE NULL END, "
         "CASE WHEN m.canonical_json IS NOT NULL AND pg_input_is_valid(m.canonical_json, 'jsonb') "
         "THEN (m.canonical_json::jsonb -> 'eligibility' ->> 'llm_checked_fp') IS NOT NULL ELSE FALSE END, "
-        "COALESCE(e.state, 'untracked') "
+        "COALESCE(e.state, 'untracked'), "
+        "COALESCE(m.category, ''), COALESCE(m.seniority, ''), COALESCE(length(m.description), 0) "
         f"{from_join} {where} ORDER BY {order_sql} LIMIT ? OFFSET ?"
     )
     rows = conn.execute(sql, tuple(params + [cap, off])).fetchall()
@@ -426,6 +474,9 @@ def query_admin_jobs(
                 "eligibility": elig_class,
                 "llm_checked": llm_checked,
                 "enrichment_state": str(r[13] or "untracked"),
+                "category": str(r[14] or ""),
+                "seniority": str(r[15] or ""),
+                "desc_len": int(r[16] or 0),
             }
         )
     return {"jobs": out, "total_count": total_count}
@@ -440,6 +491,8 @@ def list_admin_jobs(
     provider: str | None = None,
     work_model: str | None = None,
     enrichment_state: str | None = None,
+    category: str | None = None,
+    eligibility_filter: str | None = None,
     sort: str | None = "checked",
     limit: int = 60,
     offset: int = 0,

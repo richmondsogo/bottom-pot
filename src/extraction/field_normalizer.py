@@ -29,11 +29,17 @@ def humanize_slug(value: str | None) -> str | None:
 _NOISE_TAGS = (
     "script", "style", "noscript",
     "nav", "footer", "header", "aside", "form", "iframe", "svg", "button",
+    "select", "option", "input", "textarea", "label", "menu",
 )
 _NOISE_TAGS_SET: frozenset[str] = frozenset(_NOISE_TAGS)
 
 _NOISE_ROLES = re.compile(r"^(?:navigation|banner|contentinfo)$", re.IGNORECASE)
-_NOISE_ATTR_RE = re.compile(r"cookie|consent|gdpr|newsletter|share|social|breadcrumb|adsbygoogle|ad-banner|google-ad|google_ads", re.IGNORECASE)
+_NOISE_ATTR_RE = re.compile(
+    r"cookie|consent|gdpr|newsletter|share|social|breadcrumb|adsbygoogle|ad-banner|"
+    r"google-ad|google_ads|login|signup|sign-up|register|navbar|topbar|sidebar|"
+    r"menu|dropdown|related-jobs|similar-jobs|job-alert|advert|promo|comments?",
+    re.IGNORECASE,
+)
 _HTML_TAG_PRESENT_RE = re.compile(r"<[a-zA-Z/!?]")
 _HTML_STRIP_RE = re.compile(r"<[^>]+>")
 _WS_COLLAPSE_RE = re.compile(r"\s+")
@@ -339,6 +345,206 @@ MYJOBMAG_DETAIL_SELECTORS: tuple[str, ...] = (
     ".job-description",
 )
 
+HOTNIGERIANJOBS_DETAIL_SELECTORS: tuple[str, ...] = (
+    "div.mycase",
+    "div.jobdescription",
+    "div.job-description",
+    "div.entry-content",
+    "article .post-content",
+    "article",
+)
+
+GENERIC_DETAIL_SELECTORS: tuple[str, ...] = (
+    "main",
+    "article",
+    "[role='main']",
+    ".job-description",
+    ".job-details",
+    ".entry-content",
+    "#job-description",
+)
+
+_BOARD_CHROME_LINE_RE = re.compile(
+    r"^(?:login|sign\s*up|employers|post\s+job|search\s+for\s+jobs|career\s+advice|"
+    r"return\s+to\s+homepage|recruiter\s*-\s*dashboard|paid\s+job\s+posts?|"
+    r"paid\s+job\s+plans|free\s+job\s+post|recruiter\s*-\s*login|featured\s+jobs|"
+    r"today\s+jobs|yesterday\s+jobs|last\s+week\s+jobs|jobs\s+by\s+(?:field|role|"
+    r"industry|discipline|state|region)|all\s+jobs|close|abia|abuja|adamawa|"
+    r"akwa\s+ibom|anambra|bauchi|bayelsa|benue|borno|cross\s+river|delta|ebonyi|"
+    r"edo|ekiti|enugu|gombe|imo|jigawa|kaduna|kano|katsina|kebbi|kogi|kwara|lagos|"
+    r"nasarawa|niger|ogun|ondo|osun|oyo|plateau|rivers|sokoto|taraba|yobe|zamfara|"
+    r"nigeria|ghana|kenya|south\s+africa|uk|jobs)\s*$",
+    re.IGNORECASE,
+)
+_BOARD_TITLE_BAR_RE = re.compile(r"\|\s*(?:myjobmag|hotnigerianjobs)\s*$", re.IGNORECASE)
+_JOB_BODY_START_RE = re.compile(
+    r"^(?:job\s+(?:description|summary|overview|details|title|responsibilities|requirements)|"
+    r"position\s+(?:summary|overview)|about\s+(?:the\s+(?:role|job|company)|us)|"
+    r"role\s+overview|key\s+responsibilities|responsibilities|requirements|qualifications|"
+    r"company\s+overview|we\s+are\s+(?:hiring|recruiting|looking\s+for)|"
+    r"location\s*:|employment\s+type\s*:|industry\s*:)",
+    re.IGNORECASE,
+)
+_TAIL_CHROME_RE = re.compile(
+    r"^(?:share\s+this\s+job|similar\s+jobs|related\s+jobs|related\s+companies\s+hiring\s+now|"
+    r"subscribe\s+to\s+job\s+alerts|follow\s+us|all\s+rights\s+reserved|copyright\s*©|"
+    r"report\s+this\s+job|method\s+of\s+application\s*->\s*hotnigerianjobs|popular\s+jobs)\b",
+    re.IGNORECASE,
+)
+
+GENERIC_JUNK_TITLES: frozenset[str] = frozenset(
+    {
+        "jobs",
+        "job",
+        "vacancy",
+        "vacancies",
+        "careers",
+        "hiring",
+        "job vacancies",
+        "latest jobs",
+        "job openings",
+        "current vacancies",
+        "open vacancies",
+        "career opportunities",
+        "job opportunities",
+        "job recruitment",
+        "multiple vacancies",
+        "various positions",
+        "urgent vacancies",
+        "ongoing recruitment",
+        "graduate vacancies",
+        "recruitment",
+    }
+)
+_ROUNDUP_TITLE_RE = re.compile(r"\b(?:recruitment|vacancies|openings)\s*\(\s*\d+\s*positions?\s*\)", re.IGNORECASE)
+
+
+def is_junk_or_roundup_title(title: str | None) -> bool:
+    """Return True for empty, generic, or multi-job roundup digest titles."""
+    clean = re.sub(r"\s+", " ", (title or "").strip()).lower()
+    if len(clean) <= 5:
+        return True
+    if clean in GENERIC_JUNK_TITLES:
+        return True
+    if _ROUNDUP_TITLE_RE.search(clean):
+        return True
+    return False
+
+
+def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) -> str:
+    """Remove leaked header/menu/state/field/dropdown dumps from job board descriptions.
+
+    Returns ``""`` when the entire stored text is leaked navigation/dropdown chrome with no
+    real job description body remaining (so corrupted rows are rejected rather than displayed).
+    """
+    if not text:
+        return ""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+
+    head_sample = "\n".join(lines[:200])
+    head_low = head_sample.lower()
+    prov = (provider or "").strip().lower()
+
+    # 1. MyJobMag leaked full-page dumps: slice strictly past the header/dropdown/share/webinar block.
+    has_myjobmag_chrome = (
+        ("login" in head_low and "signup" in head_low and "abia" in head_low)
+        or (prov == "myjobmag" and ("send this job to a friend" in head_low or "procurement / store-keeping / supply chain" in head_low or "ba/bsc/hnd" in head_low))
+    )
+    if has_myjobmag_chrome:
+        anchor_idx = -1
+        for idx, raw_ln in enumerate(lines[:220]):
+            low = raw_ln.strip().lower()
+            if (
+                low.startswith("and find out what") and "getting called back" in low
+                or low == "get new jobs in your inbox"
+                or low == "copy link"
+                or low.startswith("did you notice an error or suspect this job is scam")
+                or low == "detailed search"
+                or low.startswith("view jobs in ")
+                or low.startswith("register for our free webinar")
+                or low in ("@gmail.com", "@yahoo.com", "@outlook.com", "type your message")
+                or (idx > 10 and low in ("close", "vocational", "professional certificate"))
+                or "utm_source=email_friend" in low
+            ):
+                anchor_idx = idx
+        if anchor_idx >= 0:
+            lines = lines[anchor_idx + 1 :]
+        else:
+            start_idx = 0
+            for idx, raw_ln in enumerate(lines[:180]):
+                s = raw_ln.strip()
+                if not s:
+                    continue
+                if _BOARD_TITLE_BAR_RE.search(s) or _BOARD_CHROME_LINE_RE.match(s):
+                    start_idx = idx + 1
+                    continue
+                if _JOB_BODY_START_RE.match(s) or len(s) >= 85:
+                    start_idx = idx
+                    break
+            lines = lines[start_idx:]
+        # Skip remaining trailing webinar / email-alert promo lines right after the anchor.
+        while lines:
+            low = lines[0].strip().lower()
+            if (
+                not low
+                or low.startswith(("proven strategies to stand out", "and find out what", "register for our free", "enter your email", "type your message", "x", "posted:", "expires:", "save", "share", "facebook", "linkedin", "email", "copy link"))
+                or low in ("@gmail.com", "@yahoo.com", "@outlook.com")
+                or re.match(r"^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}$", low)
+            ):
+                lines.pop(0)
+            else:
+                break
+
+    # 2. HotNigerianJobs leaked full-page dropdown dumps: detect pure menu/role/course lists.
+    has_hnj_dropdown = (
+        ("return to homepage" in head_low and "recruiter - dashboard" in head_low)
+        or (
+            prov == "hotnigerianjobs"
+            and (
+                "education (higher institution)" in head_low
+                or "education (sec/pri/creche)" in head_low
+                or "first degree (bachelor) - bsc" in head_low
+                or "siwes / industrial training / internship" in head_low
+            )
+        )
+    )
+    if has_hnj_dropdown:
+        # Look for an explicit job-body marker after the giant dropdown menu.
+        body_start = -1
+        for idx, raw_ln in enumerate(lines):
+            low = raw_ln.strip().lower()
+            if (
+                re.match(r"^(?:we are (?:recruiting|hiring|looking)|job (?:title|description|summary|details)\s*[:\-]|about (?:the role|us|the company)|position\s*:|location\s*:)", low)
+                or len(raw_ln.strip()) >= 140
+            ):
+                body_start = idx
+                break
+        if body_start < 0:
+            # Entire stored text was dropdown chrome truncated before real job text started.
+            return ""
+        lines = lines[body_start:]
+
+    # Trim leading stray title bars and trailing footer/share/sidebar sections.
+    while lines and (not lines[0].strip() or _BOARD_TITLE_BAR_RE.search(lines[0].strip())):
+        lines.pop(0)
+    if lines and lines[0].strip().lower().startswith("related companies hiring now"):
+        return ""
+    cleaned_lines: list[str] = []
+    for raw_ln in lines:
+        s = raw_ln.strip()
+        if cleaned_lines and _TAIL_CHROME_RE.match(s):
+            break
+        cleaned_lines.append(raw_ln)
+    result = "\n".join(cleaned_lines).strip()
+    # Guard against residual HNJ course/role menu dumps.
+    if prov == "hotnigerianjobs" and result.count("\n") > 40:
+        avg_line = len(result) / max(1, len(cleaned_lines))
+        if avg_line < 32 and not _JOB_BODY_START_RE.search(result[:600]):
+            return ""
+    return result
+
 
 def extract_myjobmag_detail_markdown(detail_html: str) -> str | None:
     """Extract clean Markdown description from a MyJobMag detail page in selector priority order."""
@@ -350,8 +556,49 @@ def extract_myjobmag_detail_markdown(detail_html: str) -> str | None:
         if container:
             md = to_markdown(str(container))
             if md:
-                return md
+                cleaned = strip_leaked_board_chrome(md, provider="myjobmag")
+                if cleaned and len(cleaned) >= 60:
+                    return cleaned
     return None
+
+
+def extract_detail_content_markdown(
+    detail_html: str,
+    *,
+    provider: str | None = None,
+) -> str | None:
+    """Extract scoped job-body Markdown for any job-board/RSS detail page without navbar chrome."""
+    if not detail_html:
+        return None
+    prov = (provider or "").strip().lower()
+    if prov == "myjobmag":
+        scoped = extract_myjobmag_detail_markdown(detail_html)
+        if scoped:
+            return scoped
+
+    soup = BeautifulSoup(detail_html, "lxml")
+    selectors: tuple[str, ...]
+    if prov == "hotnigerianjobs":
+        selectors = HOTNIGERIANJOBS_DETAIL_SELECTORS
+    else:
+        selectors = GENERIC_DETAIL_SELECTORS
+
+    for selector in selectors:
+        container = soup.select_one(selector)
+        if container:
+            md = to_markdown(str(container))
+            if md:
+                cleaned = strip_leaked_board_chrome(md, provider=prov)
+                if cleaned and len(cleaned) >= 120:
+                    return cleaned
+
+    # Last resort: strip noise tags and leaked chrome from body (never raw full-page header dump).
+    body = soup.body or soup
+    md = to_markdown(str(body))
+    if not md:
+        return None
+    cleaned = strip_leaked_board_chrome(md, provider=prov)
+    return cleaned if len(cleaned) >= 120 else None
 
 
 def normalize_job_type(value: Any) -> str | None:

@@ -26,6 +26,7 @@ RSS_FEED_PROVIDERS: tuple[str, ...] = (
     "generic_sitemap",
     "simplifyjobs",
     "stapply",
+    "himalayas",
 )
 
 
@@ -53,8 +54,10 @@ def prune_neon_storage(
     conn: Any,
     *,
     now: float | None = None,
-    unseen_days: int = 7,
+    unseen_days: int = 5,
     rss_ttl_days: int = 21,
+    hollow_shell_hours: int = 48,
+    stale_active_days: int = 90,
     cache_ttl_days: int = 90,
     state_ttl_days: int = 30,
 ) -> dict[str, int]:
@@ -64,6 +67,10 @@ def prune_neon_storage(
 
     unseen_cutoff = ts - max(1, int(unseen_days)) * 86400.0
     rss_cutoff = ts - max(1, int(rss_ttl_days)) * 86400.0
+    hollow_cutoff = ts - max(1, int(hollow_shell_hours)) * 3600.0
+    stale_active_iso = datetime.fromtimestamp(
+        ts - max(1, int(stale_active_days)) * 86400.0, tz=timezone.utc
+    ).isoformat()
     cache_cutoff = ts - max(1, int(cache_ttl_days)) * 86400.0
     state_cutoff = ts - max(1, int(state_ttl_days)) * 86400.0
 
@@ -131,6 +138,66 @@ def prune_neon_storage(
         cur_exp = conn.execute("DELETE FROM monitored_jobs WHERE job_id = ?", (jid,))
         pruned_rss += max(0, int(cur_exp.rowcount or 0))
 
+    # 2b. Prune hollow shells (empty / <120 chars / "Sponsorship metadata:"-only) older than hollow_shell_hours
+    hollow_where = (
+        "status = 'active' AND first_discovered_at IS NOT NULL AND first_discovered_at < ? "
+        "AND ("
+        "description IS NULL OR length(TRIM(description)) < 120 "
+        "OR description LIKE 'Sponsorship metadata:%' "
+        "OR detail_status != 'hydrated'"
+        ")"
+    )
+    hollow_preview = conn.execute(
+        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE {hollow_where}",
+        (hollow_cutoff,),
+    ).fetchall()
+    for jid, comp, ttl in hollow_preview:
+        deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
+    cur_hollow = conn.execute(f"DELETE FROM monitored_jobs WHERE {hollow_where}", (hollow_cutoff,))
+    pruned_hollow = max(0, int(cur_hollow.rowcount or 0))
+
+    # 2c. Prune junk/generic titles and multi-job roundup digest posts
+    junk_where = (
+        "status = 'active' AND ("
+        "length(TRIM(COALESCE(title, ''))) <= 5 "
+        "OR LOWER(TRIM(COALESCE(title, ''))) IN ("
+        "'jobs', 'job', 'vacancy', 'vacancies', 'careers', 'hiring', "
+        "'job vacancies', 'latest jobs', 'job openings', 'current vacancies', "
+        "'open vacancies', 'career opportunities', 'job opportunities', "
+        "'job recruitment', 'multiple vacancies', 'various positions', "
+        "'urgent vacancies', 'ongoing recruitment', 'graduate vacancies', 'recruitment') "
+        "OR title ~* '(?:recruitment|vacancies|openings)\\s*\\(\\s*\\d+\\s*positions?\\s*\\)'"
+        ")"
+    )
+    junk_preview = conn.execute(
+        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE {junk_where}"
+    ).fetchall()
+    for jid, comp, ttl in junk_preview:
+        deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
+    cur_junk = conn.execute(f"DELETE FROM monitored_jobs WHERE {junk_where}")
+    pruned_junk = max(0, int(cur_junk.rowcount or 0))
+
+    # 2d. Prune stale non-evergreen active rows older than stale_active_days,
+    # keeping live monitored-board roles confirmed active within the past 14 days.
+    live_board_grace_cutoff = ts - 14 * 86400.0
+    stale_where = (
+        "status = 'active' AND posted_at IS NOT NULL AND TRIM(posted_at) != '' "
+        "AND posted_at < ? "
+        "AND COALESCE(canonical_json, '') NOT LIKE '%\"evergreen\"%' "
+        "AND (board_id IS NULL OR last_checked_at IS NULL OR last_checked_at < ?)"
+    )
+    stale_preview = conn.execute(
+        f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE {stale_where}",
+        (stale_active_iso, live_board_grace_cutoff),
+    ).fetchall()
+    for jid, comp, ttl in stale_preview:
+        deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
+    cur_stale = conn.execute(
+        f"DELETE FROM monitored_jobs WHERE {stale_where}",
+        (stale_active_iso, live_board_grace_cutoff),
+    )
+    pruned_stale = max(0, int(cur_stale.rowcount or 0))
+
     # 3. Prune expired enrichment cache & terminal state rows safely
     pruned_cache = _safe_delete_optional_table(
         conn,
@@ -150,6 +217,9 @@ def prune_neon_storage(
     return {
         "pruned_unseen_jobs": pruned_unseen,
         "pruned_rss_jobs": pruned_rss,
+        "pruned_hollow_shells": pruned_hollow,
+        "pruned_junk_titles": pruned_junk,
+        "pruned_stale_active": pruned_stale,
         "pruned_cache_rows": pruned_cache,
         "pruned_state_rows": pruned_states,
         "deleted_urls": list(dict.fromkeys(deleted_urls)),
