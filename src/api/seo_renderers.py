@@ -13,6 +13,7 @@ from typing import Any
 from src.core.countries import country_name_for_code
 from src.core.models import JobListing, JobSalary
 from src.extraction.eligibility_extractor import evaluate_eligibility_for_country
+from src.extraction.field_normalizer import extract_application_email
 from src.extraction.llm_eligibility import annualize_salary_to_usd
 
 ROUTE_META_START = "<!-- bp:route-meta:start -->"
@@ -254,6 +255,8 @@ def inject_into_vite_shell(
     jsonld_objects: list[dict[str, Any]] | None = None,
     og_image_url: str | None = None,
     og_image_alt: str | None = None,
+    ssr_page_attr: str = 'data-ssr-seo-page="true"',
+    embedded_json_script: str = "",
 ) -> str:
     """Inject head metadata, JSON-LD, and semantic body HTML into Vite's built dist/index.html."""
     og_image = og_image_url or f"{site_origin.rstrip('/')}{OG_IMAGE_PATH}"
@@ -306,10 +309,10 @@ def inject_into_vite_shell(
         shell = shell.replace("</head>", f"{head_block}\n  </head>", 1)
 
     wrapped_body = (
-        '<div data-ssr-seo-page="true" class="mx-auto max-w-3xl px-6 py-10 text-[var(--ink)]">'
+        f'<div {ssr_page_attr} class="mx-auto max-w-[740px] px-6 py-10 text-[var(--ink)]">'
         '<header class="mb-8 flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">'
-        '<a href="/" class="text-[15px] font-semibold tracking-tight">Bottom Pot</a>'
-        '<a href="/app" class="text-[13.5px] font-medium underline underline-offset-4">Search live jobs</a>'
+        '<a href="/" class="text-[15.5px] font-semibold tracking-[-0.024em]">Bottom Pot</a>'
+        '<a href="/app" class="inline-flex h-9 items-center rounded-md bg-[var(--ink)] px-4 text-[13.5px] font-medium text-[var(--bg)]">Search jobs</a>'
         "</header>"
         f"{body_html}"
         "</div>"
@@ -318,6 +321,8 @@ def inject_into_vite_shell(
         shell = shell.replace('<div id="root"></div>', f'<div id="root">{wrapped_body}</div>', 1)
     elif "</body>" in shell:
         shell = shell.replace("</body>", f'<div id="root">{wrapped_body}</div></body>', 1)
+    if embedded_json_script and "</body>" in shell:
+        shell = shell.replace("</body>", f"    {embedded_json_script}\n  </body>", 1)
     return shell
 
 
@@ -452,46 +457,94 @@ def render_leaf_job_html(
             "</section>"
         )
 
+    from urllib.parse import quote, urlsplit
+
     from src.safety.url_safety import safe_http_url
 
     safe_apply_url = safe_http_url(job.apply_url)
-    apply_block = (
-        ""
-        if (is_expired or not safe_apply_url)
-        else (
-            '<div class="mt-6 mb-8 flex flex-wrap items-center gap-3">'
-            f'<a href="{html.escape(safe_apply_url, quote=True)}" rel="noopener noreferrer" '
-            'class="inline-flex items-center justify-center rounded-[6px] bg-[var(--accent)] px-5 py-2.5 text-[14px] font-semibold text-[var(--accent-foreground)] hover:opacity-90">'
-            f"Apply directly at {html.escape(job.company)}</a>"
-            '<a href="/app" class="inline-flex items-center justify-center rounded-[6px] border border-[var(--border)] px-4 py-2.5 text-[14px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]">'
-            "Browse more jobs</a>"
+    apply_host = (urlsplit(safe_apply_url).hostname or "").lower() if safe_apply_url else ""
+    is_agg_apply = any(
+        apply_host == d or apply_host.endswith(f".{d}")
+        for d in ("myjobmag.com", "hotnigerianjobs.com")
+    )
+    app_email = extract_application_email(job.description) if is_agg_apply else None
+    if is_expired or (not safe_apply_url and not app_email):
+        apply_block = ""
+    elif app_email:
+        mailto_href = f"mailto:{app_email}?subject={quote(f'Application for {job.title}')}"
+        apply_block = (
+            '<div class="mt-6 mb-8 flex flex-wrap items-center gap-2.5">'
+            f'<a href="{html.escape(mailto_href, quote=True)}" '
+            'class="inline-flex h-10 items-center justify-center rounded-md bg-[var(--accent)] px-5 text-[14px] font-semibold text-[var(--accent-foreground)] hover:opacity-95">'
+            "Apply by email</a>"
+            '<a href="/app" class="inline-flex h-10 items-center justify-center rounded-md border border-[var(--border)] px-4 text-[13.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]">'
+            "All live jobs</a>"
             "</div>"
         )
-    )
-    meta_chips = [wm_snapshot]
+    else:
+        cta_label = "Open listing" if is_agg_apply else "Open employer listing"
+        apply_block = (
+            '<div class="mt-6 mb-8 flex flex-wrap items-center gap-2.5">'
+            f'<a href="{html.escape(safe_apply_url, quote=True)}" rel="noopener noreferrer" '
+            'class="inline-flex h-10 items-center justify-center rounded-md bg-[var(--accent)] px-5 text-[14px] font-semibold text-[var(--accent-foreground)] hover:opacity-95">'
+            f"{cta_label}</a>"
+            '<a href="/app" class="inline-flex h-10 items-center justify-center rounded-md border border-[var(--border)] px-4 text-[13.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]">'
+            "All live jobs</a>"
+            "</div>"
+        )
+
+    fact_tiles: list[tuple[str, str]] = [("Setup", wm_snapshot)]
     if sal_display != "Not stated":
-        meta_chips.append(sal_display)
+        fact_tiles.append(("Pay", sal_display))
     if visa_display != "Unstated":
-        meta_chips.append(f"Visa: {visa_display}")
-    meta_chips.append(f"Verified {verified_label}")
-    chips_html = "".join(
-        '<span class="inline-flex items-center rounded-[4px] border border-[var(--border)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--ink-muted)]">'
-        f"{html.escape(chip)}</span>"
-        for chip in meta_chips
+        fact_tiles.append(("Visa", visa_display))
+    fact_tiles.append(("Verified", verified_label))
+    facts_html = "".join(
+        '<div class="min-w-0">'
+        f'<div class="text-[12px] text-[var(--ink-subtle)]">{html.escape(lbl)}</div>'
+        f'<div class="mt-1 text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--ink)]">{html.escape(val)}</div>'
+        "</div>"
+        for lbl, val in fact_tiles
     )
     desc_html = _render_safe_markdown_html(job.description)
     body_html = (
         "<main>"
         f"{closed_html}"
         "<article>"
-        f'<p class="text-[14px] font-medium text-[var(--ink-muted)]">{html.escape(job.company)}</p>'
-        f'<h1 class="mt-1 text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] leading-[1.15] text-[var(--ink)]">{html.escape(job.title)}</h1>'
-        f'<div data-geo-snapshot="true" aria-label="Fact Snapshot" class="mt-4 flex flex-wrap gap-2">{chips_html}</div>'
+        f'<p class="text-[14px] font-semibold text-[var(--ink)]">{html.escape(job.company)}</p>'
+        f'<h1 class="mt-2 text-[28px] sm:text-[36px] font-semibold tracking-[-0.034em] leading-[1.1] text-[var(--ink)]">{html.escape(job.title)}</h1>'
+        f'<div data-geo-snapshot="true" aria-label="Fact Snapshot" class="mt-6 grid grid-cols-2 sm:flex sm:flex-wrap gap-x-9 gap-y-3.5 rounded-lg bg-[var(--surface-subtle)] px-5 py-4">{facts_html}</div>'
         f"{apply_block}"
-        f'<section class="border-t border-[var(--border-subtle)] pt-6"><h2 class="sr-only">Job Description</h2>{desc_html}</section>'
+        f'<section class="pt-2"><h2 class="text-[18px] font-semibold tracking-[-0.022em] text-[var(--ink)] mb-3">Job overview</h2>{desc_html}</section>'
         "</article>"
         "</main>"
     )
+
+    ssr_payload = {
+        "job": {**job.model_dump(mode="json", exclude_none=True), "canonical_path": build_leaf_job_path(job)},
+        "is_expired": bool(is_expired),
+        "similar_jobs": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "company": s.company,
+                "location": s.location,
+                "work_model": s.work_model,
+                "canonical_path": build_leaf_job_path(s),
+            }
+            for s in (similar_jobs or [])[:5]
+        ],
+        "ghost_signals": ghost_signals or {},
+    }
+    encoded_ssr = (
+        json.dumps(ssr_payload, ensure_ascii=False, separators=(",", ":"))
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+    embedded_script = f'<script id="bp-ssr-job-data" type="application/json">{encoded_ssr}</script>'
 
     jsonld = build_job_posting_jsonld(job, canonical_url=canonical_url, is_expired=is_expired)
     return inject_into_vite_shell(
@@ -505,6 +558,8 @@ def render_leaf_job_html(
         jsonld_objects=[jsonld] if jsonld else [],
         og_image_url=og_image_url,
         og_image_alt=og_image_alt,
+        ssr_page_attr='data-ssr-job-page="true"',
+        embedded_json_script=embedded_script,
     )
 
 

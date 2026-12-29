@@ -271,11 +271,17 @@ async def run_global_feeds_sync(
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 stats["errors"].append(f"global_sitemap:{mcfg.source_id}:{type(exc).__name__}")
 
-    # 4d) Guarded Himalayas public JSON API (worldwide + Nigeria remote roles)
+    # 4d) Zero-proxy Himalayas -> direct employer ATS board & form URL resolver
     if settings.himalayas_feed_enabled and himalayas_config and himalayas_config.enabled:
         try:
             h_conn = HimalayasConnector(himalayas_config, transport=transport)
             h_jobs = await h_conn.fetch_jobs(known_urls=known_urls)
+            if h_conn.discovered_board_candidates:
+                await asyncio.to_thread(
+                    registry.register_candidates_batch,
+                    h_conn.discovered_board_candidates,
+                    max_per_request=25,
+                )
             stats["himalayas_stats"] = h_conn.last_stats
             stats["himalayas_ingested"] += await asyncio.to_thread(
                 persist_ingested_jobs,

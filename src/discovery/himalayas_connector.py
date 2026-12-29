@@ -7,13 +7,14 @@ title-vs-locationRestrictions contradiction guards, and Markdown description cle
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from loguru import logger
@@ -34,7 +35,7 @@ from src.safety.url_safety import (
     fetch_public_https_bytes,
     safe_http_url,
 )
-from src.storage.registry_schema import clean_description_for_storage
+from src.storage.registry_schema import BoardCandidateInput, clean_description_for_storage
 
 HIMALAYAS_SEARCH_URL = "https://himalayas.app/jobs/api/search"
 
@@ -349,6 +350,222 @@ def parse_himalayas_job(
     return job, "ok"
 
 
+_LEGAL_SUFFIX_RE = re.compile(
+    r"\b(?:inc|ltd|llc|co|corp|corporation|group|labs|ventures|limited|plc|gmbh)\b\.?$",
+    re.IGNORECASE,
+)
+_TITLE_STOP_WORDS: frozenset[str] = frozenset({
+    "a", "an", "the", "of", "at", "and", "or", "in", "for", "to", "with", "on", "remote",
+})
+_ATS_PROBE_ENDPOINTS: tuple[tuple[str, Any], ...] = (
+    ("greenhouse", lambda t: f"https://boards-api.greenhouse.io/v1/boards/{t}/jobs"),
+    ("ashby", lambda t: f"https://api.ashbyhq.com/posting-api/job-board/{t}"),
+    ("lever", lambda t: f"https://api.lever.co/v0/postings/{t}?mode=json"),
+    ("workable", lambda t: f"https://apply.workable.com/api/v1/widget/accounts/{t}"),
+    ("pinpointhq", lambda t: f"https://{t}.pinpointhq.com/postings.json"),
+    ("recruitee", lambda t: f"https://{t}.recruitee.com/api/offers/"),
+    ("smartrecruiters", lambda t: f"https://api.smartrecruiters.com/v1/companies/{t}/postings?limit=25"),
+)
+
+
+def is_himalayas_proxy_url(raw_url: str | None) -> bool:
+    if not raw_url:
+        return True
+    try:
+        host = (urlsplit(raw_url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return True
+    return not host or host == "himalayas.app" or host.endswith(".himalayas.app")
+
+
+def slug_variants(company_slug: str) -> list[str]:
+    """Generate up to 3 normalized ATS slug variants for a Himalayas company slug."""
+    s = re.sub(r"[^a-z0-9-]+", "-", (company_slug or "").lower().strip()).strip("-")
+    if not s:
+        return []
+    stripped_legal = re.sub(
+        r"-(?:inc|ltd|llc|io|ai|co|corp|group|labs|ventures)$", "", s
+    ).strip("-")
+    stripped_jobs = re.sub(r"^jobs-", "", s).strip("-")
+    out: list[str] = []
+    for cand in (s, stripped_legal, stripped_jobs, s.replace("-", ""), stripped_legal.replace("-", "")):
+        c = cand.strip("-")
+        if c and c not in out:
+            out.append(c)
+    return out[:3]
+
+
+def _norm_company_name(value: str | None) -> str:
+    clean = re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+    while True:
+        trimmed = _LEGAL_SUFFIX_RE.sub("", clean).strip()
+        if trimmed == clean:
+            break
+        clean = trimmed
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def _title_tokens(title: str | None) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", (title or "").lower())
+        if tok not in _TITLE_STOP_WORDS and len(tok) > 1
+    }
+
+
+def _titles_match(a: str | None, b: str | None) -> bool:
+    na = re.sub(r"[^a-z0-9]+", " ", (a or "").lower()).strip()
+    nb = re.sub(r"[^a-z0-9]+", " ", (b or "").lower()).strip()
+    if not na or not nb:
+        return False
+    if len(na) >= 6 and len(nb) >= 6 and (na == nb or na in nb or nb in na):
+        return True
+    ta, tb = _title_tokens(na), _title_tokens(nb)
+    if not ta or not tb:
+        return False
+    overlap = len(ta & tb)
+    union = len(ta | tb)
+    return union > 0 and (overlap / union) >= 0.55
+
+
+def _extract_ats_probe_items(
+    provider: str, token: str, payload: Any
+) -> tuple[str | None, list[dict[str, str]]]:
+    """Return ``(board_org_name, [{id, title, apply_url}])`` for a probed ATS JSON response."""
+    items: list[dict[str, str]] = []
+    org_name: str | None = None
+    if provider == "greenhouse" and isinstance(payload, dict):
+        org_name = str(payload.get("name") or "").strip() or None
+        for row in payload.get("jobs") or []:
+            if not isinstance(row, dict):
+                continue
+            url = safe_http_url(str(row.get("absolute_url") or ""))
+            title = str(row.get("title") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "ashby" and isinstance(payload, dict):
+        org_name = str(payload.get("organizationName") or payload.get("name") or "").strip() or None
+        for row in payload.get("jobs") or []:
+            if not isinstance(row, dict):
+                continue
+            url = safe_http_url(str(row.get("jobUrl") or row.get("applyUrl") or ""))
+            title = str(row.get("title") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "lever" and isinstance(payload, list):
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            url = safe_http_url(str(row.get("hostedUrl") or row.get("applyUrl") or ""))
+            title = str(row.get("text") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "workable" and isinstance(payload, dict):
+        org_name = str(payload.get("name") or "").strip() or None
+        for row in payload.get("jobs") or []:
+            if not isinstance(row, dict):
+                continue
+            url = safe_http_url(str(row.get("url") or row.get("application_url") or ""))
+            title = str(row.get("title") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("shortcode") or row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "pinpointhq" and isinstance(payload, dict):
+        for row in payload.get("data") or []:
+            if not isinstance(row, dict):
+                continue
+            if org_name is None:
+                org_name = str(row.get("company_name") or "").strip() or None
+            url = safe_http_url(str(row.get("url") or ""))
+            title = str(row.get("title") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "recruitee" and isinstance(payload, dict):
+        for row in payload.get("offers") or []:
+            if not isinstance(row, dict):
+                continue
+            if org_name is None:
+                org_name = str(row.get("company_name") or "").strip() or None
+            url = safe_http_url(str(row.get("careers_url") or row.get("careers_apply_url") or ""))
+            title = str(row.get("title") or "").strip()
+            if title and url:
+                items.append({"id": str(row.get("id") or ""), "title": title, "apply_url": url})
+    elif provider == "smartrecruiters" and isinstance(payload, dict):
+        for row in payload.get("content") or []:
+            if not isinstance(row, dict):
+                continue
+            if org_name is None and isinstance(row.get("company"), dict):
+                org_name = str(row["company"].get("name") or "").strip() or None
+            pid = str(row.get("id") or "").strip()
+            url = safe_http_url(
+                str(row.get("applyUrl") or (f"https://jobs.smartrecruiters.com/{token}/{pid}" if pid else ""))
+            )
+            title = str(row.get("name") or "").strip()
+            if title and url:
+                items.append({"id": pid, "title": title, "apply_url": url})
+    return org_name, items
+
+
+@dataclass(frozen=True)
+class ResolvedAtsBoard:
+    provider: str
+    token: str
+    org_name: str | None
+    postings: list[dict[str, str]]
+    matched_by: str
+
+
+async def resolve_company_direct_ats(
+    client: httpx.AsyncClient,
+    company_name: str,
+    company_slug: str,
+    himalayas_titles: list[str],
+    *,
+    concurrency: int = 12,
+) -> ResolvedAtsBoard | None:
+    """Probe 7 zero-auth ATS APIs and accept ONLY verified title- or word-boundary org matches."""
+    variants = slug_variants(company_slug)
+    if not variants:
+        return None
+    target_norm = _norm_company_name(company_name)
+    sem = asyncio.Semaphore(max(1, concurrency))
+    hits: list[ResolvedAtsBoard] = []
+
+    async def _probe(prov: str, url: str, token: str) -> None:
+        async with sem:
+            try:
+                status, body, _, _ = await fetch_public_https_bytes(
+                    client, url, timeout=8.0, max_bytes=4 * 1024 * 1024
+                )
+                if status != 200 or not body:
+                    return
+                payload = json.loads(body.decode("utf-8", errors="replace"))
+            except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError, OSError):
+                return
+            org_name, postings = _extract_ats_probe_items(prov, token, payload)
+            if not postings:
+                return
+            # 1) Primary verification: live ATS posting title matches a Himalayas title.
+            if any(_titles_match(ht, p["title"]) for ht in himalayas_titles for p in postings):
+                hits.append(ResolvedAtsBoard(prov, token, org_name, postings, "title"))
+                return
+            # 2) Secondary verification: strict word-boundary org name match (e.g. "mini o" != "minio").
+            if target_norm and org_name and _norm_company_name(org_name) == target_norm:
+                hits.append(ResolvedAtsBoard(prov, token, org_name, postings, "org_name"))
+
+    await asyncio.gather(
+        *(
+            _probe(prov, builder(tok), tok)
+            for tok in variants
+            for prov, builder in _ATS_PROBE_ENDPOINTS
+        )
+    )
+    if not hits:
+        return None
+    # Prefer title-verified matches over org-name-only matches, then richest active board.
+    hits.sort(key=lambda h: (0 if h.matched_by == "title" else 1, -len(h.postings)))
+    return hits[0]
+
+
 @dataclass(frozen=True)
 class HimalayasFeedConfig:
     source_id: str = "himalayas_remote"
@@ -360,7 +577,7 @@ class HimalayasFeedConfig:
 
 
 class HimalayasConnector:
-    """Fetches guarded worldwide & Nigeria-eligible remote jobs from Himalayas JSON API."""
+    """Zero-proxy Himalayas connector: resolves direct employer ATS boards & form URLs only."""
 
     def __init__(
         self,
@@ -371,10 +588,12 @@ class HimalayasConnector:
         self.config = config or HimalayasFeedConfig()
         self._transport = transport
         self.last_stats: dict[str, int] = {}
+        self.discovered_board_candidates: list[BoardCandidateInput] = []
 
     async def fetch_jobs(self, *, known_urls: set[str] | None = None) -> list[JobListing]:
         if not self.config.enabled:
             return []
+        self.discovered_board_candidates = []
         known = known_urls or set()
         urls: list[str] = []
         for page in range(1, max(0, self.config.max_pages_worldwide) + 1):
@@ -387,7 +606,7 @@ class HimalayasConnector:
             client_kwargs["transport"] = self._transport
 
         seen_guids: set[str] = set()
-        per_company: dict[str, int] = {}
+        by_company: dict[str, list[tuple[dict[str, Any], JobListing]]] = {}
         accepted: list[JobListing] = []
         stats = {
             "raw_fetched": 0,
@@ -395,13 +614,14 @@ class HimalayasConnector:
             "company_capped": 0,
             "rejected_other": 0,
             "skipped_known": 0,
+            "direct_ats_boards_discovered": 0,
+            "direct_jobs_resolved": 0,
+            "proxy_skipped": 0,
             "accepted": 0,
         }
 
         async with create_ssrf_safe_async_client(**client_kwargs) as client:
             for url in urls:
-                if len(accepted) >= self.config.max_items_per_run:
-                    break
                 try:
                     status, body, _, _ = await fetch_public_https_bytes(
                         client, url, timeout=20.0, max_bytes=4 * 1024 * 1024
@@ -437,14 +657,82 @@ class HimalayasConnector:
                             stats["rejected_other"] += 1
                         continue
                     co_key = job.company_slug or _slugify(job.company) or job.company.lower()
-                    if per_company.get(co_key, 0) >= self.config.max_per_company:
+                    bucket = by_company.setdefault(co_key, [])
+                    if len(bucket) >= self.config.max_per_company:
                         stats["company_capped"] += 1
                         continue
-                    per_company[co_key] = per_company.get(co_key, 0) + 1
-                    accepted.append(job)
-                    stats["accepted"] += 1
+                    bucket.append((raw, job))
+
+            # Resolve each non-spam company against 7 direct public ATS APIs (strict zero-proxy).
+            seen_boards: set[tuple[str, str]] = set()
+            for co_key, entries in by_company.items():
+                if len(accepted) >= self.config.max_items_per_run:
+                    break
+                sample_job = entries[0][1]
+                # Emit immediately if Himalayas itself ever returns a genuine external apply URL.
+                remaining_entries: list[JobListing] = []
+                for _raw, job in entries:
+                    if not is_himalayas_proxy_url(job.apply_url):
+                        accepted.append(job)
+                        stats["direct_jobs_resolved"] += 1
+                        stats["accepted"] += 1
+                    else:
+                        remaining_entries.append(job)
+                if not remaining_entries:
+                    continue
+
+                board = await resolve_company_direct_ats(
+                    client,
+                    sample_job.company,
+                    co_key,
+                    [j.title for j in remaining_entries],
+                )
+                if board is None:
+                    stats["proxy_skipped"] += len(remaining_entries)
+                    continue
+
+                board_key = (board.provider, board.token)
+                if board_key not in seen_boards:
+                    seen_boards.add(board_key)
+                    self.discovered_board_candidates.append(
+                        BoardCandidateInput(
+                            ats_provider=board.provider,
+                            board_token=board.token,
+                            company_name=sample_job.company,
+                            source_url=board.postings[0]["apply_url"] if board.postings else None,
+                            discovery_source="himalayas_ats_resolver",
+                        )
+                    )
+                    stats["direct_ats_boards_discovered"] += 1
+
+                for job in remaining_entries:
                     if len(accepted) >= self.config.max_items_per_run:
                         break
+                    matched_post = next(
+                        (p for p in board.postings if _titles_match(job.title, p["title"])),
+                        None,
+                    )
+                    if not matched_post or is_himalayas_proxy_url(matched_post["apply_url"]):
+                        stats["proxy_skipped"] += 1
+                        continue
+                    ext_url = matched_post["apply_url"]
+                    if ext_url in known:
+                        stats["skipped_known"] += 1
+                        continue
+                    ats_jid = matched_post["id"] or hashlib.sha256(ext_url.encode("utf-8")).hexdigest()[:16]
+                    resolved_job = job.model_copy(
+                        update={
+                            "id": f"{board.provider}:{board.token}:{ats_jid}",
+                            "provider": board.provider,
+                            "ats_source": board.provider,
+                            "company_slug": board.token,
+                            "apply_url": ext_url,
+                            "source_url": ext_url,
+                        }
+                    )
+                    accepted.append(resolved_job)
+                    stats["direct_jobs_resolved"] += 1
+                    stats["accepted"] += 1
 
         self.last_stats = stats
         return accepted

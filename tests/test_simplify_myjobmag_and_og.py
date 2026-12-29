@@ -551,3 +551,249 @@ def test_dynamic_og_image_ssr_job_preview_and_canonical_path(clean_pg: str) -> N
     with reg._get_connection() as conn:
         set_company_blocked(conn, "paystack", blocked=True)
     assert client.get(f"/api/og/job/{short_id}.png").status_code == 410
+
+
+def test_myjobmag_moa_extraction_apply_resolver_and_share_html() -> None:
+    from src.api.seo_renderers import render_leaf_job_html
+    from src.discovery.universal_connectors import GenericRssConnector, RssFeedConfig
+    from src.extraction.field_normalizer import (
+        extract_application_email,
+        extract_myjobmag_apply_redirect_url,
+        extract_myjobmag_detail_markdown,
+    )
+
+    mjm_html = """
+    <html><body>
+      <ul class="read-ul">
+        <li id="printable" class="job-description">
+          <ul><li>Register for our free webinar, <a href="/course/win">Stand Out</a> and get hired.</li></ul>
+          <p>Acme Nigeria builds reliable payment software for African merchants.</p>
+          <a href="/jobs-at/acme">View All Jobs at Acme</a>
+          <h2><a href="/job/backend-engineer-acme">Backend Engineer</a></h2>
+          <div class="job-details">
+            <ul>
+              <li>Job Type <a href="/jobs-by-type/full-time">Full Time</a></li>
+              <li>Qualification</li>
+              <li>Experience</li>
+              <li>Location <a href="/jobs-location/lagos">Lagos</a></li>
+            </ul>
+            <p><strong>Responsibilities:</strong></p>
+            <ul>
+              <li>Design resilient payment APIs and PostgreSQL schemas for high-throughput merchant settlements.</li>
+              <li>Mentor junior engineers and maintain clean automated integration tests across services.</li>
+            </ul>
+          </div>
+          <h2 id="application-method"><b>Method of Application</b></h2>
+          <div class="mag-b bm-b-30">
+            <p>Interested and qualified candidates should send their CV to: <strong>careers@acmenigeria.ng</strong></p>
+          </div>
+          <p><b>Build your CV for free.</b> <a href="/cv">Download in different templates.</a></p>
+        </li>
+      </ul>
+    </body></html>
+    """
+    extracted = extract_myjobmag_detail_markdown(mjm_html)
+    assert extracted is not None
+    assert "webinar" not in extracted.lower()
+    assert "build your cv" not in extracted.lower()
+    assert "**Qualification:** - Experience" not in extracted
+    assert "- **Job Type:** Full Time" in extracted
+    assert "- **Location:** Lagos" in extracted
+    assert "### Method of Application" in extracted
+    assert "**careers@acmenigeria.ng**" in extracted
+    assert format_myjobmag_markdown(extracted) == extracted
+
+    # extract_application_email scans ONLY Method of Application / How to Apply and skips aggregator/example domains
+    assert extract_application_email(extracted) == "careers@acmenigeria.ng"
+    assert extract_application_email("Contact press@acme.com for media.\n\n### Requirements\n- Python") is None
+    assert extract_application_email("### Method of Application\nSend CV to support@myjobmag.com or hr@realco.ng") == "hr@realco.ng"
+
+    # GenericRssConnector: JSON-LD missing MoA + HTML #application-method + /apply-now 302 UTM stripping
+    portal_html = """
+    <html><head><script type="application/ld+json">{
+      "@context": "https://schema.org",
+      "@type": "JobPosting",
+      "title": "Home Driver",
+      "description": "Drive executive team safely across Lagos mainland routes with valid license and strong knowledge of traffic regulations.",
+      "hiringOrganization": {"name": "The Place"},
+      "jobLocation": {"address": {"addressLocality": "Lagos"}}
+    }</script></head><body>
+      <ul class="read-ul">
+        <li id="printable" class="job-description">
+          <div class="job-details">
+            <p>Drive executive team safely across Lagos mainland routes with valid license and strong knowledge of traffic regulations.</p>
+          </div>
+          <h2 id="application-method"><b>Method of Application</b></h2>
+          <div class="mag-b bm-b-30">
+            Interested and qualified? Go to <a href="/apply-now/1426700">The Place on SmartRecruiters</a> to apply.
+          </div>
+        </li>
+      </ul>
+    </body></html>
+    """
+    assert extract_myjobmag_apply_redirect_url(portal_html) == "https://www.myjobmag.com/apply-now/1426700"
+
+    rss_xml = (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>MJM</title>'
+        "<item><title>Home Driver at The Place</title>"
+        "<link>https://www.myjobmag.com/jobs/home-driver-at-the-place</link>"
+        "<description>Short summary</description></item></channel></rss>"
+    )
+
+    def _rss_handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u.endswith("jobsxml.xml"):
+            return httpx.Response(200, content=rss_xml.encode("utf-8"))
+        if u.endswith("home-driver-at-the-place"):
+            return httpx.Response(200, text=portal_html)
+        if u.endswith("/apply-now/1426700"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://jobs.smartrecruiters.com/ThePlace1/744?utm_source=MyJobMag&ref=ok"},
+            )
+        return httpx.Response(404)
+
+    rss_jobs = asyncio.run(
+        GenericRssConnector(
+            RssFeedConfig(
+                source_id="myjobmag_ng",
+                feed_url="https://www.myjobmag.com/jobsxml.xml",
+                provider_name="myjobmag",
+                default_country="Nigeria",
+                hydrate_detail=True,
+                max_items_per_run=5,
+            ),
+            transport=httpx.MockTransport(_rss_handler),
+        ).fetch_jobs()
+    )
+    assert len(rss_jobs) == 1
+    assert "### Method of Application" in (rss_jobs[0].description or "")
+    assert rss_jobs[0].apply_url == "https://jobs.smartrecruiters.com/ThePlace1/744?ref=ok"
+    assert rss_jobs[0].source_url == "https://www.myjobmag.com/jobs/home-driver-at-the-place"
+
+    # SSR leaf HTML embeds bp-ssr-job-data outside #root, uses data-ssr-job-page, preserves og:image, uses mailto fallback
+    email_job = JobListing(
+        id="myjobmag_ng:email1",
+        provider="myjobmag",
+        ats_source="myjobmag",
+        data_source="scrape",
+        scraped_at=datetime.now(timezone.utc),
+        query_used="myjobmag_ng",
+        title="Account Officer",
+        company="Citi Residence",
+        location="Lagos",
+        work_model="in_person",
+        description=extracted,
+        apply_url="https://www.myjobmag.com/jobs/account-officer",
+        source_url="https://www.myjobmag.com/jobs/account-officer",
+    )
+    html_out = render_leaf_job_html(
+        email_job,
+        template_html='<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+        site_origin="https://bottom-pot-puce.vercel.app",
+    )
+    assert 'data-ssr-job-page="true"' in html_out
+    assert '<script id="bp-ssr-job-data" type="application/json">' in html_out
+    assert html_out.index('id="bp-ssr-job-data"') > html_out.index("</div>")
+    assert f"/api/og/job/{job_short_id(email_job.id)}.png" in html_out
+    assert 'href="mailto:careers@acmenigeria.ng?subject=Application%20for%20Account%20Officer"' in html_out
+    assert "Apply by email" in html_out
+
+
+def test_workday_cxs_location_jsonld_markdown_and_microsoft_star_bullets_salary() -> None:
+    from src.ats.ats_url_parser import parse_workday_url
+    from src.discovery.universal_connectors import extract_job_posting_jsonld
+    from src.extraction.field_normalizer import to_markdown
+
+    # 1) parse_workday_url keeps location_segment in cxs_url
+    wd = parse_workday_url(
+        "https://mtb.wd5.myworkdayjobs.com/Campus/job/Amherst-NY/Corporate-Summer-Intern_R92326"
+    )
+    assert wd is not None
+    assert (
+        wd.cxs_url
+        == "https://mtb.wd5.myworkdayjobs.com/wday/cxs/mtb/Campus/job/Amherst-NY/Corporate-Summer-Intern_R92326"
+    )
+
+    # 2) extract_job_posting_jsonld preserves Markdown structure instead of flat text
+    treatspace_html = """
+    <html><head><script type="application/ld+json">{
+      "@context": "https://schema.org",
+      "@type": "JobPosting",
+      "title": "Associate Full-Stack Product Engineer",
+      "description": "&lt;p&gt;Build healthcare software.&lt;/p&gt;&lt;h3&gt;What you will do&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Ship APIs&lt;/li&gt;&lt;li&gt;Test end to end&lt;/li&gt;&lt;/ul&gt;",
+      "hiringOrganization": {"name": "Treatspace"}
+    }</script></head><body></body></html>
+    """
+    jld = extract_job_posting_jsonld(treatspace_html)
+    assert jld is not None
+    jld_desc = jld["description"]
+    assert "\n" in jld_desc
+    assert "- Ship APIs" in jld_desc
+    assert "- Test end to end" in jld_desc
+
+    # 3) Inline plain-text ' * ' bullets expand cleanly + Simplify extracts disclosed salary
+    ms_wall = (
+        "Implement maintainable, testable code for features that protect sensitive data across global cloud systems. "
+        "* Partner with product, privacy, and security stakeholders to clarify requirements and communicate tradeoffs. "
+        "* Explore design options with experienced engineers and document dependencies between services carefully. "
+        "* Create and execute unit, integration, and security-focused tests reviewing code for reliability. "
+        "* Support safe implementation and deployment practices with monitoring and rollback readiness. "
+        "Software Engineering IC2 - The typical base pay range for this role across the U.S. is USD $85,400 - $168,100 per year."
+    )
+    ms_md = to_markdown(ms_wall)
+    assert ms_md is not None and "\n\n- Partner with product" in ms_md
+
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    def ms_handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if "listings.json" in u:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "company_name": "Microsoft",
+                        "title": "Software Engineer",
+                        "url": "https://apply.careers.microsoft.com/careers/job/1970393557159027",
+                        "locations": ["Redmond, WA"],
+                        "date_posted": now_ts,
+                        "active": True,
+                        "is_visible": True,
+                        "sponsorship": "Other",
+                    }
+                ],
+            )
+        if "apply.careers.microsoft.com" in u:
+            page = (
+                '<html><head><script type="application/ld+json">'
+                + json.dumps(
+                    {
+                        "@context": "https://schema.org",
+                        "@type": "JobPosting",
+                        "title": "Software Engineer",
+                        "description": ms_wall,
+                        "hiringOrganization": {"name": "Microsoft"},
+                    }
+                )
+                + "</script></head><body></body></html>"
+            )
+            return httpx.Response(200, text=page)
+        return httpx.Response(404)
+
+    ms_jobs = asyncio.run(
+        SimplifyJobsConnector(
+            SimplifyJobsConfig(
+                source_id="simplify_new_grad",
+                listings_json_url=dict(DEFAULT_SIMPLIFY_FEEDS)["simplify_new_grad"],
+                max_items_per_run=5,
+                hydrate_detail=True,
+            ),
+            transport=httpx.MockTransport(ms_handler),
+        ).fetch_jobs()
+    )
+    assert len(ms_jobs) == 1
+    assert "\n\n- Partner with product" in (ms_jobs[0].description or "")
+    assert isinstance(ms_jobs[0].salary, JobSalary)
+    assert ms_jobs[0].salary.minimum == 85400 and ms_jobs[0].salary.maximum == 168100
+    assert ms_jobs[0].salary.currency == "USD" and ms_jobs[0].salary.period == "year"

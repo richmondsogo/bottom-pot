@@ -284,4 +284,67 @@ describe('Bottom Pot v3 frontend transformation invariants', () => {
     expect(tags).toContain('property="og:image:alt"');
     expect(tags).toContain('name="twitter:image:alt"');
   });
+
+  it('builds zero-leakage Apply actions for email, direct ATS, and aggregator fallback roles', async () => {
+    const { buildApplyAction, extractApplicationEmail } = await import('../applyFlow');
+    const now = Date.now();
+
+    const mjmEmailJob = normalizeJob(
+      makeJob({
+        id: 'myjobmag_ng:1',
+        provider: 'myjobmag',
+        title: 'Account Officer',
+        apply_url: 'https://www.myjobmag.com/jobs/account-officer',
+        source_url: 'https://www.myjobmag.com/jobs/account-officer',
+        description:
+          'Questions: press@company.ng\n\n### Method of Application\n\nSend CV to info@myjobmag.com or **hr@citiresidence.ng**',
+      }),
+      now,
+      'NG'
+    );
+    expect(extractApplicationEmail('Contact press@company.ng\n\n### Requirements\n- Excel')).toBeNull();
+    const emailAction = buildApplyAction(mjmEmailJob, mjmEmailJob.description);
+    expect(emailAction).toEqual({
+      kind: 'email',
+      email: 'hr@citiresidence.ng',
+      mailtoHref: 'mailto:hr@citiresidence.ng?subject=Application%20for%20Account%20Officer',
+      label: 'Apply by email',
+    });
+
+    const directJob = normalizeJob(
+      makeJob({
+        id: 'myjobmag_ng:2',
+        provider: 'myjobmag',
+        title: 'Home Driver',
+        apply_url: 'https://jobs.smartrecruiters.com/ThePlace1/744',
+        source_url: 'https://www.myjobmag.com/jobs/home-driver',
+        description: '### Method of Application\n\nGo to SmartRecruiters.',
+      }),
+      now,
+      'NG'
+    );
+    expect(buildApplyAction(directJob, directJob.description)).toEqual({
+      kind: 'direct',
+      url: 'https://jobs.smartrecruiters.com/ThePlace1/744',
+      label: 'Open employer listing',
+    });
+
+    const fallbackJob = normalizeJob(
+      makeJob({
+        id: 'myjobmag_ng:3',
+        provider: 'myjobmag',
+        title: 'Operations Lead',
+        apply_url: 'https://www.myjobmag.com/jobs/ops-lead',
+        source_url: 'https://www.myjobmag.com/jobs/ops-lead',
+        description: '### Method of Application\n\nApply online.',
+      }),
+      now,
+      'NG'
+    );
+    expect(buildApplyAction(fallbackJob, fallbackJob.description)).toEqual({
+      kind: 'fallback',
+      url: 'https://www.myjobmag.com/jobs/ops-lead',
+      label: 'Open listing',
+    });
+  });
 });

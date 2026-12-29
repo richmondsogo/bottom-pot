@@ -329,7 +329,20 @@ def to_markdown(raw: Any) -> str | None:
     result = _PUNCT_SPACE_RE.sub(r"\1\2", result)
     result = _MULTI_NEWLINE_RE.sub("\n\n", result).strip()
     result = _LIST_GAP_RE.sub(r"\1\n", result)
+    result = _expand_inline_star_bullets(result)
     return result or None
+
+
+_INLINE_STAR_BULLET_RE = re.compile(r"(?<=[.!?;:])\s+[*•]\s+(?=[A-Z])")
+
+
+def _expand_inline_star_bullets(text: str) -> str:
+    """Convert dense single-line ' * Bullet' walls of text into Markdown list items."""
+    if not text or len(text) < 400 or text.count("\n") > 2:
+        return text
+    if len(_INLINE_STAR_BULLET_RE.findall(text)) < 3:
+        return text
+    return _INLINE_STAR_BULLET_RE.sub("\n\n- ", text).strip()
 
 
 def clean_html_to_markdown(value: Any) -> str | None:
@@ -338,11 +351,12 @@ def clean_html_to_markdown(value: Any) -> str | None:
 
 
 MYJOBMAG_DETAIL_SELECTORS: tuple[str, ...] = (
+    "li#printable.job-description",
+    ".job-description",
     "div.job-details",
     "div.read-more-content",
     "div.item-desc",
     "div.job-info-details",
-    ".job-description",
 )
 
 HOTNIGERIANJOBS_DETAIL_SELECTORS: tuple[str, ...] = (
@@ -422,8 +436,12 @@ _MJM_INLINE_CV_RE = re.compile(
 )
 _MJM_REL_LINK_RE = re.compile(r"\[([^\]]+)\]\(/[^\s)]+\)")
 _MJM_INLINE_META_RE = re.compile(
-    r"(?:^|\n|\s+)-\s+(Job Type|Qualification|Experience|Location|City|Job Field|Salary Range|Application Closing Date|Slots?)\s+",
+    r"(?:^|\n|\s+)-\s+(Job Type|Qualification|Experience|Location|City|Job Field|Salary Range|Application Closing Date|Slots?)[ \t]+",
     re.IGNORECASE,
+)
+_MJM_BARE_META_BULLET_RE = re.compile(
+    r"^(?:[-*]\s+)(Job Type|Qualification|Experience|Location|City|Job Field|Salary Range|Application Closing Date|Slots?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _MJM_INLINE_HEADING_RE = re.compile(r"\s+(#{2,3})\s+")
 _MJM_HEADING_VALUE_SPLIT_RE = re.compile(
@@ -508,6 +526,7 @@ def format_myjobmag_markdown(text: str | None) -> str:
             pre,
             flags=re.MULTILINE,
         )
+    pre = _MJM_BARE_META_BULLET_RE.sub(r"\1", pre)
 
     raw_lines = [ln.strip() for ln in pre.splitlines()]
     # Strip trailing blank lines and inline nav/promo noise up front.
@@ -836,6 +855,7 @@ def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) 
     result = "\n".join(cleaned_lines).strip()
     if result:
         result = _HIMALAYAS_INLINE_FOOTER_RE.sub("", result).rstrip()
+        result = _expand_inline_star_bullets(result)
     if prov == "myjobmag" and result:
         result = format_myjobmag_markdown(result)
     # Guard against residual HNJ course/role menu dumps.
@@ -846,20 +866,93 @@ def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) 
     return result
 
 
+_APPLY_EMAIL_SECTION_RE = re.compile(
+    r"(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:method\s+of\s+application|how\s+to\s+apply)(?:\*{1,2})?\s*:?\s*(?:\n|$)",
+    re.IGNORECASE,
+)
+_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+_IGNORED_EMAIL_DOMAINS: tuple[str, ...] = (
+    "myjobmag.com",
+    "hotnigerianjobs.com",
+    "example.com",
+    "example.org",
+)
+_MJM_APPLY_NOW_HREF_RE = re.compile(
+    r"^(?:https?://(?:www\.)?myjobmag\.com)?(/apply-now/[^\s\"'#]+)",
+    re.IGNORECASE,
+)
+
+
+def extract_application_email(description: str | None) -> str | None:
+    """Extract an employer application email ONLY from Method of Application / How to Apply."""
+    if not description:
+        return None
+    m = _APPLY_EMAIL_SECTION_RE.search(description)
+    if not m:
+        return None
+    section = description[m.end() :]
+    next_heading = re.search(r"\n#{1,4}\s+", section)
+    if next_heading:
+        section = section[: next_heading.start()]
+    for email_m in _EMAIL_RE.finditer(section):
+        addr = email_m.group(0).strip().rstrip(".,;:")
+        domain = addr.rsplit("@", 1)[-1].lower()
+        if any(domain == d or domain.endswith(f".{d}") for d in _IGNORED_EMAIL_DOMAINS):
+            continue
+        return addr
+    return None
+
+
+def extract_myjobmag_apply_redirect_url(detail_html: str) -> str | None:
+    """Extract the MyJobMag /apply-now/... outbound redirect link if present."""
+    if not detail_html:
+        return None
+    soup = BeautifulSoup(detail_html, "lxml")
+    scopes: list[Any] = []
+    moa = soup.select_one("#application-method")
+    if moa:
+        sib = moa.find_next_sibling(["div", "p", "ul", "ol"])
+        if sib:
+            scopes.append(sib)
+    printable = soup.select_one("li#printable.job-description")
+    if printable:
+        scopes.append(printable)
+    for scope in scopes:
+        for anchor in scope.find_all("a", href=True):
+            href = str(anchor.get("href") or "").strip()
+            hm = _MJM_APPLY_NOW_HREF_RE.match(href)
+            if hm:
+                return f"https://www.myjobmag.com{hm.group(1)}"
+    return None
+
+
 def extract_myjobmag_detail_markdown(detail_html: str) -> str | None:
     """Extract clean Markdown description from a MyJobMag detail page in selector priority order."""
     if not detail_html:
         return None
     soup = BeautifulSoup(detail_html, "lxml")
+    best: str | None = None
     for selector in MYJOBMAG_DETAIL_SELECTORS:
         container = soup.select_one(selector)
         if container:
-            md = to_markdown(str(container))
+            html_fragment = container.decode_contents() if container.name == "li" else str(container)
+            md = to_markdown(html_fragment)
             if md:
                 cleaned = strip_leaked_board_chrome(md, provider="myjobmag")
                 if cleaned and len(cleaned) >= 60:
-                    return cleaned
-    return None
+                    best = cleaned
+                    break
+    if best and "method of application" not in best.lower() and "how to apply" not in best.lower():
+        moa_heading = soup.select_one("#application-method")
+        if moa_heading:
+            moa_block = moa_heading.find_next_sibling(["div", "p", "ul", "ol"])
+            if moa_block:
+                moa_md = to_markdown(str(moa_block))
+                if moa_md:
+                    moa_clean = strip_leaked_board_chrome(moa_md, provider="myjobmag")
+                    if moa_clean:
+                        best = f"{best}\n\n### Method of Application\n\n{moa_clean}"
+    return best
 
 
 def extract_detail_content_markdown(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import re
 import urllib.parse
@@ -31,9 +32,11 @@ from src.core.settings import settings
 from src.extraction.eligibility_extractor import extract_eligibility
 from src.extraction.field_normalizer import (
     extract_detail_content_markdown,
+    extract_myjobmag_apply_redirect_url,
     is_junk_or_roundup_title,
     parse_datetime,
     strip_leaked_board_chrome,
+    to_markdown,
 )
 from src.safety.url_safety import (
     UnsafeRedirectError,
@@ -41,6 +44,51 @@ from src.safety.url_safety import (
     fetch_public_https_bytes,
     safe_http_url,
 )
+
+_AGGREGATOR_HOSTS: tuple[str, ...] = ("myjobmag.com", "hotnigerianjobs.com")
+_UTM_PARAMS: frozenset[str] = frozenset(
+    {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"}
+)
+
+
+def _is_aggregator_host(hostname: str | None) -> bool:
+    host = (hostname or "").strip().lower().rstrip(".")
+    return any(host == d or host.endswith(f".{d}") for d in _AGGREGATOR_HOSTS)
+
+
+def _strip_utm_params(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    kept = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k.lower() not in _UTM_PARAMS]
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(kept), parsed.fragment)
+    )
+
+
+async def resolve_direct_apply_url(client: httpx.AsyncClient, redirect_url: str) -> str | None:
+    """Resolve an aggregator /apply-now/... 302 redirect to a clean direct employer URL."""
+    safe_redir = safe_http_url(redirect_url)
+    if not safe_redir:
+        return None
+    try:
+        resp = await client.head(safe_redir, follow_redirects=False, timeout=8.0)
+        if resp.status_code == 405:
+            async with client.stream("GET", safe_redir, follow_redirects=False, timeout=8.0) as get_resp:
+                location = get_resp.headers.get("location")
+                status_code = get_resp.status_code
+        else:
+            location = resp.headers.get("location")
+            status_code = resp.status_code
+    except (httpx.HTTPError, UnsafeRedirectError, ValueError, OSError):
+        return None
+    if status_code not in (301, 302, 303, 307, 308) or not location:
+        return None
+    candidate = safe_http_url(urllib.parse.urljoin(safe_redir, location.strip()))
+    if not candidate:
+        return None
+    host = urllib.parse.urlsplit(candidate).hostname
+    if not host or _is_aggregator_host(host):
+        return None
+    return _strip_utm_params(candidate)
 
 
 def build_job_eligibility(job: JobListing) -> JobEligibility:
@@ -297,7 +345,8 @@ def extract_job_posting_jsonld(html_text: str, page_url: str = "") -> dict[str, 
         emp_raw = emp_raw[0]
     emp_str = str(emp_raw or "").strip().lower().replace("_", "-") or None
 
-    desc_clean = _clean_html_to_text(str(job_node.get("description") or ""))
+    raw_jld_desc = html.unescape(str(job_node.get("description") or ""))
+    desc_clean = (to_markdown(raw_jld_desc) if raw_jld_desc else None) or ""
     sal_text, sal_obj = _extract_salary_from_jsonld(job_node.get("baseSalary"))
     closing_iso = _parse_human_date(str(job_node.get("validThrough") or "")) or extract_closing_date(desc_clean)
 
@@ -570,14 +619,34 @@ class GenericRssConnector:
                                     jld_apply = safe_http_url(jld.get("apply_url"))
                                     if jld_apply:
                                         apply_url = jld_apply
-                                if not jld or not desc or len(desc) < 160:
+                                is_mjm = self.config.provider_name == "myjobmag"
+                                desc_low = (desc or "").lower()
+                                missing_moa = (
+                                    "method of application" not in desc_low
+                                    and "how to apply" not in desc_low
+                                )
+                                if not jld or not desc or len(desc) < 160 or (is_mjm and missing_moa):
                                     scoped_md = extract_detail_content_markdown(
                                         d_text,
                                         provider=self.config.provider_name,
                                     )
-                                    if scoped_md and len(scoped_md) > len(desc):
+                                    scoped_low = (scoped_md or "").lower()
+                                    scoped_has_moa = (
+                                        "method of application" in scoped_low
+                                        or "how to apply" in scoped_low
+                                    )
+                                    if scoped_md and (
+                                        (is_mjm and missing_moa and scoped_has_moa and len(scoped_md) >= 120)
+                                        or len(scoped_md) > len(desc)
+                                    ):
                                         desc = scoped_md[:10000]
                                     closing_date = closing_date or extract_closing_date(scoped_md)
+                                if is_mjm and _is_aggregator_host(urllib.parse.urlsplit(apply_url).hostname):
+                                    redir_url = extract_myjobmag_apply_redirect_url(d_text)
+                                    if redir_url:
+                                        resolved_apply = await resolve_direct_apply_url(client, redir_url)
+                                        if resolved_apply:
+                                            apply_url = resolved_apply
                         except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError) as exc:
                             logger.debug(f"[rss:{self.config.source_id}] detail hydrate skipped {url}: {exc}")
 

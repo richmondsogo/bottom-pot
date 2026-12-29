@@ -514,7 +514,8 @@ def parse_workday_url(url: str) -> WorkdayUrlParts | None:
 
     canonical_parts = [p for p in (locale, site_id, "job", location_segment, job_slug) if p]
     canonical_posting_url = f"https://{netloc}/{'/'.join(canonical_parts)}"
-    cxs_url = f"https://{netloc}/wday/cxs/{tenant_raw}/{site_id}/job/{job_slug}"
+    cxs_job_path = f"{location_segment}/{job_slug}" if location_segment else job_slug
+    cxs_url = f"https://{netloc}/wday/cxs/{tenant_raw}/{site_id}/job/{cxs_job_path}"
 
     return WorkdayUrlParts(
         tenant=tenant_raw,

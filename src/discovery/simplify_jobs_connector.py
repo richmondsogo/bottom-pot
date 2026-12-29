@@ -26,6 +26,7 @@ from src.discovery.universal_connectors import build_job_eligibility, extract_jo
 from src.extraction.category_classifier import classify_job_category_and_seniority
 from src.extraction.field_normalizer import extract_detail_content_markdown
 from src.extraction.llm_eligibility import canonical_apply_url
+from src.extraction.salary_parser import parse_text_salary
 from src.extraction.work_model import resolve_work_model
 from src.safety.url_safety import (
     UnsafeRedirectError,
@@ -33,7 +34,7 @@ from src.safety.url_safety import (
     fetch_public_https_bytes,
     safe_http_url,
 )
-from src.storage.registry_schema import BoardCandidateInput
+from src.storage.registry_schema import BoardCandidateInput, clean_description_for_storage
 
 DEFAULT_SIMPLIFY_FEEDS: tuple[tuple[str, str], ...] = (
     (
@@ -217,11 +218,11 @@ class SimplifyJobsConnector:
                             )
                         )
                     async with sem:
-                        # 1) Prefer direct public ATS API clients for Greenhouse/Ashby/Lever/Recruitee/Workable.
+                        # 1) Prefer direct public ATS API clients for Greenhouse/Ashby/Lever/Recruitee/Workable/Workday.
                         if (
                             parsed_ats
                             and parsed_ats.job_id
-                            and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable")
+                            and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable", "workday")
                         ):
                             try:
                                 from src.ats.ats_api_client import ATS_CLIENTS
@@ -268,9 +269,16 @@ class SimplifyJobsConnector:
                                 pass
 
                 # Hard quality gate (Bug #3): never emit hollow "Sponsorship metadata: Other" stubs!
-                real_desc = (desc or "").strip()
-                if len(real_desc) < 120:
+                cleaned_desc = clean_description_for_storage(desc, provider=provider) or ""
+                if len(cleaned_desc) < 120:
                     return None
+                real_desc = cleaned_desc
+                if not salary_obj and not salary:
+                    parsed_sal = parse_text_salary(
+                        real_desc, location_hint=location, source="simplify_text"
+                    )
+                    if parsed_sal is not None:
+                        salary_obj = parsed_sal
 
                 # Append sponsorship metadata ONLY when meaningful AND paired with a real description.
                 sponsorship_note = str(row.get("sponsorship") or "").strip()
