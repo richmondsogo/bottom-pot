@@ -49,11 +49,14 @@ SIMPLIFY_JOBS_CONFIGS: tuple[SimplifyJobsConfig, ...] = tuple(
     for src_id, url in DEFAULT_SIMPLIFY_FEEDS
 )
 
-# Stage 4: Stapply all.parquet cohort -> RAM filter & dedupe -> Bulk Lane
+# Stage 4: Stapply CC0 1.0 per-ATS Parquet shards -> RAM filter & dedupe -> Bulk Lane
 STAPPLY_COHORT_CONFIG = StapplyCohortConfig(
+    ats_shards=("pinpoint", "lever", "ashby"),
     max_age_days=14,
-    max_jobs_per_run=1000,
+    max_jobs_per_run=200,
+    max_per_company=4,
     remote_only=False,
+    remote_or_africa_only=True,
     bulk_batch_size=300,
     enabled=True,
 )

@@ -274,4 +274,14 @@ describe('Bottom Pot v3 frontend transformation invariants', () => {
     expect(paths).toContain('/api/admin/actions/discover-slugs');
     expect(paths).toContain('/api/admin/actions/cleanup-hygiene');
   });
+
+  it('emits full Open Graph image dimensions, type, and alt tags on static routes', async () => {
+    const { renderRouteMetadataTags } = await import('../routeMetadata');
+    const tags = renderRouteMetadataTags('home', 'https://bottom-pot-puce.vercel.app');
+    expect(tags).toContain('property="og:image:width" content="1200"');
+    expect(tags).toContain('property="og:image:height" content="630"');
+    expect(tags).toContain('property="og:image:type" content="image/png"');
+    expect(tags).toContain('property="og:image:alt"');
+    expect(tags).toContain('name="twitter:image:alt"');
+  });
 });

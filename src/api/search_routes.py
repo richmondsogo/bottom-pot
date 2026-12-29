@@ -13,7 +13,7 @@ from loguru import logger
 from src.api.allowlist import USER_JOB_FIELDS, serialize_event_for_user
 from src.api.auth import verify_admin_cookie
 from src.api.rate_limit import limiter
-from src.api.seo_pages import slugify
+from src.api.seo_pages import build_leaf_job_path, slugify
 from src.api.seo_routes import check_company_blocked
 from src.core.countries import normalize_country_code
 from src.core.exceptions import SafetyError
@@ -377,6 +377,7 @@ async def get_job_detail(
         if is_admin
         else job.model_dump(mode="json", include=USER_JOB_FIELDS)
     )
+    payload["canonical_path"] = build_leaf_job_path(job)
     usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
     if usd_min is not None:
         payload["salary_usd_annual_min"] = usd_min

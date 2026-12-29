@@ -82,7 +82,8 @@ Per repository asset budget policy (`AGENTS.md` §3), no tracked fixture or imag
 | Asset / Feed | Source | Usage & Attribution Policy |
 |---|---|---|
 | Nigerian RSS feeds (`src/discovery/universal_feed_configs.py`) | `MyJobMag` (`jobsxml.xml`) & `HotNigerianJobs` (`/feed/`) | Background RSS ingestion & detail hydration via `global-feeds-sync.yml`; preserves canonical employer/source URLs |
-| `SimplifyJobs` JSON feeds (`src/discovery/simplify_jobs_connector.py`) | Public SimplifyJobs GitHub JSON feeds | Background ingestion metadata; preserves direct employer application URLs (`global-feeds-sync.yml`) |
-| `Stapply` Parquet dataset (`src/discovery/stapply_parquet_connector.py`) | Public Stapply HuggingFace `all.parquet` cohort | Background batch cohort ingestion; preserves canonical employer application links |
+| `SimplifyJobs` JSON feeds (`src/discovery/simplify_jobs_connector.py`) | Public SimplifyJobs GitHub JSON feeds (`Summer2027-Internships`, `New-Grad-Positions`) | Background ingestion metadata with transient 5xx retry; preserves direct employer application URLs (`global-feeds-sync.yml`) |
+| `Stapply` Parquet dataset (`src/discovery/stapply_parquet_connector.py`) | Public Stapply CC0 1.0 per-ATS Parquet shards (`storage.stapply.ai/jobs/v1/manifest.json`) | Background batch cohort ingestion (`pinpoint`, `lever`, `ashby` shards, excluding `raw`); preserves canonical employer application links |
+| `Geist` static TTF fonts (`src/api/assets/fonts/Geist-Regular.ttf`, `Geist-SemiBold.ttf`, `248 KB` total) | Vercel `geist-font` (SIL Open Font License 1.1) | Server-side rendering of `1200x630` Open Graph PNG job preview cards (`/api/og/job/{short_id}.png`) |
 | Daily FX rate feeds (`src/extraction/fx_rates.py`) | `open.er-api.com` & European Central Bank (`eurofxref-daily.xml`) | Daily currency normalization into `fx_rates` for USD salary comparison while displaying original employer salary text |
 | `frontend/public/easter/diamondmeme.jpg` (`183 KB`, within `500 KB` budget) | Third-party meme image | Rendered exclusively inside the user-mode zero-results empty state (`frontend/src/components/States.tsx`) |

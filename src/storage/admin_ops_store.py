@@ -390,7 +390,9 @@ def query_admin_jobs(
         elif elig_val in ("leaked", "leaked_chrome"):
             clauses.append(
                 "((m.description ILIKE '%Login%Signup%Abia%Abuja%') "
-                "OR (m.description ILIKE '%Return to Homepage%Recruiter - Dashboard%'))"
+                "OR (m.description ILIKE '%Return to Homepage%Recruiter - Dashboard%') "
+                "OR (m.description ILIKE '%Build your CV for free.%') "
+                "OR (m.description ILIKE '%Send your application%Your Name%Abia%'))"
             )
         elif elig_val == "eligible":
             clauses.append(

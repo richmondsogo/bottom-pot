@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     # Background feed toggles
     universal_feeds_enabled: bool = True
     simplify_jobs_enabled: bool = True
+    # CC0 1.0 public per-ATS Parquet shards via storage.stapply.ai/jobs/v1/manifest.json.
     stapply_parquet_enabled: bool = True
     himalayas_feed_enabled: bool = True
 
