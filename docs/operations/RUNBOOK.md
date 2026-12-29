@@ -15,9 +15,9 @@ Bottom Pot runs strictly on **PostgreSQL** (`DATABASE_URL`, fallback `POSTGRES_U
 3. **Egress & storage hygiene (Neon Free Tier — 1 GB storage / 5 GB monthly egress):**
    - `BoardMonitor` fetches lightweight job summaries (`get_monitored_job_summaries_for_board`) and only hydrates full rows by ID when unchanged items need merging.
    - Company rates (`companies_store.py`), SEO role hubs/sitemaps (`seo_sitemaps.py`), and admin job eligibility filters run in SQL rather than streaming `canonical_json` blobs into Python.
-   - Scheduled workflows run twice daily (`*/12`) with a 24-hour per-board re-check interval (`MONITORING_BOARD_INTERVAL_SECONDS=86400`).
-   - `neon_retention.py` prunes unseen inactive jobs (`NEON_UNSEEN_JOB_RETENTION_DAYS=7`), expired RSS listings (`NEON_RSS_TTL_DAYS=21`), and expired cache rows during `global-feeds-sync.yml`.
-   - High-traffic search board auto-discovery automatically pauses at `AUTO_DISCOVERY_MAX_BOARDS=120` or `AUTO_DISCOVERY_MAX_DB_USAGE_PCT=60.0%` and surfaces a notice banner in `/admin`.
+   - `board-monitor.yml` and `global-feeds-sync.yml` run twice daily (`*/12`) with a 24-hour per-board re-check interval (`MONITORING_BOARD_INTERVAL_SECONDS=86400`), while `eligibility-enrich.yml` runs every 6 hours (`*/6`, `max_runs=3`, 28m graceful wall-clock cutoff, 45m timeout & lease TTL).
+   - `neon_retention.py` prunes unseen inactive jobs (`NEON_UNSEEN_JOB_RETENTION_DAYS=5`), expired RSS listings (`NEON_RSS_TTL_DAYS=21`), and expired cache rows during `global-feeds-sync.yml`.
+   - High-traffic search board auto-discovery automatically pauses at `AUTO_DISCOVERY_MAX_BOARDS=1500` or `AUTO_DISCOVERY_MAX_DB_USAGE_PCT=50.0%` (of the 512 MB Neon Free Tier safety cap) and surfaces a notice banner in `/admin`.
 4. **If Neon hits a quota cap or outage:** `acquire_lease()` now propagates `DB_ERRORS` loudly instead of returning `"lease_busy"` — cron/admin routes return HTTP `503`, GitHub Actions workers exit non-zero (red), `/api/health` returns `503`, and `/admin` displays an inline alert banner.
 
 ---
@@ -29,7 +29,7 @@ The 28 direct employer boards catalogued across Steps 54–56 (`VERIFIED_EMPLOYE
 ### Cloud Cron Behavior (`/api/cron/monitor` & GitHub Actions)
 
 - **Auto-seeding on `/api/cron/monitor` (`src/api/cron_and_auth_routes.py`):** `GET`/`POST /api/cron/monitor` accepts `seed` (default **`true`**) and `max_boards` (default `20`, bounded **`1..50`**), acquires a `"board_monitor"` lease (`330s` TTL — strictly longer than the `300s` Vercel function `maxDuration`), enforces a `180s` per-invocation run budget (`cron_run_budget_seconds`), and idempotently calls `monitor.seed_curated_boards()` whenever `seed=true`.
-- **24-hour refresh & large-board policy:** Default board refresh interval is `86400s` (24 hours) with a `55s` per-board poll timeout, ATS monitored board payloads allow up to `16 MiB` (`monitored_board_max_response_bytes`), and Greenhouse boards exceeding `8 MiB` (`greenhouse_full_content_max_bytes`) or `10s` fall back automatically to bare `/jobs` metadata (`greenhouse_metadata_fallback_max_bytes = 28 MiB`) with progressive detail hydration (`greenhouse_max_detail_fetches_per_poll=25`). Permanent board failures (`not_found`, `gone`, `unsafe_url`) reject after `2` consecutive failures; transient errors keep `5`.
+- **24-hour refresh & large-board policy:** Default board refresh interval is `86400s` (24 hours) with a `55s` per-board poll timeout, ATS monitored board payloads allow up to `16 MiB` (`monitored_board_max_response_bytes`), and Greenhouse boards exceeding `8 MiB` (`greenhouse_full_content_max_bytes`) or `15s` fall back automatically to bare `/jobs` metadata (`greenhouse_metadata_fallback_max_bytes = 28 MiB`) with progressive detail hydration (`greenhouse_max_detail_fetches_per_poll=25`), skipping `<120`-char shells while keeping `present_job_ids` intact. Permanent board failures (`not_found`, `gone`, `unsafe_url`) reject after `2` consecutive failures; transient errors keep `5`.
 - [`vercel.json`](../../vercel.json) runs a daily safety cron at `11 6 * * *` (`max_boards=20`), while [`.github/workflows/board-monitor.yml`](../../.github/workflows/board-monitor.yml) runs twice daily off-the-hour (`17 */12 * * *`) directly against Neon `DATABASE_URL` when configured (or falls back to calling `POST /api/cron/monitor`). Any external scheduler can also trigger `POST /api/cron/monitor?max_boards=20&seed=false` with `Authorization: Bearer <CRON_SECRET>`.
 
 ### Manual CLI Preview & Seed Sequence
@@ -72,8 +72,8 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `DIRECT_BOARD_MAX_PROBES_PER_REQUEST` | `9` | *Omitted* | Maximum direct ATS board probes per search request |
 | `DIRECT_BOARD_NEGATIVE_CACHE_TTL_DAYS` | `7` | *Omitted* | Negative cache TTL (days) for missed direct-board probes |
 | `MAX_BOARD_REGISTRATIONS_PER_SEARCH` | `25` | *Omitted* | Maximum auto-discovered board candidates upserted per search |
-| `AUTO_DISCOVERY_MAX_BOARDS` | `120` | Commented (`# AUTO_DISCOVERY_MAX_BOARDS=120`) | Active supported board cap at which search-driven board auto-discovery automatically pauses (with `/admin` notice) |
-| `AUTO_DISCOVERY_MAX_DB_USAGE_PCT` | `60.0` | Commented (`# AUTO_DISCOVERY_MAX_DB_USAGE_PCT=60.0`) | PostgreSQL storage usage `%` (of 1,024 MB cap) at which search-driven board auto-discovery automatically pauses (with `/admin` notice) |
+| `AUTO_DISCOVERY_MAX_BOARDS` | `1500` | Commented (`# AUTO_DISCOVERY_MAX_BOARDS=1500`) | Active supported board cap at which search-driven board auto-discovery automatically pauses (with `/admin` notice) |
+| `AUTO_DISCOVERY_MAX_DB_USAGE_PCT` | `50.0` | Commented (`# AUTO_DISCOVERY_MAX_DB_USAGE_PCT=50.0`) | PostgreSQL storage usage `%` (of 512 MB Free Tier safety cap) at which search-driven board auto-discovery automatically pauses (with `/admin` notice) |
 | `RELEVANCE_MODE` | `"filter"` | `filter` | Title-first relevance gate mode (`"filter"` or `"off"`) |
 | `MONITORING_ENABLED` | `False` | **`true` `[DIFFERS]`** | Enables in-process `BoardMonitor` polling on persistent hosts (skipped when `VERCEL` or `TESTING` is set) |
 | `MONITORING_INTERVAL_SECONDS` | `300` | *Omitted* | Polling loop sleep interval in seconds (daemon mode) |
@@ -115,13 +115,13 @@ Complete environment configuration resolved from [`src/core/settings.py`](../../
 | `GEMINI_API_KEY` | `""` | `""` | Background Gemini Flash-Lite API key (unset skips LLM calls cleanly) |
 | `GEMINI_MODEL` | `"gemini-3.5-flash-lite"` | Commented | Primary Gemini model for background eligibility verification |
 | `GEMINI_FALLBACK_MODELS` | `"gemini-3.1-flash-lite"` | Commented | Comma-separated fallback Gemini models on Free Tier `429`/`503` |
-| `GEMINI_FREE_TIER_MODE` | `False` | Commented | Enables paced `$0` Free Tier mode (`GEMINI_FREE_CALL_INTERVAL_SECONDS=7.0`, `GEMINI_FREE_MAX_CALLS_PER_RUN=30`) |
-| `GEMINI_MAX_CALLS_PER_RUN` | `25` | Commented | Max Gemini calls per standard enrichment run |
+| `GEMINI_FREE_TIER_MODE` | `False` | Commented | Enables paced `$0` Free Tier mode (`GEMINI_FREE_CALL_INTERVAL_SECONDS=8.0`, `GEMINI_FREE_MAX_CALLS_PER_RUN=30`) |
+| `GEMINI_MAX_CALLS_PER_RUN` | `40` | Commented | Max Gemini calls per standard enrichment run |
 | `GEMINI_MONTHLY_BUDGET_USD` / `GEMINI_DAILY_BUDGET_USD` | `8.00` / `0.26` | Commented | Internal Postgres spend-ledger hard halt (`$8.00/mo`) and daily throttle (`$0.26/day`) |
 | `GEMINI_BATCH_STALE_HOURS` / `GEMINI_FAST_LANE_CIRCUIT_THRESHOLD` | `48` / `5` | Commented | Batch reaper timeout (`48h`) and Fast Lane consecutive `503` circuit-breaker threshold (`5`) |
 | `ENFORCE_HARD_PUBLISH_GATE` | `False` | Commented | When `true`, filters unverified/stub/spam rows out of public search |
-| `UNIVERSAL_FEEDS_ENABLED`, `SIMPLIFY_JOBS_ENABLED`, `STAPPLY_PARQUET_ENABLED` | `True` | Commented | Feature toggles for Stage 2 & Stage 4 background connectors |
-| `NEON_UNSEEN_JOB_RETENTION_DAYS` / `NEON_RSS_TTL_DAYS` | `7` / `21` | Commented | Daily dead-job pruning thresholds for Neon Free Tier storage hygiene |
+| `UNIVERSAL_FEEDS_ENABLED`, `SIMPLIFY_JOBS_ENABLED`, `STAPPLY_PARQUET_ENABLED`, `HIMALAYAS_FEED_ENABLED` | `True` | Commented | Feature toggles for Stage 2 & Stage 4 background connectors (incl. zero-proxy Himalayas resolver) |
+| `NEON_UNSEEN_JOB_RETENTION_DAYS` / `NEON_RSS_TTL_DAYS` | `5` / `21` | Commented | Daily dead-job pruning thresholds for Neon Free Tier storage hygiene |
 | `GOOGLE_INDEXING_ACCESS_TOKEN`, `GOOGLE_INDEXING_DAILY_LIMIT`, `INDEXNOW_KEY` | `""` / `200` / `""` | Commented | Optional push-indexing credentials for Google Indexing API and IndexNow |
 | `BLOCK_AI_TRAINING_CRAWLERS` | `False` | Commented | When `true`, `robots.txt` disallows training-only crawlers (`GPTBot`, `CCBot`) |
 | `SITE_SAME_AS_URLS` | `""` | Commented | Comma-separated canonical `sameAs` links for homepage `Organization` JSON-LD |

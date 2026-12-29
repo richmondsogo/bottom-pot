@@ -40,3 +40,9 @@ Historical step logs archived under [`docs/history/`](../history/) retain their 
 Reference issue numbers in commit messages and PRs. Keep issue descriptions current as understanding evolves — a stale issue is worse than no issue.
 
 The GitHub MCP (available in the Antigravity environment) can be used to create, read, and update issues directly from agent conversations.
+
+---
+
+## Scheduled Follow-Ups
+
+- **Expand Himalayas zero-proxy ATS resolver (3–4 zero-auth public ATS APIs):** Add Teamtailor, BambooHR, Breezy HR, and Personio probes to `resolve_company_direct_ats()` in `src/discovery/himalayas_connector.py` (with strict word-boundary organization verification, anti-collision guards, and zero `himalayas.app` proxy URL emission) to recover additional direct employer boards from Himalayas leads.

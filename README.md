@@ -31,7 +31,7 @@ Bottom Pot cuts that out:
 | **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Polled twice daily (24h per-board interval) into a full-text Postgres index for instant search |
 | **Enterprise ATS (1)** | Workday | On-demand live discovery and page enrichment |
 | **Nigerian Job Boards (2 RSS)** | MyJobMag, HotNigerianJobs | Background RSS ingestion and detail hydration into the Postgres index via `global-feeds-sync.yml` (zero live HTML scraping during `/search`; Jobberman is currently unconfigured pending robots/terms review) |
-| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, Himalayas (`himalayas.app` official JSON API with spam/company guards), config-driven RSS / Sitemap + JSON-LD templates | Scheduled twice-daily ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
+| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, Himalayas (zero-proxy direct-ATS lead resolver via `himalayas.app` JSON API; never emits `himalayas.app` proxy URLs), config-driven RSS / Sitemap + JSON-LD templates | Scheduled twice-daily ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
 | **Zero-Credit ATS Slug Discovery** | Common Crawl CDX, `crt.sh`, DB apply URLs, curated remote/Africa seeds | Weekly discovery via `slug-discovery.yml` (`src/discovery/slug_indexer.py`), bounded by the `512 MB` Neon Free Tier safety cap |
 
 See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full source catalog and lifecycle policy.

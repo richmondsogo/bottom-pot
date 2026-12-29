@@ -2,6 +2,18 @@
 
 All notable changes to **Bottom Pot**, maintained chronologically from the repository history.
 
+## 2026-12-29 (Zero-Proxy Himalayas, Workday CXS & Salary Fixes, Facet Sync, Hollow-Shell Elimination & Timeout-Proof Gemini)
+
+### Features & Fixes
+- Rebuilt `HimalayasConnector` as a strict zero-proxy direct-ATS lead resolver (resolves verified Greenhouse, Ashby, Lever, Workable, Pinpoint, Recruitee, and SmartRecruiters boards using `known_boards`, Greenhouse `company_name`, Ashby/Pinpoint HTML titles, and strict Lever compound-slug checks; never emits `himalayas.app` proxy URLs or skips closed proxy URLs before resolution).
+- Added smart Apply flows (direct `mailto:` + copy email for email-based Nigerian roles, direct employer ATS links otherwise) and redesigned shareable `/jobs/...` pages to match Bottom Pot.
+- Fixed the `httpx.Response` double-decompression bug in `fetch_public_https_response()` by stripping `content-encoding`, `content-length`, and `transfer-encoding` headers after `aiter_bytes()` decoding, restoring Workday CXS rich HTML extraction.
+- Switched full-description salary extraction in `simplify_jobs_connector.py` and `universal_connectors.py` from `parse_text_salary()` to `extract_salary()`, added `U.S.` abbreviation dot and trailing `plus bonus/equity` handling, supported `<ISO> $` prefixes (`CAD $`, `USD $`), stopped bare prose `"day"` from producing `period="day"`, and rejected currencyless/periodless text ranges.
+- Aligned `/api/jobs/feed` facet counts (`All` and category tabs, including `ops_growth` and `intern_junior`) with active non-category SQL filters and freshly discovered `posted_at IS NULL` rows, and cleared stale feed tab counts on keyword search.
+- Blocked `<120`-char hollow shells at source across `GreenhouseBoardAdapter`, `LeverBoardAdapter`, and `WorkableBoardAdapter` while preserving `present_job_ids`; rejected spam board `workable:weekday-1` and pruned expired Workday and empty shell rows in Neon.
+- Stripped HotNigerianJobs title links, `Posted on ... hotnigerianjobs.com --- (0 comments)` bylines, and bold `**Share this job:**` footers in `strip_leaked_board_chrome()` and tracked regressions in `observability_digest.py`.
+- Timeout-proofed `eligibility-enrich.yml` (`*/6` schedule, `max_runs=3`, 28m graceful wall-clock cutoff, 45m workflow timeout, 45m lease TTL, and aggregated multi-run summary totals).
+
 ## 2026-12-22 – 2026-12-24 (PostgreSQL-Only Consolidation, Neon Egress Hardening & Admin Reliability)
 
 ### Architecture & Reliability

@@ -397,7 +397,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({
 
               {/* Posted Within (Post-age Chips) */}
               <div className="flex flex-col gap-2">
-                <label className="text-xs font-medium text-[var(--ink)]">Posted within</label>
+                <label htmlFor="post-age-select" className="text-xs font-medium text-[var(--ink)]">
+                  Posted within
+                </label>
                 <div
                   className="platform-chips-grid grid grid-cols-2 sm:grid-cols-5 gap-2 pt-0.5 max-md:flex max-md:flex-wrap"
                   role="radiogroup"
