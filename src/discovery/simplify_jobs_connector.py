@@ -26,7 +26,7 @@ from src.discovery.universal_connectors import build_job_eligibility, extract_jo
 from src.extraction.category_classifier import classify_job_category_and_seniority
 from src.extraction.field_normalizer import extract_detail_content_markdown
 from src.extraction.llm_eligibility import canonical_apply_url
-from src.extraction.salary_parser import parse_text_salary
+from src.extraction.salary_parser import extract_salary
 from src.extraction.work_model import resolve_work_model
 from src.safety.url_safety import (
     UnsafeRedirectError,
@@ -274,8 +274,11 @@ class SimplifyJobsConnector:
                     return None
                 real_desc = cleaned_desc
                 if not salary_obj and not salary:
-                    parsed_sal = parse_text_salary(
-                        real_desc, location_hint=location, source="simplify_text"
+                    parsed_sal = extract_salary(
+                        provider=provider,
+                        raw_fields={},
+                        description=real_desc,
+                        location_hint=location,
                     )
                     if parsed_sal is not None:
                         salary_obj = parsed_sal

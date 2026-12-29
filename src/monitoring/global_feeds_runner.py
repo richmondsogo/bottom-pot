@@ -24,7 +24,11 @@ from loguru import logger
 from src.core.exceptions import SafetyError
 from src.core.models import JobListing
 from src.core.settings import settings
-from src.discovery.himalayas_connector import HimalayasConnector, HimalayasFeedConfig
+from src.discovery.himalayas_connector import (
+    HimalayasConnector,
+    HimalayasFeedConfig,
+    _norm_company_name,
+)
 from src.discovery.simplify_jobs_connector import SimplifyJobsConfig, SimplifyJobsConnector
 from src.discovery.stapply_parquet_connector import StapplyCohortConfig, StapplyParquetConnector
 from src.discovery.universal_connectors import (
@@ -274,8 +278,22 @@ async def run_global_feeds_sync(
     # 4d) Zero-proxy Himalayas -> direct employer ATS board & form URL resolver
     if settings.himalayas_feed_enabled and himalayas_config and himalayas_config.enabled:
         try:
+            verified_boards = await asyncio.to_thread(
+                registry.list_boards,
+                status="verified",
+                monitoring_capability="supported",
+                limit=2000,
+            )
+            known_boards = {
+                _norm_company_name(b.company_name): (b.ats_provider, b.board_token)
+                for b in verified_boards
+                if b.company_name and b.ats_provider and b.board_token
+            }
             h_conn = HimalayasConnector(himalayas_config, transport=transport)
-            h_jobs = await h_conn.fetch_jobs(known_urls=known_urls)
+            h_jobs = await h_conn.fetch_jobs(
+                known_urls=known_urls,
+                known_boards=known_boards,
+            )
             if h_conn.discovered_board_candidates:
                 await asyncio.to_thread(
                     registry.register_candidates_batch,

@@ -656,7 +656,7 @@ class GenericRssConnector:
 
                 # Deterministic field fill for work_model, salary, category, and seniority on RSS jobs.
                 from src.extraction.category_classifier import classify_job_category_and_seniority
-                from src.extraction.salary_parser import parse_text_salary
+                from src.extraction.salary_parser import extract_salary
                 from src.extraction.work_model import resolve_work_model
 
                 wm_source: str | None = "jsonld" if work_model else None
@@ -672,7 +672,15 @@ class GenericRssConnector:
                         wm_source = wm_res.source
                         wm_evidence = wm_res.evidence
                 if not salary_obj and not salary and desc:
-                    parsed_sal = parse_text_salary(desc, location_hint=location, source=f"{self.config.provider_name}_text")
+                    parsed_sal = extract_salary(
+                        provider=self.config.provider_name,
+                        raw_fields={},
+                        description=desc,
+                        location_hint=location,
+                        bare_n_is_ngn=(
+                            self.config.provider_name in {"myjobmag", "hotnigerianjobs", "jobberman"}
+                        ),
+                    )
                     if parsed_sal is not None:
                         salary_obj = parsed_sal
                 cat, sen = classify_job_category_and_seniority(
@@ -869,6 +877,19 @@ class GenericSitemapJsonLdConnector:
                 if not clean_jld_desc or len(clean_jld_desc.strip()) < 120:
                     return None
                 safe_apply = safe_http_url(jld.get("apply_url")) or url
+                resolved_salary = jld.get("salary_obj") or jld.get("salary")
+                if not resolved_salary:
+                    from src.extraction.salary_parser import extract_salary
+
+                    resolved_salary = extract_salary(
+                        provider=self.config.provider_name,
+                        raw_fields={},
+                        description=clean_jld_desc,
+                        location_hint=jld.get("location") or self.config.default_country,
+                        bare_n_is_ngn=(
+                            self.config.provider_name in {"myjobmag", "hotnigerianjobs", "jobberman"}
+                        ),
+                    )
                 job = JobListing(
                     id=_deterministic_job_id(self.config.source_id, url),
                     title=jld["title"],
@@ -877,7 +898,7 @@ class GenericSitemapJsonLdConnector:
                     location=jld.get("location") or self.config.default_country,
                     work_model=jld.get("work_model"),
                     employment_type=jld.get("employment_type"),
-                    salary=jld.get("salary_obj") or jld.get("salary"),
+                    salary=resolved_salary,
                     description=clean_jld_desc,
                     apply_url=safe_apply,
                     source_url=url,

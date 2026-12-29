@@ -485,9 +485,17 @@ async def fetch_public_https_response(
         validate_dns=validate_dns,
         read_error_body=read_error_body,
     )
+    _stripped_decoded_headers = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+    cleaned_headers = httpx.Headers(
+        [
+            (k, v)
+            for k, v in resp_headers.multi_items()
+            if k.lower() not in _stripped_decoded_headers
+        ]
+    )
     return httpx.Response(
         status,
         content=body,
-        headers=resp_headers,
+        headers=cleaned_headers,
         request=httpx.Request("GET", final_url),
     )

@@ -338,3 +338,156 @@ def test_himalayas_strips_originally_posted_footer_standalone_and_inline() -> No
     assert "Originally posted on" not in desc2
     assert "himalayas.app" not in desc2.lower()
     assert desc2.endswith("high-craft visual design end to end.")
+
+
+def test_himalayas_resolver_recovers_spotter_yodo1_humanity_mkopa_and_blocks_minio() -> None:
+    from src.discovery.himalayas_connector import resolve_company_direct_ats
+
+    probed_urls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        probed_urls.append(u)
+        # M-KOPA via known_boards (only ashby:m-kopa should be probed)
+        if u == "https://api.ashbyhq.com/posting-api/job-board/m-kopa":
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": "mk-1",
+                            "title": "Senior Product Engineer",
+                            "jobUrl": "https://jobs.ashbyhq.com/m-kopa/mk-1",
+                        }
+                    ]
+                },
+            )
+        # Spotter Labs: Greenhouse /jobs omits top-level "name", only jobs[0].company_name = "Spotter"
+        if u == "https://boards-api.greenhouse.io/v1/boards/spotter/jobs":
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": 42,
+                            "title": "Creator Partnerships Lead",
+                            "company_name": "Spotter",
+                            "absolute_url": "https://boards.greenhouse.io/spotter/jobs/42",
+                        }
+                    ]
+                },
+            )
+        # Yodo1: Pinpoint JSON omits company_name, HTML og:title says "Careers at Yodo1"
+        if u == "https://yodo1.pinpointhq.com/postings.json":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 7,
+                            "title": "Game Operations Analyst",
+                            "url": "https://yodo1.pinpointhq.com/en/postings/7",
+                        }
+                    ]
+                },
+            )
+        if u == "https://yodo1.pinpointhq.com/":
+            return httpx.Response(
+                200,
+                text='<html><head><meta property="og:title" content="Careers at Yodo1"><title>Jobs at Yodo1 | Yodo1 Careers</title></head></html>',
+            )
+        # Humanity Protocol: Lever list omits org name, compound slug >= 10 chars matches multi-word target
+        if u == "https://api.lever.co/v0/postings/humanityprotocol?mode=json":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "hp-1",
+                        "text": "Backend Developer",
+                        "hostedUrl": "https://jobs.lever.co/humanityprotocol/hp-1",
+                    }
+                ],
+            )
+        # Mini-O -> MinIO collision MUST remain blocked on both Greenhouse and Lever
+        if u == "https://boards-api.greenhouse.io/v1/boards/minio/jobs":
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": 99,
+                            "title": "Distributed Storage Engineer",
+                            "company_name": "MinIO",
+                            "absolute_url": "https://boards.greenhouse.io/minio/jobs/99",
+                        }
+                    ]
+                },
+            )
+        if u == "https://api.lever.co/v0/postings/minio?mode=json":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "m-99",
+                        "text": "Distributed Storage Engineer",
+                        "hostedUrl": "https://jobs.lever.co/minio/m-99",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+            # 1) Known board short-circuits without probing other ATS providers
+            probed_urls.clear()
+            mkopa = await resolve_company_direct_ats(
+                client,
+                "M-KOPA",
+                "m-kopa",
+                ["Unlisted Title"],
+                known_board=("ashby", "m-kopa"),
+            )
+            assert mkopa is not None
+            assert (mkopa.provider, mkopa.token, mkopa.matched_by) == ("ashby", "m-kopa", "known_board")
+            assert probed_urls == ["https://api.ashbyhq.com/posting-api/job-board/m-kopa"]
+
+            # 2) Spotter Labs via Greenhouse jobs[0].company_name
+            spotter = await resolve_company_direct_ats(
+                client, "Spotter Labs", "spotter-labs", ["Different Open Role"]
+            )
+            assert spotter is not None
+            assert (spotter.provider, spotter.token, spotter.matched_by) == (
+                "greenhouse",
+                "spotter",
+                "org_name",
+            )
+
+            # 3) Yodo1 via Pinpoint og:title
+            yodo1 = await resolve_company_direct_ats(
+                client, "Yodo1", "yodo1", ["Different Open Role"]
+            )
+            assert yodo1 is not None
+            assert (yodo1.provider, yodo1.token, yodo1.matched_by) == (
+                "pinpointhq",
+                "yodo1",
+                "org_name",
+            )
+
+            # 4) Humanity Protocol via Lever strict compound slug
+            hp = await resolve_company_direct_ats(
+                client, "Humanity Protocol", "humanity-protocol", ["Different Open Role"]
+            )
+            assert hp is not None
+            assert (hp.provider, hp.token, hp.matched_by) == (
+                "lever",
+                "humanityprotocol",
+                "compound_slug",
+            )
+
+            # 5) Mini-O -> MinIO collision STILL rejected across Greenhouse and Lever
+            minio_miss = await resolve_company_direct_ats(
+                client, "Mini-O", "mini-o", ["Backyard Office Sales Rep"]
+            )
+            assert minio_miss is None
+
+    asyncio.run(_run())
