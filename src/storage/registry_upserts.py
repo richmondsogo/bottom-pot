@@ -21,6 +21,7 @@ _MONITORED_JOB_COLS = (
     "description, requirements, posted_at, first_discovered_at, "
     "last_checked_at, source_url, apply_url, confidence_score, "
     "source_evidence, status, content_fingerprint, canonical_json, "
+    "category, seniority, "
     "detail_status, detail_last_hydrated_at, detail_retry_count, "
     "detail_next_retry_at, detail_last_error, widget_location_signature, "
     "listing_item_hash, missing_confirmation_count, missing_first_seen_at"
@@ -44,6 +45,8 @@ _COMMON_UPSERT_SET = (
     "apply_url = excluded.apply_url, "
     "confidence_score = excluded.confidence_score, "
     "source_evidence = excluded.source_evidence, "
+    "category = COALESCE(excluded.category, monitored_jobs.category), "
+    "seniority = COALESCE(excluded.seniority, monitored_jobs.seniority), "
     "status = CASE WHEN monitored_jobs.status IN ('blocked', 'flagged_review', 'flagged_confirmed', 'rejected') THEN monitored_jobs.status ELSE excluded.status END, "
     "content_fingerprint = COALESCE(excluded.content_fingerprint, monitored_jobs.content_fingerprint), "
     "canonical_json = excluded.canonical_json, "
@@ -91,6 +94,12 @@ class _ExistingMonitoredRow:
     canonical_json_md5: str | None
     desc_md5: str | None
     req_md5: str | None
+    category: str | None = None
+    seniority: str | None = None
+    work_model: str | None = None
+    salary_str: str | None = None
+    title: str | None = None
+    location: str | None = None
 
 
 def _is_monitored_row_unchanged(
@@ -117,6 +126,12 @@ def _is_monitored_row_unchanged(
     if _optional_text_md5(fields["desc"]) != existing.desc_md5:
         return False
     if _optional_text_md5(fields["reqs_str"]) != existing.req_md5:
+        return False
+    if fields.get("category") != existing.category or fields.get("seniority") != existing.seniority:
+        return False
+    if fields.get("work_model") != existing.work_model or fields.get("salary_str") != existing.salary_str:
+        return False
+    if fields.get("title") != existing.title or fields.get("location") != existing.location:
         return False
     if ds is not None:
         eff_hydrated = (
@@ -174,7 +189,8 @@ def execute_monitored_jobs_batch_upsert(
             "widget_location_signature, listing_item_hash, "
             "CASE WHEN canonical_json IS NULL THEN NULL ELSE md5(canonical_json) END, "
             "CASE WHEN description IS NULL THEN NULL ELSE md5(description) END, "
-            "CASE WHEN requirements IS NULL THEN NULL ELSE md5(requirements) END "
+            "CASE WHEN requirements IS NULL THEN NULL ELSE md5(requirements) END, "
+            "category, seniority, work_model, salary, title, location "
             f"FROM monitored_jobs WHERE job_id IN ({placeholders})"
         )
         for row in conn.execute(select_sql, tuple(chunk)).fetchall():
@@ -195,6 +211,12 @@ def execute_monitored_jobs_batch_upsert(
                 canonical_json_md5=str(row[14]) if row[14] is not None else None,
                 desc_md5=str(row[15]) if row[15] is not None else None,
                 req_md5=str(row[16]) if row[16] is not None else None,
+                category=str(row[17]) if row[17] is not None else None,
+                seniority=str(row[18]) if row[18] is not None else None,
+                work_model=str(row[19]) if row[19] is not None else None,
+                salary_str=str(row[20]) if row[20] is not None else None,
+                title=str(row[21]) if row[21] is not None else None,
+                location=str(row[22]) if row[22] is not None else None,
             )
 
     from src.storage.companies_store import get_blocked_company_slugs, normalize_company_slug
@@ -264,6 +286,8 @@ def execute_monitored_jobs_batch_upsert(
             row_status,
             content_fingerprint,
             f["canonical_json"],
+            f["category"],
+            f["seniority"],
         )
         if ds is not None:
             rows_with_detail.append(

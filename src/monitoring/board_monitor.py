@@ -185,6 +185,19 @@ class BoardMonitor:
                         board.id,
                     )
 
+                # Enforce per-board active job cap so mega non-tech boards never monopolize storage.
+                max_per_board = max(0, int(settings.per_board_max_active_jobs))
+                if max_per_board > 0 and len(persisted_listings) > max_per_board:
+                    from src.extraction.category_classifier import is_tech_or_remote_signal
+
+                    def _cap_rank(j: JobListing) -> tuple[int, float]:
+                        sig = 1 if is_tech_or_remote_signal(j.title, location=j.location, work_model=j.work_model, department=j.department) else 0
+                        ts = j.posted_at.timestamp() if j.posted_at else 0.0
+                        return (sig, ts)
+
+                    persisted_listings.sort(key=_cap_rank, reverse=True)
+                    persisted_listings = persisted_listings[:max_per_board]
+
                 if persisted_listings:
                     await call_storage_offload(
                         self.registry,

@@ -210,6 +210,30 @@ def _select_range_currency(
     return None, False
 
 
+def _format_clean_salary_raw_text(
+    minimum: int | None,
+    maximum: int | None,
+    currency: str | None,
+    period: str | None,
+) -> str:
+    """Format a compact human-readable salary summary instead of dumping raw Python dicts."""
+    cur = f"{currency} " if currency else ""
+    if minimum is not None and maximum is not None:
+        if minimum == maximum:
+            base = f"{cur}{minimum:,}"
+        else:
+            base = f"{cur}{minimum:,} – {maximum:,}"
+    elif minimum is not None:
+        base = f"{cur}{minimum:,}+"
+    elif maximum is not None:
+        base = f"Up to {cur}{maximum:,}"
+    else:
+        base = ""
+    if base and period:
+        return f"{base} / {period}"
+    return base
+
+
 def _create_jobsalary(
     minimum: Optional[int],
     maximum: Optional[int],
@@ -279,7 +303,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(comp),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source=f"{prov or 'smartrecruiters'}_structured",
             )
 
@@ -297,7 +321,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(sal),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source=f"{prov or 'recruitee'}_structured",
             )
 
@@ -315,7 +339,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(sal_range),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source=f"{prov or 'lever'}_structured",
             )
 
@@ -348,13 +372,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(
-                    {
-                        k: data.get(k)
-                        for k in ("salary_from", "salary_to", "salary_currency_iso_code", "salary_frequency")
-                        if data.get(k) is not None
-                    }
-                ),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source=f"{prov or 'workable'}_structured",
             )
 
@@ -422,7 +440,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(cleaned_ranges),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source="greenhouse_structured",
             )
         else:
@@ -458,7 +476,15 @@ def _parse_structured_salary_internal(
                         maximum=max_v,
                         currency=curr,
                         period=interval,
-                        raw_text=str(ashby_comp),
+                        raw_text=(
+                            ashby_comp.get("compensationTierSummary")
+                            if isinstance(ashby_comp.get("compensationTierSummary"), str)
+                            and ashby_comp.get("compensationTierSummary").strip()
+                            else ashby_comp.get("scrapeableCompensationSalarySummary")
+                            if isinstance(ashby_comp.get("scrapeableCompensationSalarySummary"), str)
+                            and ashby_comp.get("scrapeableCompensationSalarySummary").strip()
+                            else _format_clean_salary_raw_text(min_v, max_v, curr, interval)
+                        ),
                         source="ashby_structured",
                     )
                 else:
@@ -476,7 +502,12 @@ def _parse_structured_salary_internal(
                     maximum=max_val,
                     currency=curr,
                     period=period,
-                    raw_text=str(ashby_comp),
+                    raw_text=(
+                        ashby_comp.get("compensationTierSummary")
+                        if isinstance(ashby_comp.get("compensationTierSummary"), str)
+                        and ashby_comp.get("compensationTierSummary").strip()
+                        else _format_clean_salary_raw_text(min_val, max_val, curr, period)
+                    ),
                     source="ashby_structured",
                 )
 
@@ -517,7 +548,7 @@ def _parse_structured_salary_internal(
                 maximum=max_val,
                 currency=curr,
                 period=period,
-                raw_text=str(base_sal),
+                raw_text=_format_clean_salary_raw_text(min_val, max_val, curr, period),
                 source="json_ld",
             )
 

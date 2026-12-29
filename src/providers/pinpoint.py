@@ -295,6 +295,14 @@ def parse_pinpoint_postings_json(
                 "pinpoint_job_id": str(job_obj["id"]).strip() if job_obj.get("id") is not None else None,
                 "requisition_id": job_obj.get("requisition_id").strip() if isinstance(job_obj.get("requisition_id"), str) and job_obj.get("requisition_id").strip() else None,
                 "reporting_to": entry.get("reporting_to").strip() if isinstance(entry.get("reporting_to"), str) and entry.get("reporting_to").strip() else None,
+                "published_at": next(
+                    (
+                        str(entry[k]).strip()
+                        for k in ("published_at", "created_at", "updated_at")
+                        if isinstance(entry.get(k), str) and entry[k].strip()
+                    ),
+                    None,
+                ),
                 "deadline_at": entry.get("deadline_at") if isinstance(entry.get("deadline_at"), str) and entry.get("deadline_at").strip() else None,
                 "compensation_visible": comp_visible,
                 "compensation": comp_text.strip() if (comp_visible and comp_text and comp_text.strip()) else None,
@@ -409,8 +417,8 @@ def _pinpoint_item_to_listing(
         raw_workplace_type=norm_workplace,
         raw_employment_type=norm_emp,
         raw_department=item.get("department"),
-        # Pinpoint /postings.json omits publication timestamps (deadline_at is closing deadline, never posted_at).
-        raw_date=None,
+        # Read publication timestamp when present; never substitute deadline_at for posted_at.
+        raw_date=item.get("published_at"),
         raw_fields=raw_fields,
         raw_description=desc_html,
         raw_requirements=item.get("requirements_html"),

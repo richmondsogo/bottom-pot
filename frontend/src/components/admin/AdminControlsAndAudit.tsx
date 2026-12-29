@@ -96,16 +96,37 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
   const [relevanceMode, setRelevanceMode] = useState<'filter' | 'off'>(
     config?.relevance_mode ?? 'filter'
   );
+  const [maxBoardsInput, setMaxBoardsInput] = useState(
+    String(config?.auto_discovery_max_boards ?? 1500)
+  );
+  const [maxDbPctInput, setMaxDbPctInput] = useState(
+    String(config?.auto_discovery_max_db_usage_pct ?? 50)
+  );
+  const [perBoardCapInput, setPerBoardCapInput] = useState(
+    String(config?.per_board_max_active_jobs ?? 350)
+  );
   const [indexUrl, setIndexUrl] = useState('');
   const [indexAction, setIndexAction] = useState<'URL_UPDATED' | 'URL_DELETED'>('URL_UPDATED');
 
   const handleSaveModels = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedMaxBoards = Number(maxBoardsInput);
+    const parsedMaxDbPct = Number(maxDbPctInput);
+    const parsedPerBoard = Number(perBoardCapInput);
     await onPatchConfig({
       gemini_model: modelInput.trim(),
       gemini_fallback_models: fallbackInput.trim(),
       serper_mode: serperMode,
       relevance_mode: relevanceMode,
+      ...(Number.isFinite(parsedMaxBoards) && parsedMaxBoards >= 10
+        ? { auto_discovery_max_boards: Math.round(parsedMaxBoards) }
+        : {}),
+      ...(Number.isFinite(parsedMaxDbPct) && parsedMaxDbPct >= 10 && parsedMaxDbPct <= 90
+        ? { auto_discovery_max_db_usage_pct: parsedMaxDbPct }
+        : {}),
+      ...(Number.isFinite(parsedPerBoard) && parsedPerBoard >= 10
+        ? { per_board_max_active_jobs: Math.round(parsedPerBoard) }
+        : {}),
     });
   };
 
@@ -216,12 +237,46 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
               </SelectContent>
             </Select>
           </div>
+          <label className="flex flex-col gap-1.5 text-[13.5px]">
+            <span className="font-medium text-[var(--ink)]">Auto-discovery board cap</span>
+            <Input
+              type="number"
+              min={10}
+              max={5000}
+              value={maxBoardsInput}
+              onChange={(e) => setMaxBoardsInput(e.target.value)}
+              className="h-10 tabular-nums"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-[13.5px]">
+            <span className="font-medium text-[var(--ink)]">Auto-discovery DB usage cap (%)</span>
+            <Input
+              type="number"
+              min={10}
+              max={90}
+              step={1}
+              value={maxDbPctInput}
+              onChange={(e) => setMaxDbPctInput(e.target.value)}
+              className="h-10 tabular-nums"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-[13.5px]">
+            <span className="font-medium text-[var(--ink)]">Max active jobs per board</span>
+            <Input
+              type="number"
+              min={10}
+              max={2000}
+              value={perBoardCapInput}
+              onChange={(e) => setPerBoardCapInput(e.target.value)}
+              className="h-10 tabular-nums"
+            />
+          </label>
           <div className="sm:col-span-2 pt-1">
             <Button
               type="submit"
               size="lg"
               disabled={busyKey === 'cfg:save'}
-              className="rounded-full px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
+              className="pressable rounded-md px-5 bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] font-semibold cursor-pointer"
             >
               {busyKey === 'cfg:save' ? 'Saving…' : 'Save routing changes'}
             </Button>
@@ -262,7 +317,7 @@ export const AdminControlsSection: React.FC<AdminControlsSectionProps> = ({
             variant="outline"
             size="lg"
             disabled={busyKey === 'push-index'}
-            className="rounded-full px-5 cursor-pointer"
+            className="pressable rounded-md px-5 cursor-pointer"
           >
             {busyKey === 'push-index' ? 'Sending…' : 'Notify Google & IndexNow'}
           </Button>

@@ -1,14 +1,44 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { DoneMetrics, JobListing, NormalizedJob, SearchParams } from '../types';
+import type {
+  DoneMetrics,
+  FeedCategoryId,
+  FeedFacets,
+  JobListing,
+  NormalizedJob,
+  SearchParams,
+} from '../types';
 import { apiCredentials, apiUrl } from '../lib/apiBase';
-import { ALL_PLATFORMS } from '../lib/constants';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE } from '../lib/constants';
 import { normalizeCountryCode } from '../lib/countries';
 import { matchesJobIdentity, upsertJobBatch } from '../lib/identity';
 import { generateMockJobs, getMockMetrics, getMockModeType, isMockModeActive } from '../lib/mock';
 import { normalizeJob } from '../lib/normalize';
 import { getSavedJobsMap } from '../lib/savedJobs';
 import { runViewTransition } from '../lib/viewTransition';
+
+export interface QuerySignatureInput {
+  keywords: string;
+  location: string;
+  workModel: string;
+  postAge: string;
+  platforms: string[];
+  applicantCountry?: string;
+  category?: FeedCategoryId;
+}
+
+export function buildQuerySignature(input: QuerySignatureInput): string {
+  const sortedPlats = [...input.platforms].map((p) => p.trim().toLowerCase()).filter(Boolean).sort();
+  return JSON.stringify({
+    q: input.keywords.trim().toLowerCase(),
+    loc: input.location.trim().toLowerCase(),
+    wm: (input.workModel || 'any').toLowerCase(),
+    age: input.postAge || DEFAULT_POST_AGE,
+    p: sortedPlats,
+    cc: normalizeCountryCode(input.applicantCountry || '') || '',
+    cat: input.category && input.category !== 'saved' ? input.category : 'all',
+  });
+}
 
 export interface SavedResultsPayload {
   rawResults: JobListing[];
@@ -17,6 +47,9 @@ export interface SavedResultsPayload {
   totalAvailable?: number | null;
   hasMore?: boolean;
   cardsQuery?: string | null;
+  feedMode?: boolean;
+  feedFacets?: FeedFacets | null;
+  querySignature?: string | null;
 }
 
 export function loadSavedResultsFromStorage(): SavedResultsPayload | null {
@@ -39,10 +72,23 @@ interface UseSearchSessionOptions {
   searchParams: SearchParams;
   selectedPlatforms: string[];
   initialOnlySavedJobs: boolean;
+  initialUrlSignature?: string | null;
+  initialHasUrlSearch?: boolean;
   selectedJob: NormalizedJob | null;
   setSelectedJob: React.Dispatch<React.SetStateAction<NormalizedJob | null>>;
   onResetFiltersForNewSearch: () => void;
   onRecordRecentSearch: (params: SearchParams) => void;
+}
+
+export interface LoadFeedOptions {
+  category?: FeedCategoryId;
+  applicantCountry?: string;
+  workModel?: string;
+  location?: string;
+  platforms?: string[];
+  postAge?: string;
+  offset?: number;
+  append?: boolean;
 }
 
 export function useSearchSession({
@@ -51,12 +97,27 @@ export function useSearchSession({
   searchParams,
   selectedPlatforms,
   initialOnlySavedJobs,
+  initialUrlSignature = null,
+  initialHasUrlSearch = false,
   selectedJob,
   setSelectedJob,
   onResetFiltersForNewSearch,
   onRecordRecentSearch,
 }: UseSearchSessionOptions) {
-  const savedResultsData = useMemo(() => loadSavedResultsFromStorage(), []);
+  const savedResultsData = useMemo(() => {
+    const stored = loadSavedResultsFromStorage();
+    if (!stored) return null;
+    // Bug #1 fix: ignore stale saved results whenever a direct URL specifies a different search
+    if (
+      initialHasUrlSearch &&
+      initialUrlSignature &&
+      stored.querySignature !== initialUrlSignature
+    ) {
+      return null;
+    }
+    return stored;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [rawResults, setRawResults] = useState<JobListing[]>(() => {
     if (isMockModeActive()) {
@@ -89,7 +150,14 @@ export function useSearchSession({
   );
   const [hasMore, setHasMore] = useState<boolean>(() => Boolean(savedResultsData?.hasMore));
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isFeedMode, setIsFeedMode] = useState<boolean>(() => Boolean(savedResultsData?.feedMode));
+  const [feedFacets, setFeedFacets] = useState<FeedFacets | null>(
+    () => savedResultsData?.feedFacets ?? null
+  );
   const lastCardsQueryRef = useRef<string | null>(savedResultsData?.cardsQuery ?? null);
+  const lastEndpointRef = useRef<'/api/jobs/feed' | '/api/search/cards'>(
+    savedResultsData?.feedMode ? '/api/jobs/feed' : '/api/search/cards'
+  );
 
   const [screen, setScreen] = useState<'form' | 'loading' | 'delivery' | 'error'>(() => {
     if (isMockModeActive()) {
@@ -117,7 +185,14 @@ export function useSearchSession({
   const persistResults = (
     results: JobListing[],
     currentMetrics: DoneMetrics | null,
-    pagination?: { totalAvailable: number | null; hasMore: boolean; cardsQuery: string | null }
+    pagination?: {
+      totalAvailable: number | null;
+      hasMore: boolean;
+      cardsQuery: string | null;
+      feedMode?: boolean;
+      feedFacets?: FeedFacets | null;
+      querySignature?: string | null;
+    }
   ) => {
     try {
       const timestamp = Date.now();
@@ -205,16 +280,175 @@ export function useSearchSession({
     };
   }, [applicantCountry, rawResults]);
 
-  const executeSearch = async (customParams?: SearchParams, platformsOverride?: string[]) => {
+  const loadFeed = async (opts: LoadFeedOptions = {}) => {
+    const effCategory: FeedCategoryId =
+      opts.category && opts.category !== 'saved' ? opts.category : 'all';
+    const effCountry =
+      opts.applicantCountry !== undefined ? opts.applicantCountry : applicantCountry;
+    const effWorkModel = opts.workModel !== undefined ? opts.workModel : searchParams.workModel;
+    const effLocation = opts.location !== undefined ? opts.location : searchParams.location;
+    const effPlatforms = opts.platforms ?? selectedPlatforms;
+    const effPostAge = opts.postAge ?? searchParams.postAge ?? DEFAULT_POST_AGE;
+    const effOffset = opts.offset ?? 0;
+
+    if (!opts.append) {
+      abortControllerRef.current?.abort();
+      setIsRateLimited(false);
+      setIsStreaming(true);
+      setSelectedJob(null);
+      setIsFeedMode(true);
+      setLoadingMessage('Loading open roles...');
+      if (rawResults.length === 0) {
+        switchScreen('loading');
+      }
+    }
+
+    if (isMockModeActive()) {
+      const mockJobs = generateMockJobs();
+      const mockMetrics = getMockMetrics(mockJobs.length);
+      setRawResults(mockJobs);
+      setMetrics(mockMetrics);
+      setTotalAvailable(mockJobs.length);
+      setHasMore(false);
+      setIsFeedMode(true);
+      setIsStreaming(false);
+      switchScreen('delivery');
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const queryParams = new URLSearchParams();
+    if (effCategory !== 'all') queryParams.set('category', effCategory);
+    if (effLocation.trim()) queryParams.set('location', effLocation.trim());
+    if (effWorkModel === 'remote') queryParams.set('work_model', 'remote');
+    else if (effWorkModel === 'hybrid') queryParams.set('work_model', 'hybrid');
+    else if (effWorkModel === 'onsite' || effWorkModel === 'in_person') {
+      queryParams.set('work_model', 'in_person');
+    }
+    if (effPlatforms.length > 0 && effPlatforms.length < ALL_PLATFORMS.length) {
+      queryParams.set('platforms', effPlatforms.join(','));
+    }
+    if (effPostAge && /^\d+$/.test(effPostAge) && Number(effPostAge) < 90) {
+      queryParams.set('days_back', effPostAge);
+    }
+    const normCc = normalizeCountryCode(effCountry);
+    if (normCc) queryParams.set('applicant_country', normCc);
+
+    const baseFeedQuery = queryParams.toString();
+    const requestParams = new URLSearchParams(queryParams);
+    requestParams.set('limit', '40');
+    requestParams.set('offset', String(effOffset));
+
+    const sig = buildQuerySignature({
+      keywords: '',
+      location: effLocation,
+      workModel: effWorkModel,
+      postAge: effPostAge,
+      platforms: effPlatforms,
+      applicantCountry: normCc || '',
+      category: effCategory,
+    });
+
+    try {
+      const res = await fetch(apiUrl(`/api/jobs/feed?${requestParams.toString()}`), {
+        signal: controller.signal,
+        credentials: apiCredentials(),
+        headers: { Accept: 'application/json' },
+      });
+      if (res.status === 429) {
+        setIsRateLimited(true);
+        throw new Error('Please wait a little before trying again.');
+      }
+      if (!res.ok) {
+        throw new Error(`Could not load live jobs (HTTP ${res.status}).`);
+      }
+      const payload = (await res.json()) as {
+        items?: JobListing[];
+        jobs?: JobListing[];
+        total?: number;
+        total_count?: number;
+        has_more?: boolean;
+        facets?: FeedFacets;
+      };
+      const items = Array.isArray(payload.items)
+        ? payload.items
+        : Array.isArray(payload.jobs)
+          ? payload.jobs
+          : [];
+      const totalCount =
+        typeof payload.total === 'number'
+          ? payload.total
+          : typeof payload.total_count === 'number'
+            ? payload.total_count
+            : items.length;
+      const moreAvailable = Boolean(payload.has_more);
+      if (payload.facets) {
+        setFeedFacets(payload.facets);
+      }
+
+      const nextJobs = opts.append ? upsertJobBatch(rawResults, items).results : items;
+      const nextMetrics: DoneMetrics = { total: nextJobs.length, cached: true, partial: false };
+      lastCardsQueryRef.current = baseFeedQuery;
+      lastEndpointRef.current = '/api/jobs/feed';
+      setTotalAvailable(totalCount);
+      setHasMore(moreAvailable);
+      setIsFeedMode(true);
+      setRawResults(nextJobs);
+      setMetrics(nextMetrics);
+      persistResults(nextJobs, nextMetrics, {
+        totalAvailable: totalCount,
+        hasMore: moreAvailable,
+        cardsQuery: baseFeedQuery,
+        feedMode: true,
+        feedFacets: payload.facets ?? feedFacets,
+        querySignature: sig,
+      });
+      switchScreen('delivery');
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      switchScreen('error');
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setIsStreaming(false);
+    }
+  };
+
+  const executeSearch = async (
+    customParams?: SearchParams,
+    platformsOverride?: string[],
+    countryOverride?: string
+  ) => {
     const paramsToUse = customParams || searchParams;
     const activePlatforms = platformsOverride ?? selectedPlatforms;
+    const effCountry = countryOverride !== undefined ? countryOverride : applicantCountry;
+    const trimmedKeywords = paramsToUse.keywords.trim();
+
+    if (!trimmedKeywords) {
+      await loadFeed({
+        category: 'all',
+        applicantCountry: effCountry,
+        workModel: paramsToUse.workModel,
+        location: paramsToUse.location,
+        platforms: activePlatforms,
+        postAge: paramsToUse.postAge,
+      });
+      return;
+    }
+
     onRecordRecentSearch(paramsToUse);
     setRawResults([]);
     setMetrics(null);
     setTotalAvailable(null);
     setHasMore(false);
     setIsLoadingMore(false);
+    setIsFeedMode(false);
     lastCardsQueryRef.current = null;
+    lastEndpointRef.current = '/api/search/cards';
     setSelectedJob(null);
     onResetFiltersForNewSearch();
     setIsRateLimited(false);
@@ -247,15 +481,8 @@ export function useSearchSession({
       return;
     }
 
-    const trimmedKeywords = paramsToUse.keywords.trim();
-    if (!trimmedKeywords) {
-      setIsStreaming(false);
-      setErrorMessage('Enter a role, skill, or company name to search.');
-      switchScreen('form');
-      return;
-    }
-
-    const safeDaysBack = /^\d+$/.test(paramsToUse.postAge) ? paramsToUse.postAge : '30';
+    const safeDaysBack = /^\d+$/.test(paramsToUse.postAge) ? paramsToUse.postAge : DEFAULT_POST_AGE;
+    abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
@@ -267,7 +494,18 @@ export function useSearchSession({
     } else if (activePlatforms.length < ALL_PLATFORMS.length) {
       queryParams.set('platforms', activePlatforms.join(','));
     }
-    if (applicantCountry) queryParams.set('applicant_country', applicantCountry);
+    const normCc = normalizeCountryCode(effCountry);
+    if (normCc) queryParams.set('applicant_country', normCc);
+
+    const sig = buildQuerySignature({
+      keywords: trimmedKeywords,
+      location: paramsToUse.location,
+      workModel: paramsToUse.workModel,
+      postAge: safeDaysBack,
+      platforms: activePlatforms,
+      applicantCountry: normCc || '',
+      category: 'all',
+    });
 
     let accumulatedResults: JobListing[] = [];
     let finalMetrics: DoneMetrics | null = null;
@@ -283,23 +521,29 @@ export function useSearchSession({
         const cardsUrl = apiUrl(`/api/search/cards?${cardsParams.toString()}`);
 
         let cardsResponse: Response | null = null;
+        // Bug #10 fix: per-attempt child timeout AbortController linked to outer user-cancel controller
         for (let attempt = 0; attempt < 2; attempt++) {
-          const timeoutId = window.setTimeout(() => controller.abort(), 14000);
+          if (controller.signal.aborted) break;
+          const attemptController = new AbortController();
+          const onOuterAbort = () => attemptController.abort();
+          controller.signal.addEventListener('abort', onOuterAbort, { once: true });
+          const timeoutId = window.setTimeout(() => attemptController.abort(), 14000);
           try {
             const res = await fetch(cardsUrl, {
-              signal: controller.signal,
+              signal: attemptController.signal,
               credentials: apiCredentials(),
               headers: { Accept: 'application/json' },
             });
-            window.clearTimeout(timeoutId);
             cardsResponse = res;
             break;
           } catch (fetchErr) {
-            window.clearTimeout(timeoutId);
-            if (controller.signal.aborted || attempt === 1) {
-              if (attempt === 1) break;
+            if (controller.signal.aborted) {
               throw fetchErr;
             }
+            if (attempt === 1) break;
+          } finally {
+            window.clearTimeout(timeoutId);
+            controller.signal.removeEventListener('abort', onOuterAbort);
           }
         }
 
@@ -322,14 +566,18 @@ export function useSearchSession({
               accumulatedResults = fastJobs;
               finalMetrics = { total: fastJobs.length, cached: true, partial: false };
               lastCardsQueryRef.current = baseCardsQuery;
+              lastEndpointRef.current = '/api/search/cards';
               setTotalAvailable(totalCount);
               setHasMore(moreAvailable);
+              setIsFeedMode(false);
               setRawResults(fastJobs);
               setMetrics(finalMetrics);
               persistResults(fastJobs, finalMetrics, {
                 totalAvailable: totalCount,
                 hasMore: moreAvailable,
                 cardsQuery: baseCardsQuery,
+                feedMode: false,
+                querySignature: sig,
               });
               setIsStreaming(false);
               switchScreen('delivery');
@@ -394,7 +642,13 @@ export function useSearchSession({
             } else if (eventName === 'done') {
               finalMetrics = payload as DoneMetrics;
               setMetrics(finalMetrics);
-              persistResults(accumulatedResults, finalMetrics);
+              persistResults(accumulatedResults, finalMetrics, {
+                totalAvailable: accumulatedResults.length,
+                hasMore: false,
+                cardsQuery: null,
+                feedMode: false,
+                querySignature: sig,
+              });
               setIsStreaming(false);
               if (!revealedDelivery) switchScreen('delivery');
               switchedOnDone = true;
@@ -433,9 +687,10 @@ export function useSearchSession({
     setIsLoadingMore(true);
     try {
       const nextParams = new URLSearchParams(lastCardsQueryRef.current);
-      nextParams.set('limit', '50');
+      const endpoint = lastEndpointRef.current;
+      nextParams.set('limit', endpoint === '/api/jobs/feed' ? '40' : '50');
       nextParams.set('offset', String(rawResults.length));
-      const url = apiUrl(`/api/search/cards?${nextParams.toString()}`);
+      const url = apiUrl(`${endpoint}?${nextParams.toString()}`);
 
       let res: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -456,16 +711,25 @@ export function useSearchSession({
       }
 
       const payload = (await res.json()) as {
+        total?: number;
         total_count?: number;
         has_more?: boolean;
+        items?: JobListing[];
         jobs?: JobListing[];
       };
-      const nextBatch = Array.isArray(payload.jobs) ? payload.jobs : [];
+      const nextBatch = Array.isArray(payload.items)
+        ? payload.items
+        : Array.isArray(payload.jobs)
+          ? payload.jobs
+          : [];
       const { results: merged } = upsertJobBatch(rawResults, nextBatch);
-      const nextTotal =
-        typeof payload.total_count === 'number'
-          ? Math.max(payload.total_count, merged.length)
-          : merged.length;
+      const rawTotal =
+        typeof payload.total === 'number'
+          ? payload.total
+          : typeof payload.total_count === 'number'
+            ? payload.total_count
+            : merged.length;
+      const nextTotal = Math.max(rawTotal, merged.length);
       const nextHasMore = Boolean(payload.has_more) && nextBatch.length > 0;
       const nextMetrics: DoneMetrics = {
         ...(metrics ?? { cached: true, partial: false }),
@@ -479,6 +743,7 @@ export function useSearchSession({
         totalAvailable: nextTotal,
         hasMore: nextHasMore,
         cardsQuery: lastCardsQueryRef.current,
+        feedMode: endpoint === '/api/jobs/feed',
       });
     } finally {
       setIsLoadingMore(false);
@@ -549,6 +814,8 @@ export function useSearchSession({
     totalAvailable,
     hasMore,
     isLoadingMore,
+    isFeedMode,
+    feedFacets,
     screen,
     setScreen,
     switchScreen,
@@ -556,6 +823,7 @@ export function useSearchSession({
     isRateLimited,
     isStreaming,
     loadingMessage,
+    loadFeed,
     executeSearch,
     handleLoadMore,
     handleCancelSearch,

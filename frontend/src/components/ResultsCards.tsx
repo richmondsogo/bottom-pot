@@ -35,18 +35,11 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
     showOlderDivider && firstStaleIndex !== -1
       ? jobs.filter((j) => j.freshnessTier === 'stale').length
       : 0;
-  const renderWorkModelTag = (model: string | null | undefined) => {
+  const renderWorkModelTag = (model: string | null | undefined, inferred = false) => {
     const kind = normalizeWorkModelKind(model);
     const label = formatWorkModelLabel(model);
     if (!kind || !label) {
-      return (
-        <span
-          data-testid="work-model-not-stated"
-          className="text-[11px] text-[var(--ink-subtle)]"
-        >
-          Not stated
-        </span>
-      );
+      return null;
     }
 
     if (kind === 'remote') {
@@ -64,7 +57,16 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
       );
     }
     return (
-      <span className="text-[12px] font-medium text-[var(--ink-muted)] shrink-0">
+      <span
+        title={
+          inferred
+            ? 'Listed with an office location. Check listing for hybrid or remote flexibility.'
+            : undefined
+        }
+        className={`text-[12px] font-medium text-[var(--ink-muted)] shrink-0 ${
+          inferred ? 'underline decoration-dotted underline-offset-2' : ''
+        }`}
+      >
         {label}
       </span>
     );
@@ -76,7 +78,11 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
           const visited = isVisited(job.apply_url || job.id);
           const isSelected = selectedJobId ? matchesJobIdentity(job, selectedJobId) : false;
           const savedEntry = savedJobsMap ? findSavedJobEntry(job, savedJobsMap) : null;
-          const workModelTag = renderWorkModelTag(job.work_model);
+          const isInferredOnsite = Boolean(
+            (job.work_model_inferred || job.work_model_source === 'location_inferred') &&
+              normalizeWorkModelKind(job.work_model) === 'in_person'
+          );
+          const workModelTag = renderWorkModelTag(job.work_model, isInferredOnsite);
           const salaryParts = formatSalaryParts(job.salary);
           const meta = buildMobileCardMeta(job);
 
@@ -94,7 +100,7 @@ export const ResultsCards: React.FC<ResultsCardsProps> = ({
               <div
                 role="listitem"
                 data-freshness-tier={job.freshnessTier}
-                className={`mobile-job-card py-3.5 px-3.5 rounded-2xl flex flex-col gap-1.5 cursor-pointer transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+                className={`mobile-job-card py-3.5 px-3.5 rounded-lg flex flex-col gap-1.5 cursor-pointer transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.99] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
                   isSelected
                     ? 'bg-[var(--surface-subtle)]'
                     : 'hover:bg-[var(--surface-subtle)]/70 active:bg-[var(--surface-hover)]'

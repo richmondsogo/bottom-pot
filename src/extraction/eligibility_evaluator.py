@@ -235,8 +235,8 @@ def evaluate_eligibility_for_country(
             f"On-site role in {phys_name} requires physical attendance outside {country_name}.",
         )
 
-    # 6. Confirmed hybrid attendance in another country
-    if work_arrangement == "hybrid" and foreign_physical and hybrid_confirmed and not in_allowed_code:
+    # 6. Hybrid role in another country always requires local office presence -> restricted (Bug #4).
+    if work_arrangement == "hybrid" and foreign_physical and not in_allowed_code:
         return _make_result(
             "restricted",
             f"Hybrid role requires in-office attendance in {phys_name}.",
@@ -295,25 +295,94 @@ def evaluate_eligibility_for_country(
 
     # 12. Work authorization / sponsorship / citizenship / clearance disclosures
     if eligibility.work_authorization_required and eligibility.visa_sponsorship_status == "not_available":
+        if cc not in work_auth_codes and work_auth_codes:
+            return _make_result(
+                "likely_restricted",
+                f"Requires {', '.join(eligibility.work_authorization_required)} work authorization with no sponsorship.",
+            )
         return _make_result(
             "unknown",
             f"Discloses {', '.join(eligibility.work_authorization_required)} work authorization / no sponsorship without confirmed residence or physical attendance restriction.",
         )
 
     if eligibility.work_authorization_required:
+        if cc not in work_auth_codes and work_auth_codes:
+            return _make_result(
+                "likely_restricted",
+                f"Mentions {', '.join(eligibility.work_authorization_required)} work authorization — likely requires local work permit.",
+            )
         return _make_result(
             "unknown",
             f"Discloses {', '.join(eligibility.work_authorization_required)} work authorization without confirmed residence or physical attendance restriction.",
         )
 
     if eligibility.visa_sponsorship_status == "not_available":
+        if foreign_physical and phys_name:
+            return _make_result(
+                "likely_restricted",
+                f"No visa sponsorship disclosed for {phys_name}-based role.",
+            )
         return _make_result("unknown", "Visa sponsorship unavailable; geographic residence eligibility undisclosed.")
 
     if eligibility.citizenship_requirements or eligibility.security_clearance_required:
+        if citizenship_codes and cc not in citizenship_codes:
+            return _make_result(
+                "likely_restricted",
+                f"Likely restricted by citizenship or clearance requirement outside {country_name}.",
+            )
         return _make_result("unknown", "Citizenship or security clearance requirement disclosed without residence ban.")
 
-    if work_arrangement == "hybrid" and foreign_physical:
-        return _make_result("unknown", f"Hybrid role in {phys_name}; physical attendance frequency undisclosed.")
+    # 13. Honest signal-based inference (Likely restricted / Likely open)
+    if eligibility.likely_country_lock and eligibility.likely_country_lock != cc:
+        lock_name = country_name_for_code(eligibility.likely_country_lock) or eligibility.likely_country_lock
+        return _make_result(
+            "likely_restricted",
+            f"Listing signals suggest hiring is limited to {lock_name} — check posting before applying.",
+        )
+
+    if eligibility.us_benefits_clues and cc != "US" and not in_allowed_code and not eligibility.global_friendly_clues:
+        return _make_result(
+            "likely_restricted",
+            "Mentions US-specific payroll/benefits (e.g. 401(k), W-2, or US state pay range) — likely US-only.",
+        )
+
+    local_cur = (eligibility.local_currency_code or "").upper()
+    _currency_country = {"GBP": "GB", "CAD": "CA", "AUD": "AU", "NZD": "NZ", "INR": "IN", "ZAR": "ZA", "NGN": "NG", "KES": "KE", "GHS": "GH", "EGP": "EG", "BRL": "BR", "MXN": "MX"}
+    if (
+        local_cur in _currency_country
+        and foreign_physical
+        and _currency_country[local_cur] == phys_code
+        and cc != phys_code
+        and not eligibility.global_friendly_clues
+    ):
+        return _make_result(
+            "likely_restricted",
+            f"Listed in {phys_name} with local {local_cur} pay and no international remote note — likely {phys_name}-only.",
+        )
+
+    if eligibility.global_friendly_clues and work_arrangement == "remote" and not foreign_physical:
+        return _make_result(
+            "likely_open",
+            "Remote distributed/async or EOR-friendly team with no country restriction listed — likely open.",
+        )
+
+    if eligibility.global_friendly_clues and work_arrangement == "remote" and not eligibility.us_benefits_clues:
+        return _make_result(
+            "likely_open",
+            "Remote team mentions distributed/EOR/contractor hiring with no exclusion listed — likely open.",
+        )
+
+    if foreign_physical and phys_name and work_arrangement in ("unknown", "onsite") and not eligibility.global_friendly_clues:
+        return _make_result(
+            "likely_restricted",
+            f"Listed in {phys_name} with no international remote signal — likely {phys_name}-based.",
+        )
+
+    if work_arrangement == "remote" and foreign_physical and phys_name and not eligibility.global_friendly_clues:
+        return _make_result(
+            "likely_restricted",
+            f"Remote role tied to {phys_name} with no global/EOR mention — likely {phys_name}-only.",
+        )
 
     return _make_result("unknown", None)
 

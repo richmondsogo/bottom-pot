@@ -57,7 +57,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
         <div className="page-shell bp-fade-up">
           <h1 className="text-display max-w-[16ch]">Where Bottom Pot searches</h1>
           <p className="text-lead mt-6 max-w-[54ch]">
-            Bottom Pot searches 10 hiring platforms and 3 selected job boards. Hiring platforms
+            Bottom Pot searches 10 hiring platforms and 2 selected job boards. Hiring platforms
             host career pages for individual employers, so one platform can connect to many
             different companies.
           </p>
@@ -83,7 +83,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
                     <button
                       type="button"
                       onClick={() => onSearchPlatforms(items.map((p) => p.id))}
-                      className="h-10 max-md:h-11 px-5 rounded-full inline-flex items-center text-sm font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer shrink-0 w-fit"
+                      className="pressable h-10 max-md:h-11 px-5 rounded-md inline-flex items-center text-sm font-medium border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[background-color,transform] duration-140 ease-out cursor-pointer shrink-0 w-fit"
                     >
                       Search this group
                     </button>
@@ -138,7 +138,7 @@ export const SourcesPage: React.FC<SourcesPageProps> = ({
             <a
               href={routeToPath('search')}
               onClick={handleStartClick}
-              className="h-11 px-6 rounded-full inline-flex items-center text-sm font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
+              className="pressable h-11 px-6 rounded-md inline-flex items-center text-sm font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out cursor-pointer"
             >
               Search jobs
             </a>

@@ -136,19 +136,36 @@ def resolve_job_by_short_id(registry: Any, short_id: str) -> tuple[JobListing | 
                 return None, "missing"
 
             row = conn.execute(
-                "SELECT description, requirements, canonical_json, first_discovered_at, last_checked_at, status "
+                "SELECT description, requirements, canonical_json, first_discovered_at, last_checked_at, status, "
+                "job_id, ats_provider, company_slug, company_name, title, location, work_model, "
+                "employment_type, salary, posted_at, source_url, apply_url, confidence_score, category, seniority "
                 "FROM monitored_jobs WHERE job_id = ?",
                 (target_job_id,),
             ).fetchone()
             if not row or not row[2]:
                 return None, "missing"
-            desc, reqs, cj, first_ts, checked_ts, status = row
+            desc, reqs, cj, first_ts, checked_ts, status = row[:6]
             job = deserialize_monitored_job(
                 cj,
                 description=desc,
                 requirements=reqs,
                 first_discovered_at=first_ts,
                 last_checked_at=checked_ts,
+                job_id=row[6],
+                ats_provider=row[7],
+                company_slug=row[8],
+                company_name=row[9],
+                title=row[10],
+                location=row[11],
+                work_model=row[12],
+                employment_type=row[13],
+                salary=row[14],
+                posted_at=row[15],
+                source_url=row[16],
+                apply_url=row[17],
+                confidence_score=row[18],
+                category=row[19],
+                seniority=row[20],
             )
             return job, str(status or "active")
     except SafetyError:

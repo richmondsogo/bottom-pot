@@ -15,6 +15,7 @@ from src.core.models import (
     FieldEvidence,
     ValidationStatus,
 )
+from src.extraction.category_classifier import classify_job_category_and_seniority
 from src.extraction.confidence_policy import (
     EvidenceType,
     compute_field_confidence,
@@ -948,6 +949,12 @@ class JobExtractionService:
             description=cleaned_description if raw.description_is_authentic else None,
             raw_fields=raw.raw_fields,
         )
+        dept_val = raw.raw_department or (raw.raw_fields.get("department") if raw.raw_fields else None)
+        cat_val, sen_val = classify_job_category_and_seniority(
+            title,
+            department=dept_val,
+            employment_type=employment,
+        )
 
         return CanonicalJob(
             id=job_id,
@@ -967,8 +974,11 @@ class JobExtractionService:
             work_model=wm_res.value,
             work_model_source=wm_res.source,
             work_model_evidence=work_model_evidence,
+            work_model_inferred=(wm_res.source == "location_inferred"),
             raw_workplace_type=raw.raw_workplace_type,
-            department=raw.raw_department or (raw.raw_fields.get("department") if raw.raw_fields else None),
+            department=dept_val,
+            category=cat_val,
+            seniority=sen_val,
             employment_type=employment,
             salary=salary,
             description=cleaned_description,

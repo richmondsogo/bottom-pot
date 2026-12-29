@@ -1,11 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { ALL_PLATFORMS } from '../lib/constants';
+import { apiUrl } from '../lib/apiBase';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE } from '../lib/constants';
+import { normalizeJob } from '../lib/normalize';
 import { routeToPath, type AppRoute } from '../lib/router';
 import { SearchForm } from '../components/SearchForm';
 import { SourceLogoMark } from '../components/SourceLogoMark';
+import { CompanyMark } from '../components/CompanyMark';
 import { ParticlePot } from '../components/ParticlePot';
-import type { SearchParams } from '../types';
+import type { JobListing, NormalizedJob, SearchParams } from '../types';
 
 export interface HomePageProps {
   onNavigate: (route: AppRoute) => void;
@@ -27,7 +30,7 @@ const DEFAULT_SEARCH_PARAMS: SearchParams = {
   keywords: '',
   location: '',
   workModel: 'any',
-  postAge: '7',
+  postAge: DEFAULT_POST_AGE,
 };
 const DEFAULT_PLATFORMS = ALL_PLATFORMS.map((p) => p.id);
 const NOOP = () => {};
@@ -196,7 +199,7 @@ const UNIFIED_FEED_ITEMS = [
     title: 'Operations & Reconciliation Lead',
     query: 'Operations',
     sub: 'Kuda · Lagos · Hybrid',
-    source: 'Jobberman',
+    source: 'HotNigerianJobs',
     highlight: false,
   },
   {
@@ -226,7 +229,7 @@ const SHORTLIST_PREVIEW_ROWS: Array<{
   {
     id: 'sl-moniepoint',
     title: 'Senior iOS Engineer',
-    meta: 'Moniepoint · Not stated',
+    meta: 'Moniepoint · Lagos',
     initialStage: 'Saved',
   },
   {
@@ -238,7 +241,7 @@ const SHORTLIST_PREVIEW_ROWS: Array<{
   {
     id: 'sl-fairmoney',
     title: 'Senior Credit Risk Analyst',
-    meta: 'FairMoney · Not stated',
+    meta: 'FairMoney · Remote',
     initialStage: 'Saved',
   },
 ];
@@ -283,7 +286,56 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [demoStages, setDemoStages] = useState<Record<string, DemoStage>>(() =>
     Object.fromEntries(SHORTLIST_PREVIEW_ROWS.map((row) => [row.id, row.initialStage]))
   );
+  const [liveJobs, setLiveJobs] = useState<JobListing[] | null>(null);
+  const [liveLoading, setLiveLoading] = useState<boolean>(false);
   const particleSectionRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const qs = new URLSearchParams({ limit: '7' });
+    if (applicantCountry) qs.set('applicant_country', applicantCountry);
+    setLiveLoading(true);
+    fetch(apiUrl(`/api/jobs/feed?${qs.toString()}`), {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        const rows = Array.isArray(data.items)
+          ? data.items
+          : Array.isArray(data.jobs)
+            ? data.jobs
+            : [];
+        if (rows.length > 0) setLiveJobs(rows as JobListing[]);
+      })
+      .catch(() => {
+        // Silent fallback to empty / search prompt if offline
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLiveLoading(false);
+      });
+    return () => controller.abort();
+  }, [applicantCountry]);
+
+  const liveNormalized: NormalizedJob[] = useMemo(() => {
+    if (!liveJobs || liveJobs.length === 0) return [];
+    const nowMs = Date.now();
+    const q = effectiveSearchParams.keywords.trim().toLowerCase();
+    const wm = effectiveSearchParams.workModel;
+    return liveJobs
+      .map((j) => normalizeJob(j, nowMs, applicantCountry))
+      .filter((job) => {
+        if (wm === 'remote' && job.work_model !== 'remote') return false;
+        if (wm === 'onsite' && job.work_model === 'remote') return false;
+        if (q) {
+          const hay = `${job.displayTitle} ${job.displayCompany} ${job.displayLocation} ${job.provider}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .slice(0, 6);
+  }, [liveJobs, effectiveSearchParams.keywords, effectiveSearchParams.workModel, applicantCountry]);
 
   const previewRoles = useMemo(() => {
     const q = effectiveSearchParams.keywords.trim().toLowerCase();
@@ -361,9 +413,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               onOpenSavedShortlist={onOpenSavedShortlist}
             />
 
-            {/* Immersive Live Sample Preview linked directly to real search */}
-            <div className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
-              <div className="hidden sm:grid grid-cols-[2.3fr_1.15fr_0.85fr_0.45fr] gap-4 px-6 py-3 bg-[var(--surface-subtle)] border-b border-[var(--border)] text-xs font-medium text-[var(--ink-muted)]">
+            {/* Live Preview Feed fetched directly from GET /api/jobs/feed */}
+            <div className="mt-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+              <div className="hidden sm:grid grid-cols-[2.2fr_1.2fr_0.95fr_0.45fr] gap-4 px-6 py-3 bg-[var(--surface-subtle)] border-b border-[var(--border)] text-xs font-medium text-[var(--ink-muted)]">
                 <span>Role</span>
                 <span>Location</span>
                 <span>Your country</span>
@@ -371,7 +423,103 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               <div className="divide-y divide-[var(--border-subtle)]">
-                {previewRoles.length > 0 ? (
+                {liveLoading && !liveJobs ? (
+                  Array.from({ length: 5 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="px-6 py-4 flex items-center justify-between gap-4 animate-pulse motion-reduce:animate-none"
+                    >
+                      <div className="h-4 w-56 rounded-sm bg-[var(--surface-raised)]" />
+                      <div className="h-3.5 w-32 rounded-sm bg-[var(--surface-subtle)]" />
+                      <div className="h-3.5 w-20 rounded-sm bg-[var(--surface-subtle)]" />
+                    </div>
+                  ))
+                ) : liveNormalized.length > 0 ? (
+                  liveNormalized.map((job) => {
+                    const status = job.displayEligibility?.status;
+                    const eligLabel = !applicantCountry
+                      ? 'Pick country'
+                      : status === 'eligible'
+                        ? 'Eligible'
+                        : status === 'likely_open'
+                          ? 'Likely open'
+                          : status === 'likely_restricted'
+                            ? 'Likely restricted'
+                            : status === 'restricted'
+                              ? 'Restricted'
+                              : 'Check listing';
+                    const eligColor =
+                      !applicantCountry
+                        ? 'text-[var(--ink-subtle)]'
+                        : status === 'eligible'
+                          ? 'text-[var(--elig-eligible-text)]'
+                          : status === 'likely_open'
+                            ? 'text-[var(--elig-likely-open-text)]'
+                            : status === 'likely_restricted'
+                              ? 'text-[var(--elig-likely-restricted-text)]'
+                              : status === 'restricted'
+                                ? 'text-[var(--elig-restricted-text)]'
+                                : 'text-[var(--elig-unknown-text)]';
+                    const isInferredOnsite =
+                      (job.work_model_inferred || job.work_model_source === 'location_inferred') &&
+                      job.displayWorkModel === 'On-site';
+
+                    return (
+                      <button
+                        key={job.id}
+                        type="button"
+                        onClick={() => handleQuickRoleClick(job.displayTitle)}
+                        className="group w-full text-left grid grid-cols-[1fr_auto] sm:grid-cols-[2.2fr_1.2fr_0.95fr_0.45fr] gap-y-1 gap-x-4 items-center px-5 sm:px-6 py-3.5 hover:bg-[var(--surface-hover)] transition-colors duration-140 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <CompanyMark
+                            company={job.company}
+                            logoUrl={job.company_logo_url}
+                            companyDomain={job.company_domain}
+                            size="sm"
+                          />
+                          <div className="min-w-0 truncate">
+                            <span className="font-medium text-[14.5px] text-[var(--ink)]">
+                              {job.displayTitle}
+                            </span>
+                            <span className="text-[13px] text-[var(--ink-muted)] ml-2 max-sm:block max-sm:ml-0 max-sm:mt-0.5">
+                              {job.displayCompany}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-[13px] text-[var(--ink-muted)] truncate max-sm:col-start-1 max-sm:row-start-2">
+                          <span>{job.displayLocation !== '—' ? job.displayLocation : ''}</span>
+                          {job.displayWorkModel && (
+                            <span
+                              title={
+                                isInferredOnsite
+                                  ? 'Listed with an office location. Check listing for hybrid or remote flexibility.'
+                                  : undefined
+                              }
+                              className={
+                                isInferredOnsite
+                                  ? ' underline decoration-dotted decoration-[var(--ink-subtle)] underline-offset-2'
+                                  : ''
+                              }
+                            >
+                              {job.displayLocation !== '—' ? ' · ' : ''}
+                              {job.displayWorkModel}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          title={job.displayEligibility?.reason || undefined}
+                          className={`text-[12.5px] font-medium whitespace-nowrap max-sm:col-start-2 max-sm:row-start-1 max-sm:text-right ${eligColor}`}
+                        >
+                          {eligLabel}
+                        </div>
+                        <div className="text-right text-xs font-mono tabular-nums text-[var(--ink-subtle)] max-sm:col-start-2 max-sm:row-start-2">
+                          {job.ageBadgeLabel}
+                        </div>
+                      </button>
+                    );
+                  })
+                ) : liveJobs === null && previewRoles.length > 0 ? (
                   previewRoles.map((role) => {
                     const elig = evaluateSampleRole(role, applicantCountry);
                     return (
@@ -379,7 +527,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         key={role.id}
                         type="button"
                         onClick={() => handleQuickRoleClick(role.query)}
-                        className="w-full text-left grid grid-cols-[1fr_auto] sm:grid-cols-[2.3fr_1.15fr_0.85fr_0.45fr] gap-y-1 gap-x-4 items-center px-5 sm:px-6 py-4 hover:bg-[var(--surface-hover)] transition-colors duration-140 cursor-pointer"
+                        className="w-full text-left grid grid-cols-[1fr_auto] sm:grid-cols-[2.2fr_1.2fr_0.95fr_0.45fr] gap-y-1 gap-x-4 items-center px-5 sm:px-6 py-4 hover:bg-[var(--surface-hover)] transition-colors duration-140 cursor-pointer"
                       >
                         <div className="min-w-0 truncate">
                           <span className="font-medium text-[14.5px] text-[var(--ink)]">
@@ -395,10 +543,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                         <div
                           className={`text-[13px] font-medium whitespace-nowrap max-sm:col-start-2 max-sm:row-start-1 max-sm:text-right ${
                             elig.kind === 'ok'
-                              ? 'text-[var(--neon-text)]'
+                              ? 'text-[var(--elig-eligible-text)]'
                               : elig.kind === 'no'
-                                ? 'text-[var(--danger-text)]'
-                                : 'text-[var(--ink-muted)]'
+                                ? 'text-[var(--elig-restricted-text)]'
+                                : 'text-[var(--elig-unknown-text)]'
                           }`}
                         >
                           {elig.label}
@@ -418,13 +566,15 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 py-3.5 bg-[var(--surface-subtle)] border-t border-[var(--border)] text-[13.5px] text-[var(--ink-muted)]">
-                <span>Sample preview · Click any role to run a live search</span>
+                <span>
+                  {liveJobs ? 'Live open roles from tracked boards' : 'Click any role to run a live search'}
+                </span>
                 <a
                   href={routeToPath('search')}
                   onClick={handleStartClick}
                   className="font-semibold text-[var(--ink)] hover:text-[var(--neon-text)] transition-colors cursor-pointer"
                 >
-                  Open full search
+                  Browse all open jobs
                 </a>
               </div>
             </div>
@@ -490,7 +640,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       type="button"
                       onClick={() => setDemoCountry(country.code)}
                       aria-pressed={active}
-                      className={`h-10 max-md:h-11 px-5 rounded-full text-sm font-medium border transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.96] motion-reduce:transform-none cursor-pointer select-none ${
+                      className={`pressable h-10 max-md:h-11 px-5 rounded-md text-sm font-medium border transition-[background-color,border-color,color,transform] duration-140 ease-out cursor-pointer select-none ${
                         active
                           ? 'bg-[var(--ink)] text-[var(--bg)] border-[var(--ink)]'
                           : 'bg-[var(--surface-subtle)] text-[var(--ink-muted)] border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]'
@@ -506,7 +656,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             {/* Immersive expandable dark listing sheet */}
             <div
               data-testid="home-eligibility-widget"
-              className="rounded-2xl bg-[var(--obsidian-bg)] text-[var(--obsidian-ink)] border border-[var(--obsidian-border)] overflow-hidden shadow-[var(--shadow-elevated)]"
+              className="rounded-lg bg-[var(--obsidian-bg)] text-[var(--obsidian-ink)] border border-[var(--obsidian-border)] overflow-hidden shadow-[var(--shadow-elevated)]"
             >
               <div className="divide-y divide-[var(--obsidian-border)]">
                 {DEMO_WIDGET_ROLES.map((job) => {
@@ -579,7 +729,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="py-24 sm:py-36 md:min-h-[85vh] bg-[var(--surface-subtle)] flex items-center">
         <div className="page-shell">
           <div className="grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-12 lg:gap-24 items-center">
-            <div className="order-2 lg:order-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden divide-y divide-[var(--border-subtle)]">
+            <div className="order-2 lg:order-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden divide-y divide-[var(--border-subtle)]">
               {UNIFIED_FEED_ITEMS.map((item) => (
                 <button
                   key={item.title}
@@ -627,7 +777,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-[0.92fr_1.08fr] gap-12 lg:gap-24 items-center">
             <div className="flex flex-col items-start">
               <h2 className="text-section">
-                If an employer didn&apos;t list a salary, we leave it blank.
+                If an employer didn&apos;t list a salary, we hide the pay field.
               </h2>
               <p className="text-lead mt-6 max-w-[44ch]">
                 We don&apos;t fabricate pay estimates or make you create an account just to
@@ -636,7 +786,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden divide-y divide-[var(--border-subtle)]">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-hidden divide-y divide-[var(--border-subtle)]">
               {SHORTLIST_PREVIEW_ROWS.map((row) => {
                 const stage = demoStages[row.id] ?? row.initialStage;
                 return (
@@ -696,7 +846,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 'Seeing Eligible, Restricted, or Unverified before you even open the tab.',
               ],
               [
-                'Bouncing between company career pages, Jobberman, and MyJobMag every morning.',
+                'Bouncing between company career pages, HotNigerianJobs, and MyJobMag every morning.',
                 'Searching company career pages and local boards from one box, sorted by newest.',
               ],
               [
@@ -705,7 +855,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               ],
               [
                 'Reading guessed salary ranges that the hiring company never actually published.',
-                'Seeing the exact range when it is posted, and "Not stated" when it is not.',
+                'Showing exact pay when disclosed, and hiding empty pay fields instead of guessing.',
               ],
             ].map(([manual, withBp]) => (
               <div
@@ -739,9 +889,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               <a
                 href={routeToPath('search')}
                 onClick={handleStartClick}
-                className="mt-10 h-13 px-9 rounded-full inline-flex items-center justify-center text-[16px] font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none"
+                className="pressable mt-10 h-12 px-8 rounded-md inline-flex items-center justify-center text-[15.5px] font-semibold bg-[var(--neon)] text-[var(--neon-ink)] hover:bg-[var(--neon-hover)] transition-[background-color,transform] duration-140 ease-out cursor-pointer select-none"
               >
-                Start searching
+                Browse live jobs
               </a>
             </div>
 

@@ -97,6 +97,9 @@ class AdminRuntimeConfigPatch(BaseModel):
     serper_mode: Optional[str] = Field(default=None, pattern="^(fallback|live|cache_only)$")
     relevance_mode: Optional[str] = Field(default=None, pattern="^(filter|off)$")
     block_ai_training_crawlers: Optional[bool] = None
+    auto_discovery_max_boards: Optional[int] = Field(default=None, ge=0, le=10000)
+    auto_discovery_max_db_usage_pct: Optional[float] = Field(default=None, ge=10.0, le=95.0)
+    per_board_max_active_jobs: Optional[int] = Field(default=None, ge=0, le=5000)
 
 
 class PushIndexRequest(BaseModel):
@@ -451,6 +454,130 @@ async def admin_sync_companies(request: Request):
     return {"ok": True, "companies_synced": synced}
 
 
+@router.post("/api/admin/actions/discover-slugs")
+async def admin_discover_slugs(
+    request: Request,
+    max_probes: int = Query(30, ge=1, le=200),
+    max_register: int = Query(10, ge=1, le=75),
+    sources: str = Query("harvest,crtsh,common_crawl", max_length=120),
+):
+    """Trigger bounded zero-credit ATS slug discovery from /admin."""
+    _require_admin(request)
+    from src.discovery.slug_indexer import run_slug_discovery
+
+    registry = _get_registry()
+    src_tuple = tuple(
+        s.strip().lower()
+        for s in sources.split(",")
+        if s.strip().lower() in ("harvest", "common_crawl", "crtsh")
+    ) or ("harvest",)
+    result = await run_slug_discovery(
+        registry,
+        sources=src_tuple,
+        max_probes=max_probes,
+        max_register=max_register,
+    )
+    summary = (
+        f"probed={result.candidates_probed} registered={result.boards_registered} "
+        f"empty={result.rejected_empty} low_signal={result.rejected_low_signal}"
+    )
+    if result.paused_reason:
+        summary = f"paused: {result.paused_reason}"
+    await call_storage_offload(
+        registry,
+        lambda: _log_action(registry, "discover_slugs", ",".join(src_tuple), summary),
+    )
+    return {"ok": True, **result.__dict__}
+
+
+@router.post("/api/admin/actions/cleanup-hygiene")
+async def admin_cleanup_hygiene(
+    request: Request,
+    dry_run: bool = Query(False),
+):
+    """Prune hollow shells/junk titles and strip leaked navbar chrome from active RSS jobs."""
+    _require_admin(request)
+    from src.extraction.category_classifier import classify_job_category_and_seniority
+    from src.extraction.field_normalizer import strip_leaked_board_chrome
+
+    registry = _get_registry()
+
+    def _run() -> dict[str, Any]:
+        with registry._get_connection() as conn:
+            hollow_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                    "AND (description IS NULL OR length(TRIM(description)) < 120 "
+                    "OR description LIKE 'Sponsorship metadata:%' "
+                    "OR COALESCE(detail_status, 'hydrated') != 'hydrated')"
+                ).fetchone()[0]
+                or 0
+            )
+            leaked_rows = conn.execute(
+                "SELECT job_id, ats_provider, description FROM monitored_jobs "
+                "WHERE status = 'active' AND description IS NOT NULL "
+                "AND ((description ILIKE '%Login%Signup%Abia%Abuja%') "
+                "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%')) "
+                "LIMIT 500"
+            ).fetchall()
+            uncat_rows = conn.execute(
+                "SELECT job_id, title, employment_type FROM monitored_jobs "
+                "WHERE status = 'active' AND (category IS NULL OR TRIM(category) = '' "
+                "OR seniority IS NULL OR TRIM(seniority) = '') LIMIT 1000"
+            ).fetchall()
+
+            if dry_run:
+                return {
+                    "dry_run": True,
+                    "hollow_shells_found": hollow_cnt,
+                    "leaked_chrome_found": len(leaked_rows),
+                    "uncategorized_found": len(uncat_rows),
+                }
+
+            cleaned_chrome = 0
+            for jid, prov, raw_desc in leaked_rows:
+                cleaned = strip_leaked_board_chrome(str(raw_desc or ""), provider=str(prov or ""))
+                if cleaned != str(raw_desc or ""):
+                    conn.execute(
+                        "UPDATE monitored_jobs SET description = ? WHERE job_id = ?",
+                        (cleaned or None, str(jid)),
+                    )
+                    cleaned_chrome += 1
+
+            categorized = 0
+            for jid, ttl, emp in uncat_rows:
+                cat, sen = classify_job_category_and_seniority(str(ttl or ""), employment_type=emp)
+                conn.execute(
+                    "UPDATE monitored_jobs SET category = ?, seniority = ? WHERE job_id = ?",
+                    (cat, sen, str(jid)),
+                )
+                categorized += 1
+
+            pruned = prune_neon_storage(
+                conn,
+                unseen_days=settings.neon_unseen_job_retention_days,
+                rss_ttl_days=settings.neon_rss_ttl_days,
+                hollow_shell_hours=0,
+                stale_active_days=settings.neon_stale_active_days,
+            )
+            conn.commit()
+            summary = (
+                f"chrome_cleaned={cleaned_chrome} categorized={categorized} "
+                f"hollow_pruned={pruned.get('pruned_hollow_shells', 0)} "
+                f"junk_pruned={pruned.get('pruned_junk_titles', 0)}"
+            )
+            record_admin_action(conn, action="cleanup_hygiene", target="monitored_jobs", summary=summary)
+            return {
+                "dry_run": False,
+                "chrome_cleaned": cleaned_chrome,
+                "categorized": categorized,
+                **{k: v for k, v in pruned.items() if k != "deleted_urls"},
+            }
+
+    res = await call_storage_offload(registry, _run)
+    return {"ok": True, **res}
+
+
 @router.post("/api/admin/actions/clear-cache")
 async def admin_clear_search_cache(request: Request):
     _require_admin(request)
@@ -606,6 +733,8 @@ async def admin_get_jobs(
     provider: Optional[str] = Query(None, max_length=40),
     work_model: Optional[str] = Query(None, max_length=24),
     enrichment_state: Optional[str] = Query(None, max_length=24),
+    category: Optional[str] = Query(None, max_length=32),
+    eligibility: Optional[str] = Query(None, max_length=32),
     sort: Optional[str] = Query("checked", max_length=24),
     limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0, le=500000),
@@ -623,6 +752,8 @@ async def admin_get_jobs(
                 provider=provider,
                 work_model=work_model,
                 enrichment_state=enrichment_state,
+                category=category,
+                eligibility_filter=eligibility,
                 sort=sort,
                 limit=limit,
                 offset=offset,
@@ -723,6 +854,9 @@ def _snapshot_runtime_config() -> dict[str, Any]:
         "serper_mode": settings.serper_mode,
         "relevance_mode": settings.relevance_mode,
         "block_ai_training_crawlers": bool(settings.block_ai_training_crawlers),
+        "auto_discovery_max_boards": int(settings.auto_discovery_max_boards),
+        "auto_discovery_max_db_usage_pct": float(settings.auto_discovery_max_db_usage_pct),
+        "per_board_max_active_jobs": int(settings.per_board_max_active_jobs),
         "gemini_configured": bool(settings.gemini_api_key.strip()),
         "google_indexing_configured": bool(settings.google_indexing_access_token.strip()),
         "indexnow_configured": bool(settings.indexnow_key.strip()),

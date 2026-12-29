@@ -184,7 +184,14 @@ async def run_global_feeds_sync(
             if not scfg.enabled:
                 continue
             try:
-                jobs = await SimplifyJobsConnector(scfg, transport=transport).fetch_jobs(known_urls=known_urls)
+                s_conn = SimplifyJobsConnector(scfg, transport=transport)
+                jobs = await s_conn.fetch_jobs(known_urls=known_urls)
+                if s_conn.discovered_board_candidates:
+                    await asyncio.to_thread(
+                        registry.register_candidates_batch,
+                        s_conn.discovered_board_candidates,
+                        max_per_request=25,
+                    )
                 count = await asyncio.to_thread(
                     persist_ingested_jobs,
                     registry,

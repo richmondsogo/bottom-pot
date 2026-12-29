@@ -1,0 +1,172 @@
+"""Tests for compact slim canonical_json, live feed API, dedup/diversity, and ATS vendor domain denylist."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+
+from src.api.main import app
+from src.core.models import JobEligibility, JobListing, JobSalary
+from src.extraction.domain_extractor import extract_registrable_domain, resolve_company_domain
+from src.storage.company_board_registry import CompanyBoardRegistry
+from src.storage.feed_query import apply_company_diversity, deduplicate_jobs_by_company_title
+from src.storage.registry_schema import (
+    deserialize_monitored_job,
+    extract_monitored_job_fields,
+    serialize_slim_canonical_json,
+)
+
+client = TestClient(app)
+
+
+def _make_job(
+    job_id: str,
+    title: str,
+    company: str,
+    *,
+    location: str = "Remote (Worldwide)",
+    work_model: str = "remote",
+    provider: str = "greenhouse",
+    salary: JobSalary | None = None,
+    description: str | None = None,
+    apply_url: str | None = None,
+    eligibility: JobEligibility | None = None,
+) -> JobListing:
+    now = datetime.now(timezone.utc)
+    desc = description or (
+        "Build scalable distributed payment APIs with Python, FastAPI, and PostgreSQL across global teams. " * 3
+    )
+    return JobListing(
+        id=job_id,
+        provider=provider,
+        ats_source=provider,
+        data_source="api",
+        scraped_at=now,
+        posted_at=now,
+        query_used="board_monitor",
+        title=title,
+        company=company,
+        company_slug=company.lower().replace(" ", "-"),
+        location=location,
+        work_model=work_model,
+        salary=salary,
+        description=desc,
+        apply_url=apply_url or f"https://boards.greenhouse.io/{company.lower().replace(' ', '')}/jobs/{job_id.split(':')[-1]}",
+        source_url=apply_url or f"https://boards.greenhouse.io/{company.lower().replace(' ', '')}/jobs/{job_id.split(':')[-1]}",
+        eligibility=eligibility,
+    )
+
+
+def test_slim_canonical_json_strips_sql_columns_and_round_trips() -> None:
+    job = _make_job(
+        "greenhouse:paystack:42",
+        "Senior Data Engineer",
+        "Paystack",
+        salary=JobSalary(minimum=110000, maximum=140000, currency="USD", period="year", raw_text="USD 110,000 – 140,000 / year"),
+        eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True),
+    )
+    fields = extract_monitored_job_fields(job)
+    raw = serialize_slim_canonical_json(job)
+    parsed = json.loads(raw)
+
+    for col_key in ("id", "provider", "title", "company", "location", "work_model", "salary", "description", "category", "seniority"):
+        assert col_key not in parsed
+
+    rebuilt = deserialize_monitored_job(
+        raw,
+        job_id=fields["job_id"],
+        ats_provider=fields["provider"],
+        company_slug=fields["company_slug"],
+        company_name=fields["company_name"],
+        title=fields["title"],
+        location=fields["location"],
+        work_model=fields["work_model"],
+        employment_type=fields["emp_type"],
+        salary=fields["salary_str"],
+        posted_at=fields["posted_at_iso"],
+        source_url=fields["source_url"],
+        apply_url=fields["apply_url"],
+        category=fields["category"],
+        seniority=fields["seniority"],
+    )
+    assert rebuilt.id == "greenhouse:paystack:42"
+    assert rebuilt.title == "Senior Data Engineer"
+    assert rebuilt.category == "data_ai"
+    assert rebuilt.seniority == "senior"
+    assert rebuilt.salary is not None and rebuilt.salary.minimum == 110000
+
+
+def test_domain_extractor_blocks_third_party_ats_vendor_hosts() -> None:
+    for vendor_url in (
+        "https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid=123",
+        "https://acme.breezy.hr/p/abc",
+        "https://career2.successfactors.cloud.sap/careers",
+        "https://app.eightfold.ai/careers/job/123",
+        "https://acme.wd5.myworkday.com/en-US/jobs",
+    ):
+        domain, source = resolve_company_domain(
+            provider="greenhouse",
+            company_slug="acme",
+            apply_url=vendor_url,
+        )
+        assert domain is None, f"Expected vendor host blocked for {vendor_url}, got {domain} ({source})"
+
+    assert extract_registrable_domain("https://careers.paystack.com/role/1") == "paystack.com"
+
+
+def test_dedup_and_company_diversity_cap_flooding() -> None:
+    jobs = [
+        (_make_job("gh:bae:1", "Software Engineer 2", "BAE Systems", location="Manchester, NH"), 400),
+        (_make_job("gh:bae:2", "Software Engineer 2", "BAE Systems", location="Manchester, NH", salary=JobSalary(minimum=120000, currency="USD", period="year")), 500),
+        (_make_job("gh:bae:3", "Software Engineer 3", "BAE Systems", location="Austin, TX"), 400),
+        (_make_job("gh:bae:4", "Software Engineer 4", "BAE Systems", location="Austin, TX"), 400),
+        (_make_job("gh:bae:5", "Staff Engineer", "BAE Systems", location="Austin, TX"), 400),
+        (_make_job("gh:pay:1", "Backend Engineer", "Paystack"), 400),
+        (_make_job("gh:sup:1", "Product Designer", "Supabase"), 400),
+        (_make_job("gh:net:1", "Frontend Engineer", "Netlify"), 400),
+        (_make_job("gh:lin:1", "Staff Designer", "Linear"), 400),
+    ]
+    deduped = deduplicate_jobs_by_company_title(jobs)
+    # Duplicate "Software Engineer 2" collapsed, keeping the richer row with salary
+    se2_rows = [j for j, _ in deduped if j.title == "Software Engineer 2"]
+    assert len(se2_rows) == 1
+    assert se2_rows[0].salary is not None
+
+    diverse = apply_company_diversity([j for j, _ in deduped], query=None, top_window=5, max_in_top_window=2)
+    top5_bae = sum(1 for j in diverse[:5] if j.company == "BAE Systems")
+    assert top5_bae <= 2
+
+    # When explicitly searching the company name, diversity cap is skipped
+    explicit = apply_company_diversity([j for j, _ in deduped], query="BAE Systems", top_window=5, max_in_top_window=2)
+    assert sum(1 for j in explicit[:4] if j.company == "BAE Systems") == 4
+
+
+def test_live_feed_endpoint_empty_query_categories_and_zero_desc_egress(clean_pg: str) -> None:
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    board = reg.register_candidate(company_name="Paystack", ats_provider="greenhouse", board_token="paystack")
+    assert board is not None
+    jobs = [
+        _make_job("gh:paystack:1", "Backend Engineer", "Paystack", eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True)),
+        _make_job("gh:acme:2", "Machine Learning Engineer", "Acme AI", eligibility=JobEligibility(classification="worldwide", global_remote_explicit=True)),
+        _make_job("gh:studio:3", "Software Engineering Intern", "Studio Labs", eligibility=JobEligibility(classification="country_restricted", allowed_country_codes=["US"])),
+        _make_job("gh:junk:4", "Jobs", "JunkCo", description="short"),
+        _make_job("gh:stub:5", "Sponsorship Role", "StubCo", description="Sponsorship metadata: Other"),
+    ]
+    reg.upsert_monitored_jobs_batch(jobs, board_id=board.id)
+
+    res = client.get("/api/jobs/feed", params={"applicant_country": "NG", "limit": 20})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 3
+    ids = {item["id"] for item in body["items"]}
+    assert ids == {"gh:paystack:1", "gh:acme:2", "gh:studio:3"}
+    assert all("description" not in item for item in body["items"])
+    assert "s-maxage=300" in res.headers.get("cache-control", "")
+
+    data_ai = client.get("/api/jobs/feed", params={"category": "data_ai", "applicant_country": "NG"}).json()
+    assert [i["id"] for i in data_ai["items"]] == ["gh:acme:2"]
+
+    intern = client.get("/api/jobs/feed", params={"category": "intern_junior", "applicant_country": "NG"}).json()
+    assert [i["id"] for i in intern["items"]] == ["gh:studio:3"]

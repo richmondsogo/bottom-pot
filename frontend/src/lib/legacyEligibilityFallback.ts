@@ -242,11 +242,11 @@ export function legacyBuildObjectiveScopeLabel(
     if (trimmed && !GENERIC_NON_CITY_LOCATIONS.has(trimmed.toLowerCase())) {
       return trimmed;
     }
-    return physName || 'Eligibility unverified';
+    return physName || 'Check listing';
   }
 
   if (workArrangement === 'remote') {
-    return 'Eligibility unverified';
+    return 'Check listing';
   }
 
   return null;
@@ -285,7 +285,7 @@ function buildCountryAwareSummaryLabel(params: {
       : workArrangement === 'hybrid'
         ? 'Hybrid'
         : workArrangement === 'onsite'
-          ? 'Onsite'
+          ? 'On-site'
           : null;
 
   if (
@@ -334,11 +334,15 @@ function buildCountryAwareSummaryLabel(params: {
     }
   } else if (status === 'eligible') {
     scope = `${applicantCountryName} eligible`;
+  } else if (status === 'likely_open') {
+    scope = `Likely open`;
+  } else if (status === 'likely_restricted') {
+    scope = physName ? `Likely ${physName} only` : 'Likely restricted';
   } else if (workArrangement === 'onsite' || workArrangement === 'hybrid') {
     const place = (location || '').trim() || physName;
-    scope = place || 'Eligibility unverified';
+    scope = place || 'Check listing';
   } else {
-    scope = 'Eligibility unverified';
+    scope = 'Check listing';
   }
 
   if (workPrefix && scope) {
@@ -363,9 +367,9 @@ export function legacyEvaluateEligibilityForCountry(
   if (!eligibility) {
     const summary =
       workArrangement === 'remote'
-        ? 'Remote · Eligibility unverified'
+        ? 'Remote · Check listing'
         : (workArrangement === 'onsite' || workArrangement === 'hybrid') && location?.trim()
-          ? `${workArrangement === 'onsite' ? 'Onsite' : 'Hybrid'} · ${location.trim()}`
+          ? `${workArrangement === 'onsite' ? 'On-site' : 'Hybrid'} · ${location.trim()}`
           : null;
     return {
       applicant_country_code: cc,
@@ -388,10 +392,6 @@ export function legacyEvaluateEligibilityForCountry(
   const payrollParsed = splitCountriesAndRegions(eligibility.payroll_requirements);
   const workAuthParsed = splitCountriesAndRegions(eligibility.work_authorization_required);
   const citizenshipParsed = splitCountriesAndRegions(eligibility.citizenship_requirements);
-
-  const hybridConfirmed =
-    eligibility.hybrid_attendance_confirmed ??
-    Boolean(eligibility.facts?.some((f) => f.dimension === 'hybrid_attendance'));
 
   const foreignPhysical = Boolean(physCode && physCode !== cc);
   const inAllowedCode = allowedCodes.includes(cc);
@@ -470,15 +470,10 @@ export function legacyEvaluateEligibilityForCountry(
     );
   }
 
-  if (
-    workArrangement === 'hybrid' &&
-    foreignPhysical &&
-    hybridConfirmed &&
-    !inAllowedCode
-  ) {
+  if (workArrangement === 'hybrid' && foreignPhysical && !inAllowedCode) {
     return makeResult(
       'restricted',
-      `Hybrid role requires in-office attendance in ${physName}.`
+      `Hybrid role requires in-office presence in ${physName}.`
     );
   }
 
@@ -533,8 +528,8 @@ export function legacyEvaluateEligibilityForCountry(
     }
     const matchedRegLabels = allowedRegions.filter((r) => isCountryInRegion(cc, r));
     return makeResult(
-      'unknown',
-      `Scoped to ${matchedRegLabels.join(', ')}; country-level eligibility for ${countryName} is unconfirmed.`
+      'likely_open',
+      `Scoped to ${matchedRegLabels.join(', ')}; confirm country-specific contract terms for ${countryName}.`
     );
   }
 
@@ -542,27 +537,40 @@ export function legacyEvaluateEligibilityForCountry(
     return makeResult('eligible', 'Explicitly open worldwide / work from anywhere.');
   }
 
+  if (eligibility.likely_country_lock) {
+    const lockCode = normalizeCountryCode(eligibility.likely_country_lock);
+    if (lockCode && lockCode !== cc) {
+      return makeResult(
+        'likely_restricted',
+        `Posting signals payroll or hiring lock to ${shortCountryLabel(lockCode)}.`
+      );
+    }
+    if (lockCode && lockCode === cc) {
+      return makeResult('likely_open', `Posting appears local to ${countryName}.`);
+    }
+  }
+
   if (
     eligibility.work_authorization_required?.length &&
     eligibility.visa_sponsorship_status === 'not_available'
   ) {
     return makeResult(
-      'unknown',
-      `Discloses ${eligibility.work_authorization_required.join(', ')} work authorization / no sponsorship without confirmed residence or physical attendance restriction.`
+      'likely_restricted',
+      `Requires ${eligibility.work_authorization_required.join(', ')} work authorization with no sponsorship.`
     );
   }
 
   if (eligibility.work_authorization_required?.length) {
     return makeResult(
-      'unknown',
-      `Discloses ${eligibility.work_authorization_required.join(', ')} work authorization without confirmed residence or physical attendance restriction.`
+      'likely_restricted',
+      `Discloses ${eligibility.work_authorization_required.join(', ')} work authorization requirement.`
     );
   }
 
   if (eligibility.visa_sponsorship_status === 'not_available') {
     return makeResult(
-      'unknown',
-      'Visa sponsorship unavailable; geographic residence eligibility undisclosed.'
+      'likely_restricted',
+      'Visa sponsorship unavailable; local work authorization likely required.'
     );
   }
 
@@ -571,15 +579,36 @@ export function legacyEvaluateEligibilityForCountry(
     eligibility.security_clearance_required
   ) {
     return makeResult(
-      'unknown',
-      'Citizenship or security clearance requirement disclosed without residence ban.'
+      'likely_restricted',
+      'Citizenship or security clearance requirement disclosed.'
     );
   }
 
-  if (workArrangement === 'hybrid' && foreignPhysical) {
+  if (eligibility.us_benefits_clues && cc !== 'US') {
     return makeResult(
-      'unknown',
-      `Hybrid role in ${physName}; physical attendance frequency undisclosed.`
+      'likely_restricted',
+      'Mentions US-specific benefits (such as 401k or W-2 payroll).'
+    );
+  }
+
+  if (eligibility.local_currency_code && foreignPhysical && cc !== physCode) {
+    return makeResult(
+      'likely_restricted',
+      `Pay listed in ${eligibility.local_currency_code} with office presence in ${physName}.`
+    );
+  }
+
+  if (eligibility.global_friendly_clues && workArrangement === 'remote') {
+    return makeResult(
+      'likely_open',
+      'Global-friendly remote signals (async, EOR, or distributed team).'
+    );
+  }
+
+  if (workArrangement === 'remote' && foreignPhysical) {
+    return makeResult(
+      'likely_restricted',
+      `Remote listing anchored to ${physName}; confirm international eligibility.`
     );
   }
 

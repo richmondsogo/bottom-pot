@@ -106,25 +106,67 @@ export function buildMobileCardMeta(job: NormalizedJob): MobileCardMeta {
   const normalizedWorkModel = normalizeWorkModelKind(job.work_model);
 
   const elig = job.displayEligibility;
+  const isBareWorkModelLabel = (val: string | null | undefined): boolean => {
+    const lower = (val || '').trim().toLowerCase();
+    return (
+      lower === 'remote' ||
+      lower === 'hybrid' ||
+      lower === 'on-site' ||
+      lower === 'onsite' ||
+      lower === 'in-person'
+    );
+  };
+
+  const rawUnknownLabel = elig
+    ? elig.scopeLabel || elig.statusLabel || null
+    : buildObjectiveScopeLabel(job.eligibility, job.work_model, job.location);
+  const safeUnknownLabel = isBareWorkModelLabel(rawUnknownLabel)
+    ? elig?.applicantCountryCode
+      ? 'Check listing'
+      : null
+    : rawUnknownLabel;
+
   const eligibilityText: string | null = elig
     ? elig.status === 'restricted'
       ? elig.scopeLabel && !elig.scopeLabel.toLowerCase().includes('not eligible')
         ? `Restricted · ${elig.scopeLabel}`
         : elig.statusLabel || 'Restricted'
-      : elig.status === 'eligible'
-        ? elig.combinedLabel?.replace(/^(Remote|Hybrid|Onsite)\s*·\s*/i, '') ||
-          elig.scopeLabel ||
-          elig.statusLabel ||
-          null
-        : elig.scopeLabel || elig.statusLabel || null
-    : buildObjectiveScopeLabel(job.eligibility, job.work_model, job.location);
+      : elig.status === 'likely_restricted'
+        ? (() => {
+            const s = (elig.scopeLabel || '').trim();
+            const isGen =
+              !s ||
+              s.toLowerCase() === 'check listing' ||
+              s.toLowerCase() === 'eligibility unverified';
+            return isGen ? 'Likely restricted' : `Likely restricted · ${s}`;
+          })()
+        : elig.status === 'likely_open'
+          ? (() => {
+              const s = (elig.scopeLabel || '').trim();
+              const isGen =
+                !s ||
+                s.toLowerCase() === 'check listing' ||
+                s.toLowerCase() === 'eligibility unverified';
+              return isGen ? 'Likely open' : `Likely open · ${s}`;
+            })()
+          : elig.status === 'eligible'
+            ? elig.combinedLabel?.replace(/^(Remote|Hybrid|Onsite|On-site)\s*·\s*/i, '') ||
+              elig.scopeLabel ||
+              elig.statusLabel ||
+              null
+            : safeUnknownLabel
+    : safeUnknownLabel;
 
   const eligibilityTone =
     elig?.status === 'restricted'
-      ? 'text-[var(--danger-text)]'
-      : elig?.status === 'eligible'
-        ? 'text-[var(--ink)] font-medium'
-        : 'text-[var(--ink-muted)]';
+      ? 'text-[var(--elig-restricted-text)]'
+      : elig?.status === 'likely_restricted'
+        ? 'text-[var(--elig-likely-restricted-text)]'
+        : elig?.status === 'eligible'
+          ? 'text-[var(--elig-eligible-text)] font-medium'
+          : elig?.status === 'likely_open'
+            ? 'text-[var(--elig-likely-open-text)] font-medium'
+            : 'text-[var(--elig-unknown-text)]';
 
   const rawLocation = job.displayLocation && job.displayLocation !== '—' ? job.displayLocation.trim() : '';
   let locationText: string | null = null;

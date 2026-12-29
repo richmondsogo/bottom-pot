@@ -1,15 +1,22 @@
 import React, { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Analytics } from '@vercel/analytics/react';
 import { toast } from 'sonner';
-import type { EligibilityFilterMode, JobListing, NormalizedJob, SearchParams, SortField } from './types';
+import type {
+  EligibilityFilterMode,
+  FeedCategoryId,
+  JobListing,
+  NormalizedJob,
+  SearchParams,
+  SortField,
+} from './types';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Toaster } from './components/ui/sonner';
 import { useAppRouting } from './hooks/useAppRouting';
 import { useKeyboardNavigation } from './hooks/useKeyboardNavigation';
-import { useSearchSession } from './hooks/useSearchSession';
+import { buildQuerySignature, useSearchSession } from './hooks/useSearchSession';
 import { shouldEnableVercelAnalytics } from './lib/analytics';
-import { ALL_PLATFORMS } from './lib/constants';
+import { ALL_PLATFORMS, DEFAULT_POST_AGE } from './lib/constants';
 import { normalizeCountryCode } from './lib/countries';
 import { downloadCsv, downloadJson } from './lib/export';
 import { filterJobs } from './lib/filter';
@@ -32,8 +39,10 @@ import {
   buildShareableSearchUrl,
   clearRecentSearches,
   getRecentSearches,
+  hasExplicitUrlQuery,
   readStateFromUrl,
   recordRecentSearch,
+  resolveInitialSearchParams,
   syncStateToUrl,
   type RecentSearchPreset,
 } from './lib/urlState';
@@ -92,6 +101,7 @@ export function App() {
     adminView,
     setAdminView,
     autoSearchDecidedRef,
+    urlChangeNonce,
     theme,
     handleToggleTheme,
     navigateTo,
@@ -104,15 +114,21 @@ export function App() {
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const initialUrlState = useMemo(() => readStateFromUrl(), []);
+  const initialExplicitUrlQuery = hasExplicitUrlQuery(initialUrlState);
 
   const [searchParams, setSearchParams] = useState<SearchParams>(() => {
     const stored = readStorage<SearchParams>('bp.searchParams', {
       keywords: '',
       location: '',
       workModel: 'any',
-      postAge: '30',
+      postAge: DEFAULT_POST_AGE,
     });
-    return initialUrlState?.searchParams ? { ...stored, ...initialUrlState.searchParams } : stored;
+    return resolveInitialSearchParams(initialUrlState, stored);
+  });
+
+  const [feedCategory, setFeedCategory] = useState<FeedCategoryId>(() => {
+    if (initialUrlState?.onlySavedJobs) return 'saved';
+    return initialUrlState?.feedCategory ?? 'all';
   });
 
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>(() => {
@@ -127,22 +143,34 @@ export function App() {
   });
 
   const [tableSearch, setTableSearch] = useState(
-    () => initialUrlState?.tableSearch ?? readStorage<string>('bp.filter.search', '')
+    () =>
+      initialUrlState?.tableSearch ??
+      (initialExplicitUrlQuery ? '' : readStorage<string>('bp.filter.search', ''))
   );
   const [providerFilter, setProviderFilter] = useState(
-    () => initialUrlState?.providerFilter ?? readStorage<string>('bp.filter.provider', '')
+    () =>
+      initialUrlState?.providerFilter ??
+      (initialExplicitUrlQuery ? '' : readStorage<string>('bp.filter.provider', ''))
   );
   const [remoteFilter, setRemoteFilter] = useState(
-    () => initialUrlState?.remoteFilter ?? readStorage<string>('bp.filter.remote', '')
+    () =>
+      initialUrlState?.remoteFilter ??
+      (initialExplicitUrlQuery ? '' : readStorage<string>('bp.filter.remote', ''))
   );
   const [employmentFilter, setEmploymentFilter] = useState(
-    () => initialUrlState?.employmentFilter ?? readStorage<string>('bp.filter.employment', '')
+    () =>
+      initialUrlState?.employmentFilter ??
+      (initialExplicitUrlQuery ? '' : readStorage<string>('bp.filter.employment', ''))
   );
   const [eligibilityFilter, setEligibilityFilter] = useState<EligibilityFilterMode>(
-    () => initialUrlState?.eligibilityFilter ?? readStorage<EligibilityFilterMode>('bp.filter.eligibility', '')
+    () =>
+      initialUrlState?.eligibilityFilter ??
+      (initialExplicitUrlQuery ? '' : readStorage<EligibilityFilterMode>('bp.filter.eligibility', ''))
   );
   const [onlySalaryListed, setOnlySalaryListed] = useState(
-    () => initialUrlState?.onlySalaryListed ?? readStorage<boolean>('bp.filter.salaryOnly', false)
+    () =>
+      initialUrlState?.onlySalaryListed ??
+      (initialExplicitUrlQuery ? false : readStorage<boolean>('bp.filter.salaryOnly', false))
   );
   const [onlySavedJobs, setOnlySavedJobs] = useState<boolean>(
     () => initialUrlState?.onlySavedJobs ?? false
@@ -175,12 +203,34 @@ export function App() {
     setOnlySavedJobs(false);
   };
 
+  const initialHasUrlSearch = Boolean(
+    isWorkspaceRoute && initialExplicitUrlQuery && !initialUrlState?.onlySavedJobs
+  );
+  const initialUrlSignature = useMemo(
+    () =>
+      initialHasUrlSearch
+        ? buildQuerySignature({
+            keywords: initialUrlState?.searchParams?.keywords || '',
+            location: initialUrlState?.searchParams?.location ?? searchParams.location,
+            workModel: initialUrlState?.searchParams?.workModel ?? searchParams.workModel,
+            postAge: initialUrlState?.searchParams?.postAge ?? searchParams.postAge,
+            platforms: selectedPlatforms,
+            applicantCountry,
+            category: initialUrlState?.feedCategory ?? 'all',
+          })
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   const session = useSearchSession({
     isAdminRoute,
     applicantCountry,
     searchParams,
     selectedPlatforms,
     initialOnlySavedJobs: Boolean(initialUrlState?.onlySavedJobs),
+    initialUrlSignature,
+    initialHasUrlSearch,
     selectedJob,
     setSelectedJob,
     onResetFiltersForNewSearch: () => {
@@ -214,6 +264,7 @@ export function App() {
         selectedPlatforms,
         applicantCountry,
         eligibilityFilter,
+        feedCategory,
         tableSearch,
         providerFilter,
         remoteFilter,
@@ -232,6 +283,7 @@ export function App() {
     selectedPlatforms,
     applicantCountry,
     eligibilityFilter,
+    feedCategory,
     tableSearch,
     providerFilter,
     remoteFilter,
@@ -240,21 +292,87 @@ export function App() {
     onlySavedJobs,
   ]);
 
-  // Auto-run search when landing directly on /app or /search with ?q=...
+  // Auto-run search or load instant live feed when opening /app (Bug #1 fix)
   useEffect(() => {
+    if (!isWorkspaceRoute) return;
     if (autoSearchDecidedRef.current) return;
     if (isAdminRoute && adminAuth !== 'authenticated') return;
     autoSearchDecidedRef.current = true;
-    if (
-      isWorkspaceRoute &&
-      initialUrlState?.searchParams?.keywords &&
-      !session.savedResultsData?.rawResults?.length &&
-      !isMockModeActive()
-    ) {
-      session.executeSearch();
+    if (isMockModeActive()) return;
+
+    const urlKw = initialUrlState?.searchParams?.keywords?.trim() || '';
+    if (urlKw) {
+      const nextParams: SearchParams = {
+        ...searchParams,
+        ...(initialUrlState?.searchParams ?? {}),
+      };
+      if (
+        !session.savedResultsData?.rawResults?.length ||
+        session.savedResultsData.querySignature !== initialUrlSignature
+      ) {
+        void session.executeSearch(nextParams, selectedPlatforms, applicantCountry);
+      }
+      return;
+    }
+
+    if (initialUrlState?.onlySavedJobs) return;
+    if (!session.savedResultsData?.rawResults?.length) {
+      void session.loadFeed({
+        category: feedCategory,
+        applicantCountry,
+        workModel: searchParams.workModel,
+        location: searchParams.location,
+        platforms: selectedPlatforms,
+        postAge: searchParams.postAge,
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminRoute, adminAuth]);
+  }, [isWorkspaceRoute, isAdminRoute, adminAuth]);
+
+  // Bug #9b fix: re-read URL params and re-run search/feed on browser Back / Forward
+  const prevUrlNonceRef = useRef(urlChangeNonce);
+  useEffect(() => {
+    if (urlChangeNonce === prevUrlNonceRef.current) return;
+    prevUrlNonceRef.current = urlChangeNonce;
+    if (!isWorkspaceRoute || isMockModeActive()) return;
+    const nextUrl = readStateFromUrl();
+    const nextKw = nextUrl?.searchParams?.keywords?.trim() || '';
+    const nextParams: SearchParams = {
+      keywords: nextKw,
+      location: nextUrl?.searchParams?.location ?? '',
+      workModel: nextUrl?.searchParams?.workModel ?? 'any',
+      postAge: nextUrl?.searchParams?.postAge ?? DEFAULT_POST_AGE,
+    };
+    const nextCountry =
+      nextUrl?.applicantCountry !== undefined ? nextUrl.applicantCountry : applicantCountry;
+    const nextCat: FeedCategoryId = nextUrl?.onlySavedJobs
+      ? 'saved'
+      : nextUrl?.feedCategory ?? 'all';
+    setSearchParams(nextParams);
+    if (nextUrl?.applicantCountry !== undefined) setApplicantCountryState(nextCountry);
+    setFeedCategory(nextCat);
+    setOnlySavedJobs(Boolean(nextUrl?.onlySavedJobs));
+    setEligibilityFilter(nextUrl?.eligibilityFilter ?? '');
+    setTableSearch(nextUrl?.tableSearch ?? '');
+    setProviderFilter(nextUrl?.providerFilter ?? '');
+    setRemoteFilter(nextUrl?.remoteFilter ?? '');
+    setEmploymentFilter(nextUrl?.employmentFilter ?? '');
+    setOnlySalaryListed(Boolean(nextUrl?.onlySalaryListed));
+    if (nextUrl?.onlySavedJobs) return;
+    if (nextKw) {
+      void session.executeSearch(nextParams, selectedPlatforms, nextCountry);
+    } else {
+      void session.loadFeed({
+        category: nextCat,
+        applicantCountry: nextCountry,
+        workModel: nextParams.workModel,
+        location: nextParams.location,
+        platforms: selectedPlatforms,
+        postAge: nextParams.postAge,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlChangeNonce, isWorkspaceRoute]);
 
   useEffect(() => {
     if (session.screen === 'delivery' && savedScrollYRef.current > 0) {
@@ -393,6 +511,7 @@ export function App() {
         selectedPlatforms,
         applicantCountry,
         eligibilityFilter,
+        feedCategory,
         tableSearch,
         providerFilter,
         remoteFilter,
@@ -439,12 +558,50 @@ export function App() {
     session.switchScreen('delivery');
   };
 
+  const handleSelectCategory = (cat: FeedCategoryId) => {
+    setFeedCategory(cat);
+    if (cat === 'saved') {
+      setOnlySavedJobs(true);
+      if (session.screen !== 'delivery') session.switchScreen('delivery');
+      return;
+    }
+    setOnlySavedJobs(false);
+    const nextParams = searchParams.keywords.trim()
+      ? { ...searchParams, keywords: '' }
+      : searchParams;
+    if (searchParams.keywords.trim()) {
+      setSearchParams(nextParams);
+    }
+    void session.loadFeed({
+      category: cat,
+      applicantCountry,
+      workModel: nextParams.workModel,
+      location: nextParams.location,
+      platforms: selectedPlatforms,
+      postAge: nextParams.postAge,
+    });
+  };
+
   const handleHeroSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchParams.keywords.trim()) return;
     pushAppPath(false);
     setRoute('search');
-    session.executeSearch(searchParams, selectedPlatforms);
+    if (searchParams.keywords.trim()) {
+      setFeedCategory('all');
+      setOnlySavedJobs(false);
+      void session.executeSearch(searchParams, selectedPlatforms, applicantCountry);
+    } else {
+      setFeedCategory('all');
+      setOnlySavedJobs(false);
+      void session.loadFeed({
+        category: 'all',
+        applicantCountry,
+        workModel: searchParams.workModel,
+        location: searchParams.location,
+        platforms: selectedPlatforms,
+        postAge: searchParams.postAge,
+      });
+    }
   };
 
   const handleWidenDateRange = () => {
@@ -474,8 +631,9 @@ export function App() {
     setSelectedPlatforms(allPlatformIds);
     writeStorage('bp.selectedPlatforms', allPlatformIds);
     setOnlySavedJobs(false);
+    setFeedCategory('all');
     setSelectedJob(null);
-    setSearchParams({ keywords: '', location: '', workModel: 'any', postAge: '30' });
+    setSearchParams({ keywords: '', location: '', workModel: 'any', postAge: DEFAULT_POST_AGE });
   };
 
   const handleNewSearch = () => {
@@ -486,9 +644,16 @@ export function App() {
   const handleStartNewSearch = () => {
     resetToFreshSearchForm();
     runViewTransition(() => {
-      session.setScreen('form');
       setRoute('search');
       pushAppPath(true);
+    });
+    void session.loadFeed({
+      category: 'all',
+      applicantCountry,
+      workModel: 'any',
+      location: '',
+      platforms: ALL_PLATFORMS.map((p) => p.id),
+      postAge: DEFAULT_POST_AGE,
     });
   };
 
@@ -729,6 +894,10 @@ export function App() {
               availableEmploymentTypes,
               handleClearFilters,
               searchInputRef,
+              feedCategory,
+              onSelectCategory: handleSelectCategory,
+              feedFacets: session.feedFacets,
+              isFeedMode: session.isFeedMode,
             }}
             results={{
               rawResults: session.rawResults,

@@ -11,7 +11,7 @@ on:
       max_runs:
         description: 'Maximum sequential enrichment batches per workflow run'
         required: false
-        default: '1'
+        default: '2'
 
 concurrency:
   group: eligibility-enrich
@@ -40,7 +40,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS || 'gemini-3.1-flash-lite' }}
-          GEMINI_FREE_TIER_MODE: ${{ vars.GEMINI_FREE_TIER_MODE || 'false' }}
+          GEMINI_FREE_TIER_MODE: ${{ vars.GEMINI_FREE_TIER_MODE || 'true' }}
           BOTTOM_POT_URL: ${{ vars.BOTTOM_POT_URL }}
           SITE_URL: ${{ vars.SITE_URL || vars.BOTTOM_POT_URL || '' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}

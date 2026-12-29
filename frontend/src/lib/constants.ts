@@ -69,12 +69,6 @@ export const ALL_PLATFORMS: PlatformDef[] = [
     description: 'Enterprise career pages searched when broader coverage is needed.',
   },
   {
-    id: 'jobberman',
-    name: 'Jobberman',
-    category: 'nigerian_board',
-    description: 'Selected job listings from Jobberman.',
-  },
-  {
     id: 'myjobmag',
     name: 'MyJobMag',
     category: 'nigerian_board',
@@ -88,7 +82,26 @@ export const ALL_PLATFORMS: PlatformDef[] = [
   },
 ];
 
-export const NIGERIAN_PLATFORM_IDS = ['jobberman', 'myjobmag', 'hotnigerianjobs'] as const;
+export const NIGERIAN_PLATFORM_IDS = ['myjobmag', 'hotnigerianjobs'] as const;
+
+export const DEFAULT_POST_AGE = '30';
+
+export const FEED_CATEGORIES = [
+  { id: 'all', label: 'All' },
+  { id: 'engineering', label: 'Engineering' },
+  { id: 'data_ai', label: 'Data & AI' },
+  { id: 'design', label: 'Design' },
+  { id: 'product', label: 'Product' },
+  { id: 'ops_growth', label: 'Ops & Growth' },
+  { id: 'intern_junior', label: 'Intern / Junior' },
+] as const;
+
+export const QUICK_COUNTRY_PICKS = [
+  { code: 'NG', label: 'Nigeria' },
+  { code: 'GB', label: 'UK' },
+  { code: 'US', label: 'US' },
+  { code: '', label: 'Global' },
+] as const;
 
 export const ROLE_SUGGESTIONS = [
   'Backend Engineer',

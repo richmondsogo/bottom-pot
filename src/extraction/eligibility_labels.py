@@ -122,11 +122,15 @@ def _build_summary_label(
             scope = _format_allowed_scope(allowed_codes, allowed_regions)
     elif status == "eligible":
         scope = f"{applicant_country_name} eligible"
+    elif status == "likely_open":
+        scope = "Likely open"
+    elif status == "likely_restricted":
+        scope = f"Likely {physical_country_name}-only" if physical_country_name else "Likely restricted"
     elif work_arrangement in ("onsite", "hybrid"):
         place = (location or "").strip() or physical_country_name
-        scope = place or "Eligibility unverified"
+        scope = place or "Check listing"
     else:
-        scope = "Eligibility unverified"
+        scope = "Check listing"
 
     if work_prefix and scope:
         return f"{work_prefix} · {scope}"

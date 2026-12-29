@@ -188,13 +188,26 @@ export function filterJobs(jobs: NormalizedJob[], options: FilterOptions): Norma
       }
     }
 
-    // 7. Applicant-Country Eligibility filter
+    // 7. Applicant-Country Eligibility filter (5-state aware)
     if (eligibilityFilter) {
       const status = job.displayEligibility?.status ?? 'unknown';
+      if (
+        eligibilityFilter === 'eligible_or_likely' &&
+        status !== 'eligible' &&
+        status !== 'likely_open'
+      ) {
+        return false;
+      }
       if (eligibilityFilter === 'eligible_and_unknown' && status === 'restricted') {
         return false;
       }
       if (eligibilityFilter === 'eligible' && status !== 'eligible') {
+        return false;
+      }
+      if (eligibilityFilter === 'likely_open' && status !== 'likely_open') {
+        return false;
+      }
+      if (eligibilityFilter === 'likely_restricted' && status !== 'likely_restricted') {
         return false;
       }
       if (eligibilityFilter === 'unknown' && status !== 'unknown') {

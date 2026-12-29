@@ -18,17 +18,22 @@ from typing import Any
 import httpx
 from loguru import logger
 
+from src.ats.ats_url_parser import is_valid_board_slug, parse_ats_url
 from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobListing
 from src.core.settings import settings
 from src.discovery.universal_connectors import build_job_eligibility, extract_job_posting_jsonld
+from src.extraction.category_classifier import classify_job_category_and_seniority
+from src.extraction.field_normalizer import extract_detail_content_markdown
 from src.extraction.llm_eligibility import canonical_apply_url
+from src.extraction.work_model import resolve_work_model
 from src.safety.url_safety import (
     UnsafeRedirectError,
     create_ssrf_safe_async_client,
     fetch_public_https_bytes,
     safe_http_url,
 )
+from src.storage.registry_schema import BoardCandidateInput
 
 DEFAULT_SIMPLIFY_FEEDS: tuple[tuple[str, str], ...] = (
     (
@@ -97,6 +102,7 @@ class SimplifyJobsConnector:
     ) -> None:
         self.config = config
         self._transport = transport
+        self.discovered_board_candidates: list[BoardCandidateInput] = []
 
     async def fetch_jobs(
         self,
@@ -183,33 +189,90 @@ class SimplifyJobsConnector:
                 salary_obj = None
 
                 if self.config.hydrate_detail:
-                    async with sem:
-                        try:
-                            d_status, d_bytes, _, final_url = await fetch_public_https_bytes(
-                                client,
-                                url,
-                                timeout=20.0,
-                                max_bytes=settings.max_response_bytes,
+                    parsed_ats = parse_ats_url(url)
+                    if (
+                        parsed_ats
+                        and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable")
+                        and parsed_ats.company_slug
+                        and is_valid_board_slug(parsed_ats.ats, parsed_ats.company_slug)
+                    ):
+                        # Harvest free verified ATS board slugs for zero-credit ongoing monitoring.
+                        self.discovered_board_candidates.append(
+                            BoardCandidateInput(
+                                ats_provider=parsed_ats.ats,
+                                board_token=parsed_ats.company_slug,
+                                company_name=company,
+                                source_url=url,
+                                discovery_source=f"simplify:{self.config.source_id}",
                             )
-                            if d_status < 400 and d_bytes:
-                                jld = extract_job_posting_jsonld(
-                                    d_bytes.decode("utf-8", errors="replace"),
-                                    page_url=final_url,
-                                )
-                                if jld:
-                                    desc = jld.get("description") or desc
-                                    company_domain = jld.get("company_domain") or company_domain
-                                    work_model = jld.get("work_model") or work_model
-                                    salary = jld.get("salary") or salary
-                                    salary_obj = jld.get("salary_obj") or salary_obj
-                        except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError):
-                            pass
+                        )
+                    async with sem:
+                        # 1) Prefer direct public ATS API clients for Greenhouse/Ashby/Lever/Recruitee/Workable.
+                        if parsed_ats and parsed_ats.ats in ("greenhouse", "ashby", "lever", "recruitee", "workable"):
+                            try:
+                                from src.ats.ats_api_client import ATSClient
 
-                # Ensure sponsors/sponsorship notes from Simplify metadata are preserved if present
+                                api_listing = await ATSClient().fetch(url, client=client)
+                                if api_listing is not None:
+                                    desc = api_listing.description or desc
+                                    company_domain = api_listing.company_domain or company_domain
+                                    work_model = api_listing.work_model or work_model
+                                    salary_obj = api_listing.salary or salary_obj
+                                    if api_listing.employment_type:
+                                        employment_type = api_listing.employment_type
+                            except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError, TypeError, AttributeError):
+                                pass
+
+                        # 2) Fallback to JSON-LD or scoped HTML detail extraction when API returned nothing.
+                        if not desc or len(desc.strip()) < 120:
+                            try:
+                                d_status, d_bytes, _, final_url = await fetch_public_https_bytes(
+                                    client,
+                                    url,
+                                    timeout=20.0,
+                                    max_bytes=settings.max_response_bytes,
+                                )
+                                if d_status < 400 and d_bytes:
+                                    d_text = d_bytes.decode("utf-8", errors="replace")
+                                    jld = extract_job_posting_jsonld(d_text, page_url=final_url)
+                                    if jld:
+                                        desc = jld.get("description") or desc
+                                        company_domain = jld.get("company_domain") or company_domain
+                                        work_model = jld.get("work_model") or work_model
+                                        salary = jld.get("salary") or salary
+                                        salary_obj = jld.get("salary_obj") or salary_obj
+                                    if not desc or len(desc.strip()) < 120:
+                                        scoped_md = extract_detail_content_markdown(d_text, provider=provider)
+                                        if scoped_md and len(scoped_md) > len((desc or "").strip()):
+                                            desc = scoped_md[:10000]
+                            except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError):
+                                pass
+
+                # Hard quality gate (Bug #3): never emit hollow "Sponsorship metadata: Other" stubs!
+                real_desc = (desc or "").strip()
+                if len(real_desc) < 120:
+                    return None
+
+                # Append sponsorship metadata ONLY when meaningful AND paired with a real description.
                 sponsorship_note = str(row.get("sponsorship") or "").strip()
-                if sponsorship_note and (not desc or sponsorship_note.lower() not in desc.lower()):
-                    note_line = f"Sponsorship metadata: {sponsorship_note}"
-                    desc = f"{desc}\n\n{note_line}" if desc else note_line
+                if (
+                    sponsorship_note
+                    and sponsorship_note.lower() not in ("other", "n/a", "none", "unknown")
+                    and sponsorship_note.lower() not in real_desc.lower()
+                ):
+                    desc = f"{real_desc}\n\nSponsorship metadata: {sponsorship_note}"
+                else:
+                    desc = real_desc
+
+                wm_source: str | None = None
+                wm_evidence: str | None = None
+                if not work_model:
+                    wm_res = resolve_work_model(title=title, location=location, description=desc)
+                    if wm_res.value:
+                        work_model = wm_res.value
+                        wm_source = wm_res.source
+                        wm_evidence = wm_res.evidence
+                cat, sen = classify_job_category_and_seniority(title, employment_type=employment_type)
 
                 jid_hash = hashlib.sha256(f"{self.config.source_id}:{canonical_apply_url(url)}".encode("utf-8")).hexdigest()[:16]
                 job = JobListing(
@@ -219,7 +282,12 @@ class SimplifyJobsConnector:
                     company_domain=company_domain,
                     location=location,
                     work_model=work_model,
+                    work_model_source=wm_source,
+                    work_model_evidence=wm_evidence,
+                    work_model_inferred=(wm_source == "location_inferred"),
                     employment_type=employment_type,
+                    category=cat,
+                    seniority=sen,
                     salary=salary_obj or salary,
                     description=desc,
                     apply_url=url,

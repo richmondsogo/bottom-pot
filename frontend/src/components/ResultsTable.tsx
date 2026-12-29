@@ -21,18 +21,21 @@ interface ResultsTableProps {
   splitPane?: boolean;
 }
 
-function renderWorkModelTag(model: string | null | undefined) {
+const INFERRED_ONSITE_TOOLTIP =
+  'Listed with an office location. Check listing for hybrid or remote flexibility.';
+
+function isInferredOnsiteJob(job: NormalizedJob): boolean {
+  return Boolean(
+    (job.work_model_inferred || job.work_model_source === 'location_inferred') &&
+      normalizeWorkModelKind(job.work_model) === 'in_person'
+  );
+}
+
+function renderWorkModelTag(model: string | null | undefined, inferred = false) {
   const kind = normalizeWorkModelKind(model);
   const label = formatWorkModelLabel(model);
   if (!kind || !label) {
-    return (
-      <span
-        data-testid="work-model-not-stated"
-        className="text-xs text-[var(--ink-subtle)]"
-      >
-        Not stated
-      </span>
-    );
+    return null;
   }
 
   if (kind === 'remote') {
@@ -50,7 +53,12 @@ function renderWorkModelTag(model: string | null | undefined) {
     );
   }
   return (
-    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-medium border border-[var(--tag-inperson-border)] bg-[var(--tag-inperson-bg)] text-[var(--tag-inperson-text)]">
+    <span
+      title={inferred ? INFERRED_ONSITE_TOOLTIP : undefined}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-medium border border-[var(--tag-inperson-border)] bg-[var(--tag-inperson-bg)] text-[var(--tag-inperson-text)] ${
+        inferred ? 'underline decoration-dotted underline-offset-2 cursor-help' : ''
+      }`}
+    >
       {label}
     </span>
   );
@@ -67,7 +75,7 @@ function getEligibilityLine(job: NormalizedJob): {
     if (!objective) return null;
     return {
       text: objective,
-      toneClass: 'text-[var(--ink-muted)]',
+      toneClass: 'text-[var(--elig-unknown-text)]',
       tooltip: null,
     };
   }
@@ -79,30 +87,72 @@ function getEligibilityLine(job: NormalizedJob): {
         : elig.statusLabel || 'Restricted';
     return {
       text,
-      toneClass: 'text-[var(--danger-text)]',
+      toneClass: 'text-[var(--elig-restricted-text)] font-medium',
+      tooltip: elig.reason || elig.statusLabel,
+    };
+  }
+
+  if (elig.status === 'likely_restricted') {
+    const scope = (elig.scopeLabel || '').trim();
+    const isGeneric =
+      !scope ||
+      scope.toLowerCase() === 'check listing' ||
+      scope.toLowerCase() === 'eligibility unverified' ||
+      scope.toLowerCase() === (job.displayLocation || '').trim().toLowerCase();
+    return {
+      text: isGeneric ? 'Likely restricted' : `Likely restricted · ${scope}`,
+      toneClass: 'text-[var(--elig-likely-restricted-text)] font-medium',
+      tooltip: elig.reason || elig.statusLabel,
+    };
+  }
+
+  if (elig.status === 'likely_open') {
+    const scope = (elig.scopeLabel || '').trim();
+    const isGeneric =
+      !scope ||
+      scope.toLowerCase() === 'check listing' ||
+      scope.toLowerCase() === 'eligibility unverified';
+    return {
+      text: isGeneric ? 'Likely open' : `Likely open · ${scope}`,
+      toneClass: 'text-[var(--elig-likely-open-text)] font-medium',
       tooltip: elig.reason || elig.statusLabel,
     };
   }
 
   if (elig.status === 'eligible') {
     const stripped =
-      elig.combinedLabel?.replace(/^(Remote|Hybrid|Onsite)\s*·\s*/i, '') ||
+      elig.combinedLabel?.replace(/^(Remote|Hybrid|Onsite|On-site)\s*·\s*/i, '') ||
       elig.scopeLabel ||
       elig.statusLabel ||
       '';
     if (!stripped) return null;
     return {
       text: stripped,
-      toneClass: 'text-[var(--neon-text)] font-medium',
+      toneClass: 'text-[var(--elig-eligible-text)] font-medium',
       tooltip: elig.reason || elig.statusLabel,
     };
   }
 
-  const fallback = elig.scopeLabel || elig.statusLabel || '';
+  const fallbackRaw = (elig.scopeLabel || '').trim();
+  const fallbackLower = fallbackRaw.toLowerCase();
+  const wmLower = (job.displayWorkModel || '').trim().toLowerCase();
+  const isBareWorkModel =
+    fallbackLower === 'remote' ||
+    fallbackLower === 'hybrid' ||
+    fallbackLower === 'on-site' ||
+    fallbackLower === 'onsite' ||
+    fallbackLower === 'in-person' ||
+    (wmLower !== '' && fallbackLower === wmLower);
+
+  const fallback = isBareWorkModel
+    ? elig.applicantCountryCode
+      ? 'Check listing'
+      : null
+    : fallbackRaw || elig.statusLabel || 'Check listing';
   if (!fallback) return null;
   return {
     text: fallback,
-    toneClass: 'text-[var(--ink-muted)]',
+    toneClass: 'text-[var(--elig-unknown-text)]',
     tooltip: elig.reason || elig.statusLabel || null,
   };
 }
@@ -120,7 +170,7 @@ interface ResultRowProps {
 
 const ResultRow = React.memo<ResultRowProps>(
   ({ job, visited, isSelected, savedEntry, isKeyboardActive, showSalary, mode, onSelectJob }) => {
-    const workModelTag = renderWorkModelTag(job.work_model);
+    const workModelTag = renderWorkModelTag(job.work_model, isInferredOnsiteJob(job));
     const eligibilityLine = getEligibilityLine(job);
     const salaryParts = formatSalaryParts(job.salary);
     const verifiedDate =
@@ -173,7 +223,7 @@ const ResultRow = React.memo<ResultRowProps>(
               </span>
             )}
             <ArrowUpRight
-              className="size-3.5 text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover:translate-x-0.5 transition-[opacity,transform] duration-140 ease-out motion-reduce:transform-none motion-reduce:transition-none shrink-0"
+              className="external-arrow size-3.5 text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 shrink-0"
               aria-hidden="true"
             />
           </div>
@@ -290,18 +340,11 @@ const ResultRow = React.memo<ResultRowProps>(
 
 ResultRow.displayName = 'ResultRow';
 
-function renderInlineWorkModel(model: string | null | undefined) {
+function renderInlineWorkModel(model: string | null | undefined, inferred = false) {
   const kind = normalizeWorkModelKind(model);
   const label = formatWorkModelLabel(model);
   if (!kind || !label) {
-    return (
-      <span
-        data-testid="work-model-not-stated"
-        className="text-[12px] text-[var(--ink-subtle)]"
-      >
-        Not stated
-      </span>
-    );
+    return null;
   }
   if (kind === 'remote') {
     return <span className="text-[12.5px] font-medium text-[var(--neon-text)]">{label}</span>;
@@ -309,14 +352,40 @@ function renderInlineWorkModel(model: string | null | undefined) {
   if (kind === 'hybrid') {
     return <span className="text-[12.5px] font-medium text-[var(--ink)]">{label}</span>;
   }
-  return <span className="text-[12.5px] text-[var(--ink-muted)]">{label}</span>;
+  return (
+    <span
+      title={inferred ? INFERRED_ONSITE_TOOLTIP : undefined}
+      className={`text-[12.5px] text-[var(--ink-muted)] ${
+        inferred ? 'underline decoration-dotted decoration-[var(--ink-subtle)] underline-offset-2 cursor-help' : ''
+      }`}
+    >
+      {label}
+    </span>
+  );
 }
 
 const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
   ({ job, visited, isSelected, savedEntry, isKeyboardActive, mode, onSelectJob }) => {
     const eligibilityLine = getEligibilityLine(job);
     const salaryParts = formatSalaryParts(job.salary);
-    const hasLocation = Boolean(job.displayLocation && job.displayLocation !== '—');
+    const wmNorm = (job.displayWorkModel || '').trim().toLowerCase();
+    const locNorm = (job.displayLocation || '').trim().toLowerCase();
+    const hasLocation = Boolean(
+      job.displayLocation &&
+        job.displayLocation !== '—' &&
+        locNorm !== wmNorm
+    );
+    const showEligibilityLine = Boolean(
+      eligibilityLine &&
+        !(
+          !job.displayEligibility?.applicantCountryCode &&
+          eligibilityLine.text.trim().toLowerCase() === locNorm
+        ) &&
+        !(
+          wmNorm !== '' &&
+          eligibilityLine.text.trim().toLowerCase() === wmNorm
+        )
+    );
     const ageTooltip =
       job.last_verified_at && !Number.isNaN(Date.parse(job.last_verified_at))
         ? `Posted ${job.postingDateFull || job.displayPostedDate} · Last checked ${new Date(
@@ -337,7 +406,7 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
             onSelectJob(job);
           }
         }}
-        className={`job-row bp-row-virtual group rounded-2xl px-4 py-3.5 flex flex-col gap-1.5 cursor-pointer select-none transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.992] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
+        className={`job-row bp-row-virtual group rounded-lg px-4 py-3.5 flex flex-col gap-1.5 cursor-pointer select-none transition-[background-color,box-shadow,transform] duration-140 ease-out active:scale-[0.992] motion-reduce:transform-none focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px] ${
           isSelected
             ? 'bg-[var(--surface)] shadow-[0_1px_3px_rgba(14,16,14,0.08),0_1px_2px_rgba(14,16,14,0.04)] dark:bg-[var(--surface-raised)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.45)]'
             : 'hover:bg-[var(--surface)]/70 dark:hover:bg-[var(--surface-hover)]'
@@ -402,12 +471,14 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
 
         {/* Row 3: Scannable inline facts (Work model · Location · Salary) */}
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[var(--ink-muted)] leading-snug">
-          {renderInlineWorkModel(job.work_model)}
+          {renderInlineWorkModel(job.work_model, isInferredOnsiteJob(job))}
           {hasLocation && (
             <>
-              <span className="text-[var(--border-strong)]" aria-hidden="true">
-                ·
-              </span>
+              {normalizeWorkModelKind(job.work_model) && (
+                <span className="text-[var(--border-strong)]" aria-hidden="true">
+                  ·
+                </span>
+              )}
               <span className="truncate max-w-[240px]" title={job.location || undefined}>
                 {job.displayLocation}
               </span>
@@ -431,7 +502,7 @@ const MasterListItem = React.memo<Omit<ResultRowProps, 'showSalary'>>(
         </div>
 
         {/* Row 4 (optional): Eligibility line */}
-        {eligibilityLine && (
+        {showEligibilityLine && eligibilityLine && (
           <div
             className={`text-[12px] leading-tight truncate ${
               eligibilityLine.tooltip ? 'cursor-help ' : ''

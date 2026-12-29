@@ -7,6 +7,8 @@ import {
   EMPTY_VALUE,
   extractDomain,
   formatWorkModelLabel,
+  hasSalary,
+  normalizeWorkModelKind,
   openPosting,
   preserveMarkdownLineBreaks,
   toSafeExternalUrl,
@@ -218,21 +220,34 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   const countryEntry = applicantCountry ? getCountryByCode(applicantCountry) : null;
   const workModelLabel =
     formatWorkModelLabel(job.work_model) ?? formatWorkModelLabel(job.displayWorkModel);
+  const isInferredOnsite = Boolean(
+    (job.work_model_inferred || job.work_model_source === 'location_inferred') &&
+      normalizeWorkModelKind(job.work_model) === 'in_person'
+  );
+  const showPayTile = hasSalary(job.salary) && Boolean(job.displaySalary && job.displaySalary !== EMPTY_VALUE);
 
   const summaryEligStatus = job.displayEligibility?.status;
   const summaryEligText =
     summaryEligStatus === 'eligible'
       ? 'Eligible'
-      : summaryEligStatus === 'restricted'
-        ? 'Restricted'
-        : job.displayEligibility?.scopeLabel ||
-          (applicantCountry ? 'Unverified' : 'Not checked');
+      : summaryEligStatus === 'likely_open'
+        ? 'Likely open'
+        : summaryEligStatus === 'likely_restricted'
+          ? 'Likely restricted'
+          : summaryEligStatus === 'restricted'
+            ? 'Restricted'
+            : job.displayEligibility?.scopeLabel ||
+              (applicantCountry ? 'Check listing' : 'Not checked');
   const summaryEligTone =
     summaryEligStatus === 'eligible'
-      ? 'text-[var(--neon-text)]'
-      : summaryEligStatus === 'restricted'
-        ? 'text-[var(--danger-text)]'
-        : 'text-[var(--ink-muted)]';
+      ? 'text-[var(--elig-eligible-text)]'
+      : summaryEligStatus === 'likely_open'
+        ? 'text-[var(--elig-likely-open-text)]'
+        : summaryEligStatus === 'likely_restricted'
+          ? 'text-[var(--elig-likely-restricted-text)]'
+          : summaryEligStatus === 'restricted'
+            ? 'text-[var(--elig-restricted-text)]'
+            : 'text-[var(--elig-unknown-text)]';
 
   const handleOpenPosting = () => {
     const targetUrl = job.apply_url || job.source_url;
@@ -334,21 +349,27 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 });
               }
 
-              items.push({
-                key: 'work-model',
-                node: workModelLabel ? (
-                  <span className="font-medium text-[var(--ink)]">{workModelLabel}</span>
-                ) : (
-                  <span
-                    data-testid="detail-work-model-not-stated"
-                    className="text-[var(--ink-subtle)]"
-                  >
-                    Not stated
-                  </span>
-                ),
-              });
+              if (workModelLabel) {
+                items.push({
+                  key: 'work-model',
+                  node: (
+                    <span
+                      title={
+                        isInferredOnsite
+                          ? 'Listed with an office location. Check listing for hybrid or remote flexibility.'
+                          : undefined
+                      }
+                      className={`font-medium text-[var(--ink)] ${
+                        isInferredOnsite ? 'underline decoration-dotted underline-offset-2 cursor-help' : ''
+                      }`}
+                    >
+                      {workModelLabel}
+                    </span>
+                  ),
+                });
+              }
 
-              if (job.displaySalary && job.displaySalary !== EMPTY_VALUE) {
+              if (showPayTile) {
                 items.push({
                   key: 'salary',
                   node: <span className="font-medium text-[var(--ink)]">{job.displaySalary}</span>,
@@ -383,10 +404,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           </div>
         </div>
 
-        {/* Open Tonal Key Facts Band (Zero horizontal divider lines, zero salary truncation) */}
+        {/* Open Tonal Key Facts Band (Bug #8: omit undisclosed Pay and Setup tiles cleanly) */}
         <div
           data-testid="detail-summary-grid"
-          className={`rounded-2xl bg-[var(--surface-subtle)]/75 px-5 py-4 ${
+          className={`rounded-lg bg-[var(--surface-subtle)]/75 px-5 py-4 ${
             isOverlay
               ? 'grid grid-cols-2 gap-x-6 gap-y-3.5'
               : 'grid grid-cols-2 sm:flex sm:flex-wrap sm:items-start gap-x-9 gap-y-3.5'
@@ -401,32 +422,35 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             </div>
           </div>
 
-          <div className="min-w-0">
-            <div className="text-[12px] text-[var(--ink-subtle)]">Pay</div>
-            <div
-              className={`text-[14.5px] font-semibold tracking-[-0.01em] mt-1 ${
-                job.displaySalary && job.displaySalary !== EMPTY_VALUE
-                  ? 'text-[var(--ink)] tabular-nums'
-                  : 'text-[var(--ink-muted)] font-medium'
-              }`}
-              title={
-                job.displaySalary && job.displaySalary !== EMPTY_VALUE
-                  ? job.displaySalary
-                  : undefined
-              }
-            >
-              {job.displaySalary && job.displaySalary !== EMPTY_VALUE
-                ? job.displaySalary
-                : 'Not stated'}
+          {showPayTile && (
+            <div className="min-w-0">
+              <div className="text-[12px] text-[var(--ink-subtle)]">Pay</div>
+              <div
+                className="text-[14.5px] font-semibold tracking-[-0.01em] mt-1 text-[var(--ink)] tabular-nums"
+                title={job.displaySalary}
+              >
+                {job.displaySalary}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div className="min-w-0">
-            <div className="text-[12px] text-[var(--ink-subtle)]">Setup</div>
-            <div className="text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--ink)] mt-1">
-              {workModelLabel || 'Not stated'}
+          {workModelLabel && (
+            <div className="min-w-0">
+              <div className="text-[12px] text-[var(--ink-subtle)]">Setup</div>
+              <div
+                title={
+                  isInferredOnsite
+                    ? 'Listed with an office location. Check listing for hybrid or remote flexibility.'
+                    : undefined
+                }
+                className={`text-[14.5px] font-semibold tracking-[-0.01em] text-[var(--ink)] mt-1 ${
+                  isInferredOnsite ? 'underline decoration-dotted underline-offset-2 cursor-help w-fit' : ''
+                }`}
+              >
+                {workModelLabel}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="min-w-0">
             <div className="text-[12px] text-[var(--ink-subtle)]">
@@ -545,10 +569,14 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                   <span
                     className={`text-small font-medium ${
                       job.displayEligibility.status === 'restricted'
-                        ? 'text-[var(--danger-text)]'
-                        : job.displayEligibility.status === 'eligible'
-                          ? 'text-[var(--neon-text)]'
-                          : 'text-[var(--ink)]'
+                        ? 'text-[var(--elig-restricted-text)]'
+                        : job.displayEligibility.status === 'likely_restricted'
+                          ? 'text-[var(--elig-likely-restricted-text)]'
+                          : job.displayEligibility.status === 'likely_open'
+                            ? 'text-[var(--elig-likely-open-text)]'
+                            : job.displayEligibility.status === 'eligible'
+                              ? 'text-[var(--elig-eligible-text)]'
+                              : 'text-[var(--ink)]'
                     }`}
                   >
                     {job.displayEligibility.statusLabel}
@@ -794,13 +822,13 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         >
           <Button
             onClick={handleOpenPosting}
-            className={`${
+            className={`pressable group ${
               isOverlay ? 'w-full h-11' : 'h-10 px-5 shrink-0'
-            } rounded-full font-semibold text-[14px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out active:scale-[0.98] motion-reduce:transform-none hover:opacity-95 cursor-pointer`}
+            } rounded-md font-semibold text-[14px] tracking-[-0.012em] transition-[opacity,transform] duration-140 ease-out hover:opacity-95 cursor-pointer`}
             style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-foreground)' }}
           >
             <span>Open employer listing</span>
-            <ExternalLink className="size-4 ml-2" aria-hidden="true" />
+            <ExternalLink className="external-arrow size-4 ml-2" aria-hidden="true" />
           </Button>
 
           <div className={isOverlay ? 'flex items-center gap-2' : 'flex items-center gap-2 ml-auto'}>
@@ -811,9 +839,9 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
                 aria-pressed={isSaved}
                 aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
                 title={isSaved ? 'Remove from shortlist (s)' : 'Save to shortlist (s)'}
-                className={`${
+                className={`pressable ${
                   isOverlay ? 'flex-1 h-10 max-md:h-11' : 'h-10'
-                } px-4 rounded-full border text-[13.5px] font-medium transition-[background-color,border-color,color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer ${
+                } px-4 rounded-md border text-[13.5px] font-medium transition-[background-color,border-color,color,transform] duration-140 ease-out cursor-pointer ${
                   isSaved
                     ? 'border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--neon-text)] hover:opacity-95'
                     : 'border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)]'
@@ -834,7 +862,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
             <Button
               variant="outline"
               onClick={handleCopyLink}
-              className="h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-full border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] transition-[background-color,border-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer"
+              className="pressable h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-md border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] transition-[background-color,border-color,transform] duration-140 ease-out cursor-pointer"
               title="Copy listing link"
               aria-label="Copy listing link"
             >

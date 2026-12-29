@@ -1,0 +1,62 @@
+name: Zero-Credit ATS Slug Discovery
+
+# Discovers verified single-GET employer ATS boards (Greenhouse, Ashby, Lever,
+# Recruitee, Teamtailor, Pinpoint) via Common Crawl CDX, crt.sh, and DB apply URLs
+# at $0 Serper cost, guarded by Neon storage ceiling (50%).
+on:
+  schedule:
+    # Weekly Sunday off-the-hour (:29 UTC)
+    - cron: '29 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      max_probes:
+        description: 'Maximum candidate slugs to probe directly'
+        required: false
+        default: '250'
+      max_register:
+        description: 'Maximum verified boards to register'
+        required: false
+        default: '75'
+      sources:
+        description: 'Comma-separated sources (harvest,common_crawl,crtsh)'
+        required: false
+        default: 'harvest,common_crawl,crtsh'
+
+concurrency:
+  group: slug-discovery
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  discover-slugs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Run Zero-Credit ATS Slug Indexer against Neon DATABASE_URL
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MAX_PROBES: ${{ inputs.max_probes || '250' }}
+          MAX_REGISTER: ${{ inputs.max_register || '75' }}
+          SOURCES: ${{ inputs.sources || 'harvest,common_crawl,crtsh' }}
+        run: |
+          set -o pipefail
+          if [ -z "${DATABASE_URL:-}" ]; then
+            echo "Skipping slug discovery: set secret DATABASE_URL first."
+            exit 0
+          fi
+          pip install -q -r requirements.txt
+          python -m src.discovery.slug_indexer \
+            --max-probes "${MAX_PROBES}" \
+            --max-register "${MAX_REGISTER}" \
+            --sources "${SOURCES}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -49,6 +49,12 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     eligibility_resolved_count = 0
     eligibility_unknown_count = 0
     llm_verified_count = 0
+    work_model_filled_count = 0
+    hollow_shells_count = 0
+    leaked_chrome_count = 0
+    avg_row_bytes = 0.0
+    category_counts: dict[str, int] = {}
+    slug_indexer_last_run = 0.0
     publish_gate_rejections = 0
     ghost_risk_count = 0
     open_reports_count = 0
@@ -197,8 +203,69 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         fx_last_synced_at = float(
             _safe_scalar(conn, "obs_fx_ts", "SELECT MAX(fetched_at) FROM fx_rates")
         )
+        work_model_filled_count = int(
+            _safe_scalar(
+                conn,
+                "obs_wm_filled",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND work_model IS NOT NULL AND LOWER(TRIM(work_model)) NOT IN ('', 'unknown')",
+            )
+        )
+        hollow_shells_count = int(
+            _safe_scalar(
+                conn,
+                "obs_hollow_shells",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND (description IS NULL OR length(TRIM(description)) < 120 "
+                "OR description LIKE 'Sponsorship metadata:%' OR COALESCE(detail_status, 'hydrated') != 'hydrated')",
+            )
+        )
+        leaked_chrome_count = int(
+            _safe_scalar(
+                conn,
+                "obs_leaked_chrome",
+                "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
+                "AND ((description ILIKE '%Login%Signup%Abia%Abuja%') "
+                "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%'))",
+            )
+        )
+        avg_row_bytes = float(
+            _safe_scalar(
+                conn,
+                "obs_avg_row_bytes",
+                "SELECT COALESCE(AVG(COALESCE(length(description),0) + COALESCE(length(requirements),0) + COALESCE(length(canonical_json),0)), 0) "
+                "FROM monitored_jobs WHERE status = 'active'",
+            )
+        )
+        try:
+            conn.execute("SAVEPOINT obs_cat_counts")
+            for cat_raw, cat_cnt in conn.execute(
+                "SELECT COALESCE(category, 'other'), COUNT(*) FROM monitored_jobs "
+                "WHERE status = 'active' GROUP BY 1"
+            ).fetchall():
+                category_counts[str(cat_raw or "other")] = int(cat_cnt or 0)
+            conn.execute("RELEASE SAVEPOINT obs_cat_counts")
+        except SafetyError:
+            raise
+        except DB_ERRORS:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT obs_cat_counts")
+                conn.execute("RELEASE SAVEPOINT obs_cat_counts")
+            except SafetyError:
+                raise
+            except DB_ERRORS:
+                pass
+        slug_indexer_last_run = float(
+            _safe_scalar(
+                conn,
+                "obs_slug_last_run",
+                "SELECT MAX(created_at) FROM admin_audit_log WHERE action = 'discover_slugs'",
+            )
+        )
 
     hydration_pct = round((hydrated_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    work_model_filled_pct = round((work_model_filled_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
+    avg_row_kb = round(avg_row_bytes / 1024.0, 2) if avg_row_bytes > 0 else 0.0
     eligibility_resolved_pct = (
         round((eligibility_resolved_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
     )
@@ -225,9 +292,17 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "total_active_jobs": total_active,
         "hydrated_jobs": hydrated_count,
         "hydration_pct": hydration_pct,
+        "work_model_filled_count": work_model_filled_count,
+        "work_model_filled_pct": work_model_filled_pct,
+        "hollow_shells_count": hollow_shells_count,
+        "leaked_chrome_count": leaked_chrome_count,
+        "avg_row_kb": avg_row_kb,
+        "category_counts": category_counts,
+        "slug_indexer_last_run": slug_indexer_last_run,
         "eligibility_resolved_count": eligibility_resolved_count,
         "eligibility_unknown_count": eligibility_unknown_count,
         "eligibility_resolved_pct": eligibility_resolved_pct,
+        "eligibility_actionable_pct": eligibility_resolved_pct,
         "llm_verified_count": llm_verified_count,
         "total_boards": total_boards,
         "due_boards": due_boards,

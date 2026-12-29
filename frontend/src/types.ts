@@ -17,14 +17,39 @@ export interface EligibilityFact {
   provider_field_name?: string | null;
 }
 
-export type EligibilityStatus = 'eligible' | 'restricted' | 'unknown';
+export type EligibilityStatus =
+  | 'eligible'
+  | 'likely_open'
+  | 'likely_restricted'
+  | 'restricted'
+  | 'unknown';
 
 export type EligibilityFilterMode =
   | ''
+  | 'eligible_or_likely'
   | 'eligible_and_unknown'
   | 'eligible'
+  | 'likely_open'
+  | 'likely_restricted'
   | 'unknown'
   | 'restricted';
+
+export type FeedCategoryId =
+  | 'all'
+  | 'engineering'
+  | 'data_ai'
+  | 'design'
+  | 'product'
+  | 'ops_growth'
+  | 'intern_junior'
+  | 'saved';
+
+export interface FeedFacets {
+  categories: Record<string, number>;
+  work_models: Record<string, number>;
+  total_active_jobs: number;
+  total_active_boards: number;
+}
 
 export interface ApplicantEligibilityAssessment {
   applicant_country_code: string;
@@ -67,6 +92,10 @@ export interface JobEligibility {
   applicant_assessment?: ApplicantEligibilityAssessment | null;
   nigeria_eligible?: boolean | null;
   nigeria_eligibility_reason?: string | null;
+  us_benefits_clues?: boolean | null;
+  local_currency_code?: string | null;
+  global_friendly_clues?: boolean | null;
+  likely_country_lock?: string | null;
   facts?: EligibilityFact[];
 }
 
@@ -99,6 +128,7 @@ export interface JobListing {
   work_model?: 'remote' | 'hybrid' | 'in_person' | string | null;
   work_model_source?: string | null;
   work_model_evidence?: string | null;
+  work_model_inferred?: boolean | null;
   raw_workplace_type?: string | null;
   employment_type?: 'full_time' | 'part_time' | 'contract' | 'internship' | string | null;
   salary?: JobSalary;
@@ -106,6 +136,8 @@ export interface JobListing {
   requirements?: string | null;
   summary?: string | null;
   department?: string | null;
+  category?: string | null;
+  seniority?: string | null;
   posted_at?: string | null;
   scraped_at?: string | null;
   first_seen_at?: string | null;

@@ -29,7 +29,12 @@ from src.core.exceptions import ResponseTooLargeError
 from src.core.models import JobEligibility, JobListing, JobSalary
 from src.core.settings import settings
 from src.extraction.eligibility_extractor import extract_eligibility
-from src.extraction.field_normalizer import parse_datetime
+from src.extraction.field_normalizer import (
+    extract_detail_content_markdown,
+    is_junk_or_roundup_title,
+    parse_datetime,
+    strip_leaked_board_chrome,
+)
 from src.safety.url_safety import (
     UnsafeRedirectError,
     create_ssrf_safe_async_client,
@@ -118,7 +123,12 @@ def _clean_html_to_text(raw_html: str | None) -> str:
     if not raw_html:
         return ""
     soup = BeautifulSoup(raw_html, "html.parser")
-    for tag in soup(["script", "style", "noscript", "iframe", "nav", "footer"]):
+    for tag in soup(
+        [
+            "script", "style", "noscript", "iframe", "nav", "footer",
+            "header", "aside", "form", "select", "option", "button", "svg", "menu",
+        ]
+    ):
         tag.decompose()
     lines = [ln.strip() for ln in soup.get_text("\n").splitlines() if ln.strip()]
     return "\n".join(lines)
@@ -510,7 +520,13 @@ class GenericRssConnector:
                 if not url:
                     return None
                 title, company = _split_title_company(item["title"], item.get("company"))
-                desc = _clean_html_to_text(item.get("summary"))
+                # Skip multi-job roundup digest posts and junk generic titles at ingest.
+                if is_junk_or_roundup_title(title):
+                    return None
+                desc = strip_leaked_board_chrome(
+                    _clean_html_to_text(item.get("summary")),
+                    provider=self.config.provider_name,
+                )
                 posted_at = _parse_feed_datetime(item.get("published"))
                 location = self.config.default_country
                 work_model: str | None = None
@@ -538,7 +554,12 @@ class GenericRssConnector:
                                     title = jld.get("title") or title
                                     company = jld.get("company") or company
                                     company_domain = jld.get("company_domain") or company_domain
-                                    desc = jld.get("description") or desc
+                                    jld_desc = strip_leaked_board_chrome(
+                                        jld.get("description"),
+                                        provider=self.config.provider_name,
+                                    )
+                                    if jld_desc:
+                                        desc = jld_desc
                                     location = jld.get("location") or location
                                     work_model = jld.get("work_model") or work_model
                                     employment_type = jld.get("employment_type") or employment_type
@@ -549,13 +570,45 @@ class GenericRssConnector:
                                     jld_apply = safe_http_url(jld.get("apply_url"))
                                     if jld_apply:
                                         apply_url = jld_apply
-                                else:
-                                    page_text = _clean_html_to_text(d_text)
-                                    if len(page_text) > len(desc):
-                                        desc = page_text[:12000]
-                                    closing_date = closing_date or extract_closing_date(page_text)
+                                if not jld or not desc or len(desc) < 160:
+                                    scoped_md = extract_detail_content_markdown(
+                                        d_text,
+                                        provider=self.config.provider_name,
+                                    )
+                                    if scoped_md and len(scoped_md) > len(desc):
+                                        desc = scoped_md[:10000]
+                                    closing_date = closing_date or extract_closing_date(scoped_md)
                         except (httpx.HTTPError, UnsafeRedirectError, ResponseTooLargeError, ValueError) as exc:
                             logger.debug(f"[rss:{self.config.source_id}] detail hydrate skipped {url}: {exc}")
+
+                # Hard ingest gate: never persist empty or chrome-only RSS pages.
+                if not desc or len(desc.strip()) < 120:
+                    return None
+
+                # Deterministic field fill for work_model, salary, category, and seniority on RSS jobs.
+                from src.extraction.category_classifier import classify_job_category_and_seniority
+                from src.extraction.salary_parser import parse_text_salary
+                from src.extraction.work_model import resolve_work_model
+
+                wm_source: str | None = "jsonld" if work_model else None
+                wm_evidence: str | None = None
+                if not work_model:
+                    wm_res = resolve_work_model(
+                        title=title,
+                        location=location,
+                        description=desc,
+                    )
+                    if wm_res.value:
+                        work_model = wm_res.value
+                        wm_source = wm_res.source
+                        wm_evidence = wm_res.evidence
+                if not salary_obj and not salary and desc:
+                    parsed_sal = parse_text_salary(desc, location_hint=location, source=f"{self.config.provider_name}_text")
+                    if parsed_sal is not None:
+                        salary_obj = parsed_sal
+                cat, sen = classify_job_category_and_seniority(
+                    title, employment_type=employment_type
+                )
 
                 job = JobListing(
                     id=_deterministic_job_id(self.config.source_id, url),
@@ -564,7 +617,12 @@ class GenericRssConnector:
                     company_domain=company_domain,
                     location=location,
                     work_model=work_model,
+                    work_model_source=wm_source,
+                    work_model_evidence=wm_evidence,
+                    work_model_inferred=(wm_source == "location_inferred"),
                     employment_type=employment_type,
+                    category=cat,
+                    seniority=sen,
                     salary=salary_obj or salary,
                     description=desc or None,
                     apply_url=apply_url,
@@ -734,6 +792,13 @@ class GenericSitemapJsonLdConnector:
                 jld = extract_job_posting_jsonld(d_text, page_url=final_url)
                 if not jld or not jld.get("title") or not jld.get("description"):
                     return None
+                if is_junk_or_roundup_title(jld["title"]):
+                    return None
+                clean_jld_desc = strip_leaked_board_chrome(
+                    jld["description"], provider=self.config.provider_name
+                )
+                if not clean_jld_desc or len(clean_jld_desc.strip()) < 120:
+                    return None
                 safe_apply = safe_http_url(jld.get("apply_url")) or url
                 job = JobListing(
                     id=_deterministic_job_id(self.config.source_id, url),
@@ -744,7 +809,7 @@ class GenericSitemapJsonLdConnector:
                     work_model=jld.get("work_model"),
                     employment_type=jld.get("employment_type"),
                     salary=jld.get("salary_obj") or jld.get("salary"),
-                    description=jld["description"],
+                    description=clean_jld_desc,
                     apply_url=safe_apply,
                     source_url=url,
                     query_used=self.config.source_id,

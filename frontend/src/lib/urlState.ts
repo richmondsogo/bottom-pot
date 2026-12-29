@@ -1,13 +1,28 @@
-import type { EligibilityFilterMode, SearchParams } from '../types';
+import type { EligibilityFilterMode, FeedCategoryId, SearchParams } from '../types';
+import { DEFAULT_POST_AGE } from './constants';
 import { readStorage, removeStorage, writeStorage } from './storage';
 import { hasAnyNigerianSelected } from './nigerianPlatforms';
 import { normalizeCountryCode } from './countries';
 
 const VALID_ELIG_MODES = new Set<EligibilityFilterMode>([
+  'eligible_or_likely',
   'eligible_and_unknown',
   'eligible',
+  'likely_open',
+  'likely_restricted',
   'unknown',
   'restricted',
+]);
+
+const VALID_FEED_CATEGORIES = new Set<FeedCategoryId>([
+  'all',
+  'engineering',
+  'data_ai',
+  'design',
+  'product',
+  'ops_growth',
+  'intern_junior',
+  'saved',
 ]);
 
 export interface RecentSearchPreset {
@@ -39,7 +54,7 @@ export function recordRecentSearch(params: SearchParams): RecentSearchPreset[] {
       keywords: kw,
       location: loc,
       workModel: params.workModel || 'any',
-      postAge: params.postAge || '7',
+      postAge: params.postAge || DEFAULT_POST_AGE,
       timestamp: Date.now(),
     },
     ...existing,
@@ -58,6 +73,7 @@ export interface UrlSyncedState {
   searchParams?: Partial<SearchParams>;
   applicantCountry?: string;
   eligibilityFilter?: EligibilityFilterMode;
+  feedCategory?: FeedCategoryId;
   tableSearch?: string;
   providerFilter?: string;
   remoteFilter?: string;
@@ -72,6 +88,7 @@ export interface WorkspaceUrlState {
   selectedPlatforms?: string[];
   applicantCountry?: string;
   eligibilityFilter?: EligibilityFilterMode;
+  feedCategory?: FeedCategoryId;
   tableSearch: string;
   providerFilter: string;
   remoteFilter: string;
@@ -91,6 +108,7 @@ export function readStateFromUrl(): UrlSyncedState | null {
     params.has('ng') ||
     params.has('cc') ||
     params.has('elig') ||
+    params.has('cat') ||
     params.has('flt') ||
     params.has('prov') ||
     params.has('rem') ||
@@ -104,7 +122,7 @@ export function readStateFromUrl(): UrlSyncedState | null {
   if (params.has('q')) searchParams.keywords = params.get('q') || '';
   if (params.has('loc')) searchParams.location = params.get('loc') || '';
   if (params.has('wm')) searchParams.workModel = params.get('wm') || 'any';
-  if (params.has('age')) searchParams.postAge = params.get('age') || '7';
+  if (params.has('age')) searchParams.postAge = params.get('age') || DEFAULT_POST_AGE;
 
   let ngParam: '0' | '1' | null = null;
   if (params.has('ng')) {
@@ -122,10 +140,15 @@ export function readStateFromUrl(): UrlSyncedState | null {
   const eligibilityFilter =
     rawElig && VALID_ELIG_MODES.has(rawElig) ? rawElig : undefined;
 
+  const rawCat = params.get('cat') as FeedCategoryId | null;
+  const feedCategory =
+    rawCat && VALID_FEED_CATEGORIES.has(rawCat) ? rawCat : undefined;
+
   return {
     searchParams: Object.keys(searchParams).length > 0 ? searchParams : undefined,
     applicantCountry,
     eligibilityFilter,
+    feedCategory,
     tableSearch: params.get('flt') || undefined,
     providerFilter: params.get('prov') || undefined,
     remoteFilter: params.get('rem') || undefined,
@@ -133,6 +156,38 @@ export function readStateFromUrl(): UrlSyncedState | null {
     onlySalaryListed: params.has('sal') ? params.get('sal') === '1' : undefined,
     onlySavedJobs: params.has('saved') ? params.get('saved') === '1' : undefined,
     ngParam,
+  };
+}
+
+export function hasExplicitUrlQuery(urlState: UrlSyncedState | null): boolean {
+  if (!urlState) return false;
+  return Boolean(
+    urlState.searchParams?.keywords?.trim() ||
+      urlState.searchParams?.location?.trim() ||
+      (urlState.searchParams?.workModel && urlState.searchParams.workModel !== 'any') ||
+      urlState.searchParams?.postAge ||
+      urlState.feedCategory ||
+      urlState.onlySavedJobs
+  );
+}
+
+export function resolveInitialSearchParams(
+  urlState: UrlSyncedState | null,
+  stored: SearchParams
+): SearchParams {
+  if (hasExplicitUrlQuery(urlState)) {
+    return {
+      keywords: urlState?.searchParams?.keywords ?? '',
+      location: urlState?.searchParams?.location ?? '',
+      workModel: urlState?.searchParams?.workModel ?? 'any',
+      postAge: urlState?.searchParams?.postAge || DEFAULT_POST_AGE,
+    };
+  }
+  return {
+    keywords: stored.keywords ?? '',
+    location: stored.location ?? '',
+    workModel: stored.workModel || 'any',
+    postAge: stored.postAge || DEFAULT_POST_AGE,
   };
 }
 
@@ -158,8 +213,11 @@ export function buildShareableSearchUrl(state: WorkspaceUrlState, overridePath?:
   if (state.searchParams.workModel && state.searchParams.workModel !== 'any') {
     nextParams.set('wm', state.searchParams.workModel);
   }
-  if (state.searchParams.postAge && state.searchParams.postAge !== '7') {
+  if (state.searchParams.postAge && state.searchParams.postAge !== DEFAULT_POST_AGE) {
     nextParams.set('age', state.searchParams.postAge);
+  }
+  if (state.feedCategory && state.feedCategory !== 'all' && state.feedCategory !== 'saved') {
+    nextParams.set('cat', state.feedCategory);
   }
   if (state.applicantCountry) {
     nextParams.set('cc', state.applicantCountry);
@@ -206,7 +264,12 @@ export function syncStateToUrl(
     return;
   }
 
-  if (screen !== 'delivery') {
+  // Bug #9a fix: never wipe ?q=... while loading or on an error state (only on clean form screen)
+  if (screen === 'loading' || screen === 'error') {
+    return;
+  }
+
+  if (screen === 'form') {
     const url = new URL(window.location.href);
     const currentMock = url.searchParams.get('mock');
     const currentView = url.searchParams.get('view');

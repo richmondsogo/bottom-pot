@@ -183,7 +183,7 @@ export const Header: React.FC<HeaderProps> = ({
                   className="h-9 px-3.5 rounded-lg inline-flex items-center gap-2 text-sm border border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)] transition-[color,background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none select-none cursor-pointer whitespace-nowrap"
                 >
                   <span>Saved</span>
-                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
+                  <span className="px-1.5 py-0.5 rounded-sm text-[11px] font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
                     {savedCount}
                   </span>
                 </button>
@@ -279,7 +279,7 @@ export const Header: React.FC<HeaderProps> = ({
               <a
                 href="/app"
                 onClick={handleOpenSearchClick}
-                className="inline-flex items-center justify-center h-9 max-md:h-10 px-4.5 rounded-full bg-[var(--ink)] text-[var(--bg)] text-[13.5px] font-medium tracking-[-0.01em] hover:opacity-90 transition-[opacity,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none cursor-pointer select-none whitespace-nowrap"
+                className="pressable inline-flex items-center justify-center h-9 max-md:h-10 px-4 rounded-md bg-[var(--ink)] text-[var(--bg)] text-[13.5px] font-medium tracking-[-0.01em] hover:opacity-90 transition-[opacity,transform] duration-140 ease-out cursor-pointer select-none whitespace-nowrap"
               >
                 Search jobs
               </a>
@@ -353,7 +353,7 @@ export const Header: React.FC<HeaderProps> = ({
             className="h-11 px-3 rounded-lg flex items-center justify-between text-[15.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)] text-left"
           >
             <span>Saved shortlist</span>
-            <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
+            <span className="px-2 py-0.5 rounded-sm text-xs font-semibold tabular-nums bg-[var(--accent-tint)] text-[var(--neon-text)]">
               {savedCount}
             </span>
           </button>
