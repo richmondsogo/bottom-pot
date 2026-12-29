@@ -167,10 +167,50 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
   );
 };
 
+interface LowResultsNoteProps {
+  hasNarrowingCriteria: boolean;
+  onBrowseAll: () => void;
+  variant?: 'desktop' | 'mobile';
+}
+
+export const LowResultsNote: React.FC<LowResultsNoteProps> = ({
+  hasNarrowingCriteria,
+  onBrowseAll,
+  variant = 'desktop',
+}) => (
+  <div
+    data-testid={variant === 'mobile' ? 'low-results-note-mobile' : 'low-results-note'}
+    className={
+      variant === 'mobile'
+        ? 'mx-1 mt-2 pt-4 pb-12 border-t border-[var(--border-subtle)] text-center'
+        : 'mx-4 mt-2 pt-4 pb-8 border-t border-[var(--border-subtle)] text-center shrink-0'
+    }
+  >
+    <p className="max-w-[300px] mx-auto text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+      {hasNarrowingCriteria ? (
+        <>
+          New roles are added daily. Want to see more?{' '}
+          <button
+            type="button"
+            onClick={onBrowseAll}
+            className="font-medium text-[var(--ink)] underline underline-offset-2 decoration-[var(--border-strong)] hover:decoration-[var(--ink)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 rounded-xs"
+          >
+            Browse all open roles
+          </button>
+          .
+        </>
+      ) : (
+        'New roles are added daily as more boards sync.'
+      )}
+    </p>
+  </div>
+);
+
 interface NoResultsStateProps {
   onWidenDateRange: () => void;
   onClearFilters: () => void;
   onNewSearch: () => void;
+  onBrowseAll?: () => void;
   mode?: 'user' | 'admin';
   incomplete?: boolean;
 }
@@ -179,6 +219,7 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
   onWidenDateRange,
   onClearFilters,
   onNewSearch,
+  onBrowseAll,
   mode = 'user',
   incomplete = false,
 }) => {
@@ -186,7 +227,7 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
   let eyebrow: string | null = 'No jobs matched this search';
   let title = 'Keep digging bro.';
   let description =
-    'Try a related job title, a nearby role or a longer date range. You can also clear filters to widen your search.';
+    'New roles are added daily. Try a related job title, widen the date range, or browse all open roles.';
 
   if (mode === 'admin') {
     eyebrow = null;
@@ -247,14 +288,25 @@ export const NoResultsState: React.FC<NoResultsStateProps> = ({
             <span>Widen date range</span>
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onClearFilters}
-            className="max-md:h-11 text-small border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
-          >
-            <span>Clear filters</span>
-          </Button>
+          {mode === 'user' && onBrowseAll ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onBrowseAll}
+              className="max-md:h-11 text-small border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+            >
+              <span>Browse all open roles</span>
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onClearFilters}
+              className="max-md:h-11 text-small border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+            >
+              <span>Clear filters</span>
+            </Button>
+          )}
 
           <Button
             variant="outline"

@@ -16,7 +16,8 @@ import type { AppRoute } from '../lib/router';
 import { Header } from './Header';
 import { Footer } from './Footer';
 import { SearchForm } from './SearchForm';
-import { LoadingState, ErrorState, NoResultsState } from './States';
+import { LoadingState, ErrorState, NoResultsState, LowResultsNote } from './States';
+import { hasNarrowingSearchCriteria, shouldShowLowResultsNote } from '../lib/resultsNote';
 import { CompactSearchBar } from './CompactSearchBar';
 import { Toolbar } from './Toolbar';
 import { ResultsTable } from './ResultsTable';
@@ -63,6 +64,7 @@ export interface WorkspaceSearchProps {
   handleCancelSearch: () => void;
   handleEditSearch: () => void;
   handleNewSearch: () => void;
+  handleBrowseAllJobs?: () => void;
   executeSearch: (customParams?: SearchParams) => Promise<void>;
   selectedPlatforms: string[];
   setSelectedPlatforms: React.Dispatch<React.SetStateAction<string[]>>;
@@ -165,6 +167,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
     handleCancelSearch,
     handleEditSearch,
     handleNewSearch,
+    handleBrowseAllJobs,
     executeSearch,
     selectedPlatforms,
     setSelectedPlatforms,
@@ -251,6 +254,30 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
   const isSplitPaneDelivery =
     screen === 'delivery' && (rawResults.length > 0 || onlySavedJobs) && sortedResults.length > 0;
   const activeDesktopJob = isSplitPaneDelivery ? selectedJob ?? sortedResults[0] ?? null : null;
+
+  const hasNarrowingCriteria = hasNarrowingSearchCriteria({
+    keywords: searchParams.keywords,
+    location: searchParams.location,
+    workModel: searchParams.workModel,
+    postAge: searchParams.postAge,
+    selectedPlatformsCount: selectedPlatforms.length,
+    feedCategory,
+    tableSearch,
+    providerFilter,
+    remoteFilter,
+    employmentFilter,
+    applicantCountry,
+    eligibilityFilter,
+    onlySalaryListed,
+  });
+
+  const showLowResultsNote = shouldShowLowResultsNote({
+    visibleCount: sortedResults.length,
+    hasMore,
+    isStreaming,
+    onlySavedJobs,
+    mode,
+  });
 
   return (
     <div
@@ -480,6 +507,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                   onWidenDateRange={handleWidenDateRange}
                   onClearFilters={handleClearFilters}
                   onNewSearch={handleNewSearch}
+                  onBrowseAll={handleBrowseAllJobs}
                   mode={mode}
                   incomplete={metrics?.incomplete}
                 />
@@ -500,14 +528,26 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                   </p>
                   <p className="text-small mb-4 text-[var(--ink-muted)]">
                     Remove a filter or broaden your search to see more opportunities.
+                    {mode !== 'admin' && !onlySavedJobs ? ' New roles are added daily.' : ''}
                   </p>
-                  <button
-                    type="button"
-                    className="h-9 max-md:h-11 px-3.5 rounded-lg text-small font-medium border border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
-                    onClick={handleClearFilters}
-                  >
-                    Clear filters
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      className="h-9 max-md:h-11 px-3.5 rounded-lg text-small font-medium border border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] cursor-pointer transition-[background-color,transform] duration-140 ease-out active:scale-[0.97] motion-reduce:transform-none"
+                      onClick={handleClearFilters}
+                    >
+                      Clear filters
+                    </button>
+                    {mode !== 'admin' && !onlySavedJobs && handleBrowseAllJobs && (
+                      <button
+                        type="button"
+                        onClick={handleBrowseAllJobs}
+                        className="text-small font-medium text-[var(--ink)] underline underline-offset-2 decoration-[var(--border-strong)] hover:decoration-[var(--ink)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 rounded-xs"
+                      >
+                        Browse all open roles
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -589,6 +629,13 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                         </button>
                       </div>
                     )}
+                    {showLowResultsNote && handleBrowseAllJobs && (
+                      <LowResultsNote
+                        hasNarrowingCriteria={hasNarrowingCriteria}
+                        onBrowseAll={handleBrowseAllJobs}
+                        variant="desktop"
+                      />
+                    )}
                   </div>
 
                   {/* Mobile cards */}
@@ -623,6 +670,13 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                           {isLoadingMore ? 'Loading more roles…' : 'Load more roles'}
                         </button>
                       </div>
+                    )}
+                    {showLowResultsNote && handleBrowseAllJobs && (
+                      <LowResultsNote
+                        hasNarrowingCriteria={hasNarrowingCriteria}
+                        onBrowseAll={handleBrowseAllJobs}
+                        variant="mobile"
+                      />
                     )}
                   </div>
                 </div>
