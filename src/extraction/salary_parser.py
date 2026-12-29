@@ -23,6 +23,24 @@ _PERIOD_PATTERNS = {
     "hour": re.compile(r"(?:/\s*(?:hr|hour)\b|\b(?:hour(?:ly)?|per\s+hour)\b)", re.IGNORECASE),
 }
 
+# Explicit rate modifiers only (never bare prose words like "from day one").
+_LABEL_PERIOD_PATTERNS = {
+    "year": re.compile(r"(?:/\s*(?:yr|year)\b|\b(?:annual|annually|yearly|per\s+year|p\.a\.)\b)", re.IGNORECASE),
+    "month": re.compile(r"(?:/\s*(?:mo|month)\b|\b(?:monthly|per\s+month)\b)", re.IGNORECASE),
+    "week": re.compile(r"(?:/\s*(?:wk|week)\b|\b(?:weekly|per\s+week)\b)", re.IGNORECASE),
+    "day": re.compile(r"(?:/\s*day\b|\b(?:daily|per\s+day)\b)", re.IGNORECASE),
+    "hour": re.compile(r"(?:/\s*(?:hr|hour)\b|\b(?:hourly|per\s+hour)\b)", re.IGNORECASE),
+}
+
+
+def _normalize_label_period(label_context: str | None) -> str | None:
+    if not label_context:
+        return None
+    for norm, pattern in _LABEL_PERIOD_PATTERNS.items():
+        if pattern.search(label_context):
+            return norm
+    return None
+
 # Negative guards: phrases that disqualify text from being base salary
 _NEGATIVE_PATTERNS = [
     re.compile(r"\b401\(?k\)?\b", re.IGNORECASE),  # 401k retirement
@@ -94,10 +112,25 @@ def _resolve_currency(
             return "NGN"
         return None
 
-    # Check if explicit ISO code
+    # Check if explicit ISO code or qualified dollar prefix (e.g. "CAD $", "USD $", "US$")
     if clean_upper in ISO_4217_CURRENCIES:
         return clean_upper
-    
+
+    if clean_upper.endswith("$"):
+        prefix = re.sub(r"\s*\$$", "", clean_upper).strip()
+        short_dollar_map = {
+            "US": "USD",
+            "CA": "CAD",
+            "AU": "AUD",
+            "NZ": "NZD",
+            "HK": "HKD",
+            "SG": "SGD",
+        }
+        if prefix in short_dollar_map:
+            return short_dollar_map[prefix]
+        if prefix in ("USD", "CAD", "AUD", "NZD", "HKD", "SGD"):
+            return prefix
+
     if clean_upper in ("CA$", "CAD"):
         return "CAD"
     if clean_upper in ("AU$", "AUD"):
@@ -251,6 +284,14 @@ def _create_jobsalary(
         return None
     if minimum is not None and maximum is not None and minimum > maximum:
         return None
+
+    # Drop impossible high-unit day/hour rates caused by stray prose words
+    hi = maximum if maximum is not None else minimum
+    if currency in ("USD", "GBP", "EUR", "CAD", "AUD", "CHF", "NZD", "SGD", None) and hi is not None:
+        if period == "day" and hi >= 10000:
+            period = None
+        elif period == "hour" and hi >= 2000:
+            period = None
 
     try:
         return JobSalary(
@@ -573,7 +614,7 @@ def parse_structured_salary(
 
 # Core salary patterns
 _CURR_SYMBOLS = (
-    r"CA\$|AU\$|NZ\$|HK\$|SG\$|R\$|"
+    r"(?:USD|CAD|AUD|NZD|HKD|SGD|US|CA|AU|NZ|HK|SG)\s*\$|R\$|"
     r"USD|GBP|EUR|CAD|AUD|BRL|NGN|Naira|INR|JOD|CHF|JPY|NZD|HKD|SGD|ZAR|KES|GHS|SEK|NOK|DKK|PLN|MXN|ILS|AED|SAR|"
     r"[£€$₦₹]|N(?=\s*\d)"
 )
@@ -690,6 +731,8 @@ def parse_text_salary(
                 if rm[2]:
                     c = rm[2]
                     break
+        if c is None and p is None and "structured" not in source.lower():
+            return None
         return _create_jobsalary(
             minimum=min_v,
             maximum=max_v,
@@ -823,7 +866,7 @@ def extract_salary(
                 re.IGNORECASE,
             ):
                 cand_text = f"{m_upper.group(1)} {cand_text}"
-            hinted_period = normalize_period(label_context)
+            hinted_period = _normalize_label_period(label_context)
             candidates.append((cand_text, hinted_period))
 
             # Inspect immediate continuation lines within the same non-empty paragraph

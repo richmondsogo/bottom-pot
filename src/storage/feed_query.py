@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -216,8 +217,12 @@ def _serialize_feed_card(
     return dumped
 
 
-def _query_facets(conn: Any) -> dict[str, Any]:
-    """Compute lightweight live feed facet counts without transferring text blobs."""
+def _query_facets(
+    conn: Any,
+    base_where_sql: str,
+    base_params: Sequence[Any],
+) -> dict[str, Any]:
+    """Compute live feed facet counts scoped to active non-category filters."""
     categories: dict[str, int] = {}
     work_models: dict[str, int] = {}
     total_active_jobs = 0
@@ -225,10 +230,9 @@ def _query_facets(conn: Any) -> dict[str, Any]:
 
     try:
         cat_rows = conn.execute(
-            "SELECT COALESCE(category, 'other'), COUNT(*) FROM monitored_jobs "
-            "WHERE status = 'active' AND length(COALESCE(description, '')) >= 120 "
-            "AND COALESCE(description, '') NOT LIKE 'Sponsorship metadata:%' "
-            "GROUP BY 1"
+            "SELECT COALESCE(LOWER(m.category), 'other'), COUNT(*) FROM monitored_jobs m "
+            f"WHERE {base_where_sql} GROUP BY 1",
+            tuple(base_params),
         ).fetchall()
         for cat, cnt in cat_rows:
             c = str(cat or "other")
@@ -236,11 +240,20 @@ def _query_facets(conn: Any) -> dict[str, Any]:
             categories[c] = n
             total_active_jobs += n
 
+        categories["ops_growth"] = categories.get("operations", 0) + categories.get(
+            "marketing_sales", 0
+        )
+        ij_row = conn.execute(
+            "SELECT COUNT(*) FROM monitored_jobs m "
+            f"WHERE {base_where_sql} AND LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')",
+            tuple(base_params),
+        ).fetchone()
+        categories["intern_junior"] = int(ij_row[0] or 0) if ij_row else 0
+
         wm_rows = conn.execute(
-            "SELECT LOWER(COALESCE(work_model, 'unknown')), COUNT(*) FROM monitored_jobs "
-            "WHERE status = 'active' AND length(COALESCE(description, '')) >= 120 "
-            "AND COALESCE(description, '') NOT LIKE 'Sponsorship metadata:%' "
-            "GROUP BY 1"
+            "SELECT LOWER(COALESCE(m.work_model, 'unknown')), COUNT(*) FROM monitored_jobs m "
+            f"WHERE {base_where_sql} GROUP BY 1",
+            tuple(base_params),
         ).fetchall()
         for wm, cnt in wm_rows:
             w = "in_person" if wm in ("in_person", "onsite", "on_site") else str(wm or "unknown")
@@ -289,16 +302,16 @@ def query_job_feed(
     cleaned_q = (q or "").strip()
     norm_country = normalize_country_code(applicant_country) if applicant_country else None
 
-    clauses = ["m.status = 'active'"]
-    params: list[Any] = []
+    base_clauses = ["m.status = 'active'"]
+    base_params: list[Any] = []
 
     if require_description:
-        clauses.append("m.description IS NOT NULL AND length(TRIM(m.description)) >= 120")
-        clauses.append("m.description NOT LIKE 'Sponsorship metadata:%'")
-        clauses.append("COALESCE(m.detail_status, 'hydrated') = 'hydrated'")
+        base_clauses.append("m.description IS NOT NULL AND length(TRIM(m.description)) >= 120")
+        base_clauses.append("m.description NOT LIKE 'Sponsorship metadata:%'")
+        base_clauses.append("COALESCE(m.detail_status, 'hydrated') = 'hydrated'")
 
-    clauses.append("length(TRIM(COALESCE(m.title, ''))) > 5")
-    clauses.append(
+    base_clauses.append("length(TRIM(COALESCE(m.title, ''))) > 5")
+    base_clauses.append(
         "LOWER(TRIM(COALESCE(m.title, ''))) NOT IN ("
         "'jobs', 'job', 'vacancy', 'vacancies', 'careers', 'hiring', "
         "'job vacancies', 'latest jobs', 'job openings', 'current vacancies', "
@@ -306,39 +319,29 @@ def query_job_feed(
         "'job recruitment', 'multiple vacancies', 'various positions', "
         "'urgent vacancies', 'ongoing recruitment', 'graduate vacancies', 'recruitment')"
     )
-    clauses.append("m.title !~* '(?:recruitment|vacancies|openings)\\s*\\(\\s*\\d+\\s*positions?\\s*\\)'")
+    base_clauses.append("m.title !~* '(?:recruitment|vacancies|openings)\\s*\\(\\s*\\d+\\s*positions?\\s*\\)'")
 
     if cleaned_q:
         like_q = f"%{cleaned_q}%"
-        clauses.append("(m.title ILIKE ? OR m.company_name ILIKE ? OR m.location ILIKE ?)")
-        params.extend([like_q, like_q, like_q])
+        base_clauses.append("(m.title ILIKE ? OR m.company_name ILIKE ? OR m.location ILIKE ?)")
+        base_params.extend([like_q, like_q, like_q])
 
     if location and location.strip():
         loc_like = f"%{location.strip()}%"
-        clauses.append("m.location ILIKE ?")
-        params.append(loc_like)
-
-    if category and category.strip() and category.strip().lower() != "all":
-        cat_l = category.strip().lower()
-        if cat_l == "intern_junior":
-            clauses.append("LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')")
-        elif cat_l == "ops_growth":
-            clauses.append("LOWER(COALESCE(m.category, '')) IN ('operations', 'marketing_sales')")
-        else:
-            clauses.append("LOWER(COALESCE(m.category, '')) = ?")
-            params.append(cat_l)
+        base_clauses.append("m.location ILIKE ?")
+        base_params.append(loc_like)
 
     if seniority and seniority.strip() and seniority.strip().lower() != "all":
-        clauses.append("LOWER(COALESCE(m.seniority, '')) = ?")
-        params.append(seniority.strip().lower())
+        base_clauses.append("LOWER(COALESCE(m.seniority, '')) = ?")
+        base_params.append(seniority.strip().lower())
 
     if work_model and work_model.strip() and work_model.strip().lower() not in ("any", "all"):
         wm_l = work_model.strip().lower()
         if wm_l in ("in_person", "onsite", "on_site"):
-            clauses.append("LOWER(COALESCE(m.work_model, '')) IN ('in_person', 'onsite', 'on_site')")
+            base_clauses.append("LOWER(COALESCE(m.work_model, '')) IN ('in_person', 'onsite', 'on_site')")
         else:
-            clauses.append("LOWER(COALESCE(m.work_model, '')) = ?")
-            params.append(wm_l)
+            base_clauses.append("LOWER(COALESCE(m.work_model, '')) = ?")
+            base_params.append(wm_l)
 
     if platforms is not None:
         clean_plats = [p.strip().lower() for p in platforms if p and p.strip()]
@@ -357,26 +360,40 @@ def query_job_feed(
                 if feed_prov not in clean_plats:
                     clean_plats.append(feed_prov)
         ph = ",".join("?" for _ in clean_plats)
-        clauses.append(f"LOWER(m.ats_provider) IN ({ph})")
-        params.extend(clean_plats)
+        base_clauses.append(f"LOWER(m.ats_provider) IN ({ph})")
+        base_params.extend(clean_plats)
 
     if posted_within_days and posted_within_days > 0:
-        cutoff_iso = datetime.fromtimestamp(time.time() - posted_within_days * 86400.0, tz=timezone.utc).isoformat()
-        clauses.append("m.posted_at IS NOT NULL AND m.posted_at >= ?")
-        params.append(cutoff_iso)
+        cutoff_ts = time.time() - posted_within_days * 86400.0
+        cutoff_iso = datetime.fromtimestamp(cutoff_ts, tz=timezone.utc).isoformat()
+        base_clauses.append("(m.posted_at >= ? OR (m.posted_at IS NULL AND m.first_discovered_at >= ?))")
+        base_params.extend([cutoff_iso, cutoff_ts])
 
     if has_salary:
-        clauses.append("m.salary IS NOT NULL AND TRIM(m.salary) != ''")
+        base_clauses.append("m.salary IS NOT NULL AND TRIM(m.salary) != ''")
+
+    clauses = list(base_clauses)
+    params = list(base_params)
+    if category and category.strip() and category.strip().lower() != "all":
+        cat_l = category.strip().lower()
+        if cat_l == "intern_junior":
+            clauses.append("LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')")
+        elif cat_l == "ops_growth":
+            clauses.append("LOWER(COALESCE(m.category, '')) IN ('operations', 'marketing_sales')")
+        else:
+            clauses.append("LOWER(COALESCE(m.category, '')) = ?")
+            params.append(cat_l)
 
     elig_mode = (eligibility_mode or "").strip().lower()
     needs_python_filter = bool(min_salary_usd is not None or (norm_country and elig_mode and elig_mode != "all"))
     exact_sql_total: int | None = None
     pool_limit = min(600, max(200, (eff_offset + eff_limit) * 4))
+    base_where_sql = " AND ".join(base_clauses)
     where_sql = " AND ".join(clauses)
 
     with registry._get_connection() as conn:
         blocked_slugs = get_blocked_company_slugs(conn)
-        facets = _query_facets(conn)
+        facets = _query_facets(conn, base_where_sql, base_params)
         if not needs_python_filter and not cleaned_q:
             cnt_row = conn.execute(
                 f"SELECT COUNT(*) FROM monitored_jobs m WHERE {where_sql}",

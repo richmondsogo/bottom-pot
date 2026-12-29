@@ -990,3 +990,46 @@ def test_extract_salary_connectors_and_abbreviation_additive_guards() -> None:
         mjm_jobs[0].salary.currency,
         mjm_jobs[0].salary.period,
     ) == (250000, 350000, "NGN", "month")
+
+
+def test_salary_parser_cad_dollar_label_period_and_currencyless_guards() -> None:
+    from src.extraction.salary_parser import extract_salary, parse_text_salary
+
+    cad_hr = extract_salary("simplifyjobs", {}, description="Compensation: CAD $20 - $25/Hour")
+    assert cad_hr is not None
+    assert (cad_hr.minimum, cad_hr.maximum, cad_hr.currency, cad_hr.period) == (
+        20,
+        25,
+        "CAD",
+        "hour",
+    )
+
+    cad_yr = extract_salary(
+        "simplifyjobs",
+        {},
+        description="Salary is expected to be between CAD $171,000 and CAD $257,000 per year.",
+    )
+    assert cad_yr is not None
+    assert (cad_yr.minimum, cad_yr.maximum, cad_yr.currency, cad_yr.period) == (
+        171000,
+        257000,
+        "CAD",
+        "year",
+    )
+
+    caci = extract_salary(
+        "workday",
+        {},
+        description="From day one you make an impact. Pay range: $43,900 - 87,900 USD",
+    )
+    assert caci is not None
+    assert (caci.minimum, caci.maximum, caci.currency, caci.period) == (
+        43900,
+        87900,
+        "USD",
+        None,
+    )
+
+    assert parse_text_salary("0-2+ years of experience", source="backfill_text") is None
+    assert parse_text_salary("Budget 1000 - 1400", source="backfill_text") is None
+    assert extract_salary("workday", {}, description="Salary: 1000 - 1400") is None

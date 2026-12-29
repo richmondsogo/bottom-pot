@@ -61,7 +61,10 @@ def _load_existing_urls_and_hashes(registry: CompanyBoardRegistry) -> tuple[set[
     urls: set[str] = set()
     hashes: set[str] = set()
     with registry._get_connection() as conn:
-        for (raw_url,) in conn.execute("SELECT source_url FROM monitored_jobs WHERE source_url IS NOT NULL").fetchall():
+        for (raw_url,) in conn.execute(
+            "SELECT source_url FROM monitored_jobs "
+            "WHERE source_url IS NOT NULL AND source_url NOT ILIKE '%himalayas.app%'"
+        ).fetchall():
             if raw_url:
                 urls.add(str(raw_url))
                 urls.add(canonical_apply_url(str(raw_url)))
