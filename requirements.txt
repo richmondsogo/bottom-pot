@@ -1,5 +1,5 @@
 httpx==0.29.0
-loguru==0.7.3
+loguru==0.8.0
 pydantic==2.13.4
 python-dotenv==1.2.2
 # ── New dependencies (FastAPI backend) ────────────────────────────────────
