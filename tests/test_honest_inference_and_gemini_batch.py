@@ -15,7 +15,9 @@ from src.extraction.eligibility_evaluator import evaluate_eligibility_for_countr
 from src.extraction.llm_eligibility import (
     GeminiAuthError,
     ThinkingBudgetViolationError,
+    apply_facts,
     classify_universal_batch,
+    verify_single_job_extraction,
 )
 from src.extraction.work_model import resolve_work_model
 from src.monitoring.eligibility_enricher import _CANDIDATE_SQL, run_enrichment
@@ -277,3 +279,57 @@ def test_gemini_auth_error_halts_enrichment_immediately(
     stats = asyncio.run(run_enrichment(reg, http_transport=httpx.MockTransport(_auth_fail)))
     assert stats["auth_error"] is True
     assert calls == 1
+
+
+def test_llm_category_seniority_aliases_title_haystack_and_likely_country_lock() -> None:
+    now = datetime.now(timezone.utc)
+    job = JobListing(
+        id="ashby:acme:lock1",
+        provider="ashby",
+        ats_source="ashby",
+        data_source="api",
+        scraped_at=now,
+        query_used="board_monitor",
+        title="Staff Backend Engineer - Germany",
+        company="Acme",
+        location="Remote - Germany",
+        work_model="remote",
+        description="Build reliable distributed systems in Go and PostgreSQL with 401k-style local pension benefits." * 3,
+        apply_url="https://jobs.ashbyhq.com/acme/lock1",
+        source_url="https://jobs.ashbyhq.com/acme/lock1",
+    )
+    verified = verify_single_job_extraction(
+        {
+            "category": "engineering",
+            "seniority": "lead_staff",
+            "work_model": "remote",
+            "employment_type": "full_time",
+            "allowed_country_codes": ["DE"],
+            "excluded_country_codes": [],
+            "allowed_regions": [],
+            "is_global_remote": False,
+            "likely_country_lock": "DE",
+            "visa_sponsorship": "unknown",
+            "evidence_quotes": {"eligibility": "Remote - Germany"},
+            "confidence": "high",
+        },
+        job,
+    )
+    assert verified["category"] == "engineering"
+    assert verified["seniority"] == "lead_staff"
+    assert verified["scope"] == "countries"
+    assert verified["allowed_country_codes"] == ["DE"]
+    assert verified["likely_country_lock"] == "DE"
+
+    # When scope is unstated but likely_country_lock is returned, apply_facts marks llm_verified and likely_restricted for NG
+    lock_job = job.model_copy(deep=True)
+    lock_job.location = "Remote"
+    elig = apply_facts(
+        lock_job,
+        {"scope": "unstated", "likely_country_lock": "US", "evidence": "401k-style local pension benefits"},
+        "hash1234567890",
+    )
+    assert elig.llm_verified is True
+    assert elig.likely_country_lock == "US"
+    ng_eval = evaluate_eligibility_for_country(elig, "NG", work_model="remote", location="Remote")
+    assert ng_eval.status == "likely_restricted"

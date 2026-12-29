@@ -18,9 +18,9 @@ on:
         required: false
         default: '30'
       sources:
-        description: 'Comma-separated sources (harvest,common_crawl,crtsh)'
+        description: 'Comma-separated sources (seed,harvest,common_crawl,crtsh)'
         required: false
-        default: 'harvest,common_crawl,crtsh'
+        default: 'seed,harvest,common_crawl,crtsh'
 
 concurrency:
   group: slug-discovery
@@ -48,7 +48,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           MAX_PROBES: ${{ inputs.max_probes || '120' }}
           MAX_REGISTER: ${{ inputs.max_register || '30' }}
-          SOURCES: ${{ inputs.sources || 'harvest,common_crawl,crtsh' }}
+          SOURCES: ${{ inputs.sources || 'seed,harvest,common_crawl,crtsh' }}
         run: |
           set -o pipefail
           if [ -z "${DATABASE_URL:-}" ]; then

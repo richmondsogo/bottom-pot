@@ -95,7 +95,7 @@ _CANDIDATE_SQL = (
     "OR canonical_json LIKE '%\"classification\":\"unknown\"%' "
     "OR canonical_json NOT LIKE '%\"classification\":%' THEN 0 ELSE 1 END ASC, "
     "CASE "
-    "WHEN LOWER(COALESCE(ats_provider, '')) IN ('ashby', 'greenhouse', 'lever', 'recruitee', 'pinpointhq', 'teamtailor', 'workable', 'simplifyjobs') THEN 0 "
+    "WHEN LOWER(COALESCE(ats_provider, '')) IN ('ashby', 'greenhouse', 'lever', 'recruitee', 'pinpointhq', 'teamtailor', 'workable', 'simplifyjobs', 'himalayas') THEN 0 "
     "WHEN LOWER(COALESCE(ats_provider, '')) NOT IN ('jobberman', 'myjobmag', 'hotnigerianjobs', 'ngcareers') THEN 1 "
     "ELSE 2 "
     "END ASC, "
@@ -380,7 +380,7 @@ async def run_enrichment(
     effective_interval = (
         settings.gemini_free_call_interval_seconds if free_mode else settings.gemini_call_interval_seconds
     )
-    effective_run_budget = max(settings.gemini_run_budget_seconds, 360.0) if free_mode else settings.gemini_run_budget_seconds
+    effective_run_budget = max(settings.gemini_run_budget_seconds, 480.0) if free_mode else settings.gemini_run_budget_seconds
     model_pool = _resolve_model_pool()
     model_idx = 0
     models_used: dict[str, int] = {}
@@ -432,6 +432,7 @@ async def run_enrichment(
                     exhausted_all_models = False
                     used_model = model_pool[model_idx]
                     thinking_usage: dict[str, int] | None = None
+                    transient_retried = False
                     while model_idx < len(model_pool):
                         used_model = model_pool[model_idx]
                         try:
@@ -453,14 +454,26 @@ async def run_enrichment(
                             if breaker.record_503_failure():
                                 stats["circuit_open"] = True
                                 break
-                            if model_idx + 1 < len(model_pool):
-                                model_idx += 1
+                            if not transient_retried:
+                                transient_retried = True
+                                if http_transport is None:
+                                    await asyncio.sleep(8.0)
+                                if model_idx + 1 < len(model_pool):
+                                    model_idx += 1
                                 continue
                             break
                         except ThinkingBudgetViolationError as exc:
                             logger.error(f"[llm-elig] Thinking budget invariant violated: {exc}")
                             thinking_usage = getattr(exc, "usage", None) or None
                             stats["thinking_violation"] = True
+                            break
+                        except httpx.ReadTimeout:
+                            logger.warning(f"[llm-elig] Gemini ReadTimeout on {used_model}")
+                            if not transient_retried:
+                                transient_retried = True
+                                if http_transport is None:
+                                    await asyncio.sleep(8.0)
+                                continue
                             break
                         except httpx.HTTPError as exc:
                             logger.warning(f"[llm-elig] Gemini transport error: {type(exc).__name__}")
@@ -545,6 +558,7 @@ async def run_enrichment(
                     exhausted_all_models = False
                     used_model = model_pool[model_idx]
                     thinking_usage: dict[str, int] | None = None
+                    transient_retried = False
                     while model_idx < len(model_pool):
                         used_model = model_pool[model_idx]
                         try:
@@ -567,14 +581,26 @@ async def run_enrichment(
                             if breaker.record_503_failure():
                                 stats["circuit_open"] = True
                                 break
-                            if model_idx + 1 < len(model_pool):
-                                model_idx += 1
+                            if not transient_retried:
+                                transient_retried = True
+                                if http_transport is None:
+                                    await asyncio.sleep(8.0)
+                                if model_idx + 1 < len(model_pool):
+                                    model_idx += 1
                                 continue
                             break
                         except ThinkingBudgetViolationError as exc:
                             logger.error(f"[llm-elig] Thinking budget invariant violated in batch: {exc}")
                             thinking_usage = getattr(exc, "usage", None) or None
                             stats["thinking_violation"] = True
+                            break
+                        except httpx.ReadTimeout:
+                            logger.warning(f"[llm-elig] Gemini batch ReadTimeout on {used_model}")
+                            if not transient_retried:
+                                transient_retried = True
+                                if http_transport is None:
+                                    await asyncio.sleep(8.0)
+                                continue
                             break
                         except httpx.HTTPError as exc:
                             logger.warning(f"[llm-elig] Gemini batch transport error: {type(exc).__name__}")
@@ -657,7 +683,8 @@ async def run_enrichment(
     seen_unique_hashes = {chash for _, _, chash, _, _ in unique if chash in cache_rows}
     for chash in seen_unique_hashes:
         facts = cache_rows[chash]
-        stats["resolved" if facts.get("scope") != "unstated" else "unstated"] += 1
+        is_actionable = facts.get("scope") != "unstated" or bool(facts.get("likely_country_lock"))
+        stats["resolved" if is_actionable else "unstated"] += 1
 
     final_spend = await asyncio.to_thread(_persist_results, registry, updated, cache_rows)
 

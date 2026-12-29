@@ -53,8 +53,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: str = "gemini-3.1-flash-lite"
     gemini_free_tier_mode: bool = False
-    gemini_free_call_interval_seconds: float = 5.0
-    gemini_free_max_calls_per_run: int = 40
+    gemini_free_call_interval_seconds: float = 8.0
+    gemini_free_max_calls_per_run: int = 30
     gemini_batch_size: int = 5
     gemini_max_calls_per_run: int = 40
     gemini_call_interval_seconds: float = 1.0
@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     universal_feeds_enabled: bool = True
     simplify_jobs_enabled: bool = True
     stapply_parquet_enabled: bool = True
+    himalayas_feed_enabled: bool = True
 
     # Neon storage retention limits
     neon_unseen_job_retention_days: int = 5

@@ -26,6 +26,7 @@ RSS_FEED_PROVIDERS: tuple[str, ...] = (
     "generic_sitemap",
     "simplifyjobs",
     "stapply",
+    "himalayas",
 )
 
 

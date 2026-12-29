@@ -144,6 +144,11 @@ def execute_monitored_jobs_search(
         clean_plats = [p.strip().lower() for p in platforms if p and p.strip()]
         if not clean_plats:
             return []
+        local_boards = {"myjobmag", "hotnigerianjobs", "jobberman"}
+        if any(p not in local_boards for p in clean_plats):
+            for feed_prov in ("simplifyjobs", "stapply", "himalayas"):
+                if feed_prov not in clean_plats:
+                    clean_plats.append(feed_prov)
         placeholders = ",".join("?" for _ in clean_plats)
         where_clauses.append(f"m.ats_provider IN ({placeholders})")
         params.extend(clean_plats)

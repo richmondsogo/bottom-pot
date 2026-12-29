@@ -130,11 +130,97 @@ def _round_robin_by_provider(items: list[SlugCandidate]) -> list[SlugCandidate]:
     return out
 
 
-def _interleave_candidates(candidates: list[SlugCandidate]) -> list[SlugCandidate]:
-    """Interleave ``db_harvest`` and external sources 1:1 round-robin by provider."""
-    harvested = _round_robin_by_provider([c for c in candidates if c.source == "db_harvest"])
-    external = _round_robin_by_provider([c for c in candidates if c.source != "db_harvest"])
+CURATED_REMOTE_AND_AFRICA_SEEDS: tuple[tuple[str, str], ...] = (
+    # Africa tech & fintech
+    ("greenhouse", "paystack"),
+    ("greenhouse", "flutterwave"),
+    ("greenhouse", "andela"),
+    ("greenhouse", "chippercash"),
+    ("greenhouse", "lemfi"),
+    ("greenhouse", "yellowcard"),
+    ("greenhouse", "nala"),
+    ("greenhouse", "wave"),
+    ("greenhouse", "moove"),
+    ("greenhouse", "m-kopa"),
+    ("greenhouse", "carry1st"),
+    ("pinpointhq", "moniepoint"),
+    ("ashby", "lemfi"),
+    ("ashby", "nala"),
+    ("ashby", "wave"),
+    ("ashby", "yoco"),
+    ("lever", "yoco"),
+    ("recruitee", "paystack"),
+    ("workable", "wasoko"),
+    # Global remote-first & developer-tool leaders
+    ("ashby", "deel"),
+    ("greenhouse", "remote"),
+    ("greenhouse", "gitlab"),
+    ("ashby", "zapier"),
+    ("greenhouse", "canonical"),
+    ("ashby", "posthog"),
+    ("ashby", "linear"),
+    ("ashby", "supabase"),
+    ("greenhouse", "vercel"),
+    ("greenhouse", "cloudflare"),
+    ("greenhouse", "grafanalabs"),
+    ("ashby", "buffer"),
+    ("ashby", "duckduckgo"),
+    ("ashby", "sentry"),
+    ("ashby", "neon"),
+    ("ashby", "render"),
+    ("ashby", "resend"),
+    ("ashby", "clerk"),
+    ("ashby", "raycast"),
+    ("ashby", "cal"),
+    ("ashby", "retool"),
+    ("ashby", "airbyte"),
+    ("ashby", "dbt-labs"),
+    ("greenhouse", "airtable"),
+    ("greenhouse", "webflow"),
+    ("greenhouse", "miro"),
+    ("greenhouse", "elastic"),
+    ("greenhouse", "mongodb"),
+    ("greenhouse", "cockroachlabs"),
+    ("greenhouse", "sourcegraph"),
+    ("greenhouse", "mattermost"),
+    ("greenhouse", "coinbase"),
+    ("greenhouse", "kraken"),
+    ("lever", "chainlink"),
+    ("greenhouse", "consensys"),
+    ("greenhouse", "wise"),
+    ("greenhouse", "planetscale"),
+)
+
+
+def get_curated_seed_slugs() -> list[SlugCandidate]:
+    """Return curated Africa-tech and remote-first direct ATS seed candidates."""
     out: list[SlugCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for provider, slug in CURATED_REMOTE_AND_AFRICA_SEEDS:
+        clean_p = provider.strip().lower()
+        clean_s = slug.strip().lower()
+        if (clean_p, clean_s) in seen or not is_valid_board_slug(clean_p, clean_s):
+            continue
+        seen.add((clean_p, clean_s))
+        out.append(
+            SlugCandidate(
+                ats_provider=clean_p,
+                board_token=clean_s,
+                source="seed",
+                sample_url=build_canonical_board_url(clean_p, clean_s),
+            )
+        )
+    return out
+
+
+def _interleave_candidates(candidates: list[SlugCandidate]) -> list[SlugCandidate]:
+    """Put curated seeds first, then interleave ``db_harvest`` and external sources 1:1 round-robin."""
+    seeded = _round_robin_by_provider([c for c in candidates if c.source == "seed"])
+    harvested = _round_robin_by_provider([c for c in candidates if c.source == "db_harvest"])
+    external = _round_robin_by_provider(
+        [c for c in candidates if c.source not in ("seed", "db_harvest")]
+    )
+    out: list[SlugCandidate] = list(seeded)
     max_len = max(len(harvested), len(external), 0)
     for i in range(max_len):
         if i < len(harvested):
@@ -446,7 +532,7 @@ def score_board_quality(listings: list[Any]) -> tuple[bool, float, str]:
 async def run_slug_discovery(
     registry: CompanyBoardRegistry,
     *,
-    sources: tuple[str, ...] = ("harvest", "common_crawl", "crtsh"),
+    sources: tuple[str, ...] = ("seed", "harvest", "common_crawl", "crtsh"),
     max_probes: int = 120,
     max_register: int = 50,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -497,6 +583,8 @@ async def run_slug_discovery(
             seen_cands.add(key)
             candidates.append(item)
 
+    if "seed" in sources:
+        _add(get_curated_seed_slugs())
     if "harvest" in sources:
         _add(harvest_slugs_from_db(registry, limit=max_probes * 2))
 

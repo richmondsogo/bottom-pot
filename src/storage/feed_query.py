@@ -350,6 +350,11 @@ def query_job_feed(
                 "has_more": False,
                 "facets": {"categories": {}, "work_models": {}, "total_active_jobs": 0, "total_active_boards": 0},
             }
+        local_boards = {"myjobmag", "hotnigerianjobs", "jobberman"}
+        if any(p not in local_boards for p in clean_plats):
+            for feed_prov in ("simplifyjobs", "stapply", "himalayas"):
+                if feed_prov not in clean_plats:
+                    clean_plats.append(feed_prov)
         ph = ",".join("?" for _ in clean_plats)
         clauses.append(f"LOWER(m.ats_provider) IN ({ph})")
         params.extend(clean_plats)

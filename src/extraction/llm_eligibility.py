@@ -42,12 +42,21 @@ NEGATION_WINDOW_CHARS = 60
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 ALLOWED_CATEGORIES: frozenset[str] = frozenset({
-    "software", "data_ai", "design", "product", "healthcare", "media_creative",
-    "finance", "operations", "sales_marketing", "engineering_other", "other",
+    "engineering", "data_ai", "design", "product", "operations", "marketing_sales", "finance", "other",
 })
+_CATEGORY_ALIASES: dict[str, str] = {
+    "software": "engineering",
+    "engineering_other": "engineering",
+    "sales_marketing": "marketing_sales",
+}
 ALLOWED_SENIORITIES: frozenset[str] = frozenset({
-    "intern", "junior", "mid", "senior", "staff_principal", "lead_manager", "executive", "unknown",
+    "intern", "junior", "mid", "senior", "lead_staff", "manager_exec", "unknown",
 })
+_SENIORITY_ALIASES: dict[str, str] = {
+    "staff_principal": "lead_staff",
+    "lead_manager": "manager_exec",
+    "executive": "manager_exec",
+}
 ALLOWED_WORK_MODELS: frozenset[str] = frozenset({"remote", "hybrid", "onsite", "unknown"})
 ALLOWED_EMPLOYMENT_TYPES: frozenset[str] = frozenset({
     "full_time", "part_time", "contract", "internship", "temporary", "unknown",
@@ -477,7 +486,10 @@ def verify_answer(raw: dict[str, Any], job: JobListing) -> dict[str, Any]:
 
 def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[str, Any]:
     """Verify a single-job universal LLM output with Quote + Negation Guard and ground-truth protection."""
-    haystack = _norm(_strip_html(job.description or ""))
+    haystack = _norm(
+        " ".join(filter(None, [job.title, job.location, _strip_html(job.description or "")]))
+    )
+    desc_haystack = _norm(_strip_html(job.description or ""))
     quotes_raw = raw.get("evidence_quotes")
     quotes: dict[str, str] = (
         {str(k): str(v).strip() for k, v in quotes_raw.items() if isinstance(v, str) and v.strip()}
@@ -488,10 +500,12 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
     if confidence not in {"high", "medium", "low"}:
         confidence = "low"
 
-    category = str(raw.get("category") or "other").lower()
+    raw_category = str(raw.get("category") or "other").lower()
+    category = _CATEGORY_ALIASES.get(raw_category, raw_category)
     if category not in ALLOWED_CATEGORIES:
         category = "other"
-    seniority = str(raw.get("seniority") or "unknown").lower()
+    raw_seniority = str(raw.get("seniority") or "unknown").lower()
+    seniority = _SENIORITY_ALIASES.get(raw_seniority, raw_seniority)
     if seniority not in ALLOWED_SENIORITIES:
         seniority = "unknown"
     work_model = str(raw.get("work_model") or "unknown").lower()
@@ -550,7 +564,7 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
             or allowed_regions
         ):
             is_global_remote = None
-        elif not _passes_positive_quote_and_negation_guard(elig_quote, haystack):
+        elif not _passes_positive_quote_and_negation_guard(elig_quote, desc_haystack):
             is_global_remote = None
 
     visa_sponsorship = str(raw.get("visa_sponsorship") or "unknown").lower()
@@ -638,6 +652,8 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
     elif allowed_regions:
         scope = "regions"
 
+    likely_country_lock = normalize_country_code(str(raw.get("likely_country_lock") or "")) or None
+
     return {
         "schema_version": PROMPT_VERSION,
         "scope": scope,
@@ -654,6 +670,7 @@ def verify_single_job_extraction(raw: dict[str, Any], job: JobListing) -> dict[s
         "regions": allowed_regions,
         "allowed_regions": allowed_regions,
         "is_global_remote": is_global_remote,
+        "likely_country_lock": likely_country_lock,
         "visa_sponsorship": visa_sponsorship,
         "citizenship_required_codes": citizenship_cc,
         "work_auth_required_codes": work_auth_cc,
@@ -730,10 +747,18 @@ def apply_facts(job: JobListing, facts: dict[str, Any], fp: str) -> JobEligibili
         update["timezone_requirements"] = facts["timezone_requirements"]
 
     # Universal non-eligibility metadata stored cleanly via JobEligibility extra="allow"
+    lock_cc = None
     if facts.get("likely_country_lock"):
         lock_cc = normalize_country_code(str(facts["likely_country_lock"]))
         if lock_cc:
             update["likely_country_lock"] = lock_cc
+            if scope in (None, "unstated"):
+                update.update({
+                    "source": "llm:gemini",
+                    "confidence": 0.75,
+                    "evidence_excerpt": facts.get("evidence") or update.get("evidence_excerpt") or "",
+                    "llm_verified": True,
+                })
     for extra_key in (
         "category",
         "seniority",
@@ -747,13 +772,17 @@ def apply_facts(job: JobListing, facts: dict[str, Any], fp: str) -> JobEligibili
             update[extra_key] = val
 
     elig = base.model_copy(update=update)
-    if scope not in (None, "unstated") or any(
-        k in update
-        for k in (
-            "visa_sponsorship_status",
-            "citizenship_requirements",
-            "work_authorization_required",
-            "security_clearance_required",
+    if (
+        scope not in (None, "unstated")
+        or bool(lock_cc)
+        or any(
+            k in update
+            for k in (
+                "visa_sponsorship_status",
+                "citizenship_requirements",
+                "work_authorization_required",
+                "security_clearance_required",
+            )
         )
     ):
         elig.classification = _determine_classification(
@@ -936,7 +965,9 @@ Return a JSON array with one object per input job id:
 - category: "engineering" | "data_ai" | "design" | "product" | "operations" | "marketing_sales" | "finance" | "other"
 - seniority: "intern" | "junior" | "mid" | "senior" | "lead_staff" | "manager_exec" | "unknown"
 - scope: "worldwide" | "countries" | "regions" | "unstated"
-- countries / excluded_countries: ISO 3166-1 alpha-2 codes
+- allowed_country_codes / excluded_country_codes: ISO 3166-1 alpha-2 codes
+- allowed_regions: region names (e.g. "EMEA", "EU", "Africa", "North America", "LATAM")
+- is_global_remote: true ONLY when posting explicitly says worldwide / anywhere / global remote with no country ban
 - likely_country_lock: ISO-2 code if posting implies a single country via payroll/benefits/currency/office without stating it outright, else null
 - visa_sponsorship: "available" | "unavailable" | "unknown"
 - salary: {min, max, currency, period} ONLY if compensation is explicitly stated in the text
