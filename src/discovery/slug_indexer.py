@@ -40,7 +40,6 @@ from src.safety.url_safety import (
     create_ssrf_safe_async_client,
     fetch_public_https_bytes,
 )
-from src.storage.companies_store import ensure_companies_table, upsert_companies_from_jobs
 from src.storage.company_board_registry import (
     CompanyBoard,
     CompanyBoardRegistry,
@@ -132,10 +131,17 @@ def _round_robin_by_provider(items: list[SlugCandidate]) -> list[SlugCandidate]:
 
 
 def _interleave_candidates(candidates: list[SlugCandidate]) -> list[SlugCandidate]:
-    """Order ``db_harvest`` first, then interleave external sources round-robin by provider."""
-    harvested = [c for c in candidates if c.source == "db_harvest"]
-    external = [c for c in candidates if c.source != "db_harvest"]
-    return _round_robin_by_provider(harvested) + _round_robin_by_provider(external)
+    """Interleave ``db_harvest`` and external sources 1:1 round-robin by provider."""
+    harvested = _round_robin_by_provider([c for c in candidates if c.source == "db_harvest"])
+    external = _round_robin_by_provider([c for c in candidates if c.source != "db_harvest"])
+    out: list[SlugCandidate] = []
+    max_len = max(len(harvested), len(external), 0)
+    for i in range(max_len):
+        if i < len(harvested):
+            out.append(harvested[i])
+        if i < len(external):
+            out.append(external[i])
+    return out
 
 
 def _persist_rejected_slugs(
@@ -623,7 +629,6 @@ async def run_slug_discovery(
                 res.errors.append(f"board_id_lookup:{type(exc).__name__}")
 
             max_per_board = max(0, int(settings.per_board_max_active_jobs))
-            all_ingested: list[JobListing] = []
             for b_input, listings in selected_pairs:
                 bid = board_id_map.get((b_input.ats_provider.lower(), b_input.board_token.lower()))
                 if bid is None or not listings:
@@ -650,22 +655,10 @@ async def run_slug_discovery(
                         interval_seconds=settings.monitoring_board_interval_seconds,
                     )
                     res.jobs_ingested += int(upserted or 0)
-                    all_ingested.extend(capped)
                 except SafetyError:
                     raise
                 except DB_ERRORS as exc:
                     res.errors.append(f"ingest:{b_input.ats_provider}:{b_input.board_token}:{type(exc).__name__}")
-
-            if all_ingested:
-                try:
-                    with registry._get_connection() as conn:
-                        ensure_companies_table(conn)
-                        upsert_companies_from_jobs(conn, all_ingested)
-                        conn.commit()
-                except SafetyError:
-                    raise
-                except DB_ERRORS as exc:
-                    res.errors.append(f"companies_sync:{type(exc).__name__}")
 
         if permanent_rejects:
             res.rejected_persisted = _persist_rejected_slugs(registry, permanent_rejects)

@@ -170,3 +170,44 @@ def test_live_feed_endpoint_empty_query_categories_and_zero_desc_egress(clean_pg
 
     intern = client.get("/api/jobs/feed", params={"category": "intern_junior", "applicant_country": "NG"}).json()
     assert [i["id"] for i in intern["items"]] == ["gh:studio:3"]
+
+
+def test_prune_preserves_live_ats_roles_and_batched_ghost_detector_tracks_reposts(clean_pg: str) -> None:
+    import time
+    from datetime import timedelta
+
+    from src.extraction.ghost_detector import record_job_repost_fingerprints
+    from src.storage.db_conn import managed_postgres_connection
+    from src.storage.neon_retention import prune_neon_storage
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    board = reg.register_candidate(company_name="LiveCo", ats_provider="ashby", board_token="liveco")
+    assert board is not None
+    old_posted = datetime.now(timezone.utc) - timedelta(days=140)
+    live_job = _make_job("ashby:liveco:1", "Senior Systems Engineer", "LiveCo", provider="ashby")
+    live_job.posted_at = old_posted
+    boardless_old = _make_job("simplify:old:2", "Old Backend Role", "OldCo", provider="simplifyjobs")
+    boardless_old.posted_at = old_posted
+    reg.upsert_monitored_jobs_batch([live_job], board_id=board.id)
+    reg.upsert_monitored_jobs_batch([boardless_old], board_id=None)
+
+    now = time.time()
+    with managed_postgres_connection(clean_pg) as conn:
+        res = prune_neon_storage(conn, now=now, stale_active_days=90)
+        remaining = {
+            str(r[0]) for r in conn.execute("SELECT job_id FROM monitored_jobs WHERE status = 'active'").fetchall()
+        }
+        assert "ashby:liveco:1" in remaining
+        assert "simplify:old:2" not in remaining
+        assert res["pruned_stale_active"] == 1
+
+        # Verify batched ghost detector still increments repost_count across distinct job IDs
+        repost_a = _make_job("ashby:liveco:10", "Staff Engineer", "LiveCo", location="Remote")
+        repost_b = _make_job("ashby:liveco:11", "Staff Engineer", "LiveCo", location="Remote")
+        record_job_repost_fingerprints(conn, [repost_a, repost_b], now=now)
+        row = conn.execute(
+            "SELECT repost_count, last_job_id FROM job_repost_fingerprints WHERE company_norm = 'liveco' AND title_norm = 'staff engineer'"
+        ).fetchone()
+        assert row is not None
+        assert int(row[0]) == 1
+        assert str(row[1]) == "ashby:liveco:11"

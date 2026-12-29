@@ -168,13 +168,14 @@ def test_interleave_candidates_prevents_provider_starvation_and_tracks_jobs_inge
         SlugCandidate("ashby", "ab1", "db_harvest"),
     ]
     ordered = _interleave_candidates(cands)
-    # Harvested slugs come first, then external providers are interleaved round-robin
-    assert [(c.ats_provider, c.board_token) for c in ordered[:5]] == [
+    # Interleave db_harvest and external sources 1:1 round-robin by provider
+    assert [(c.ats_provider, c.board_token) for c in ordered[:6]] == [
         ("pinpointhq", "pp1"),
-        ("ashby", "ab1"),
         ("greenhouse", "gh1"),
+        ("ashby", "ab1"),
         ("lever", "lv1"),
         ("recruitee", "rc1"),
+        ("greenhouse", "gh2"),
     ]
     res = SlugDiscoveryResult(jobs_ingested=42, rejected_persisted=3)
     assert res.jobs_ingested == 42

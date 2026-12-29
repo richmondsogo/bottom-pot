@@ -176,19 +176,25 @@ def prune_neon_storage(
     cur_junk = conn.execute(f"DELETE FROM monitored_jobs WHERE {junk_where}")
     pruned_junk = max(0, int(cur_junk.rowcount or 0))
 
-    # 2d. Prune stale non-evergreen active rows older than stale_active_days
+    # 2d. Prune stale non-evergreen active rows older than stale_active_days,
+    # keeping live monitored-board roles confirmed active within the past 14 days.
+    live_board_grace_cutoff = ts - 14 * 86400.0
     stale_where = (
         "status = 'active' AND posted_at IS NOT NULL AND TRIM(posted_at) != '' "
         "AND posted_at < ? "
-        "AND COALESCE(canonical_json, '') NOT LIKE '%\"evergreen\"%'"
+        "AND COALESCE(canonical_json, '') NOT LIKE '%\"evergreen\"%' "
+        "AND (board_id IS NULL OR last_checked_at IS NULL OR last_checked_at < ?)"
     )
     stale_preview = conn.execute(
         f"SELECT job_id, COALESCE(company_slug, company_name), title FROM monitored_jobs WHERE {stale_where}",
-        (stale_active_iso,),
+        (stale_active_iso, live_board_grace_cutoff),
     ).fetchall()
     for jid, comp, ttl in stale_preview:
         deleted_urls.append(canonical_job_url_for_fields(str(jid), comp, ttl))
-    cur_stale = conn.execute(f"DELETE FROM monitored_jobs WHERE {stale_where}", (stale_active_iso,))
+    cur_stale = conn.execute(
+        f"DELETE FROM monitored_jobs WHERE {stale_where}",
+        (stale_active_iso, live_board_grace_cutoff),
+    )
     pruned_stale = max(0, int(cur_stale.rowcount or 0))
 
     # 3. Prune expired enrichment cache & terminal state rows safely

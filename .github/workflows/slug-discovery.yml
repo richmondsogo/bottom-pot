@@ -12,11 +12,11 @@ on:
       max_probes:
         description: 'Maximum candidate slugs to probe directly'
         required: false
-        default: '250'
+        default: '120'
       max_register:
         description: 'Maximum verified boards to register'
         required: false
-        default: '75'
+        default: '30'
       sources:
         description: 'Comma-separated sources (harvest,common_crawl,crtsh)'
         required: false
@@ -46,8 +46,8 @@ jobs:
       - name: Run Zero-Credit ATS Slug Indexer against Neon DATABASE_URL
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          MAX_PROBES: ${{ inputs.max_probes || '250' }}
-          MAX_REGISTER: ${{ inputs.max_register || '75' }}
+          MAX_PROBES: ${{ inputs.max_probes || '120' }}
+          MAX_REGISTER: ${{ inputs.max_register || '30' }}
           SOURCES: ${{ inputs.sources || 'harvest,common_crawl,crtsh' }}
         run: |
           set -o pipefail

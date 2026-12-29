@@ -104,51 +104,79 @@ def record_job_repost_fingerprints(
 
     def _run() -> int:
         conn.execute(_CREATE_REPOST_SQL)
-        updated = 0
+        keyed: list[tuple[str, JobListing, str, str, str]] = []
+        unique_fps: list[str] = []
+        seen_fp_set: set[str] = set()
         for job in job_list:
             fp = repost_fingerprint(job.company, job.title, job.location)
-            c_norm = _norm_token(job.company)
-            t_norm = _norm_token(job.title)
-            l_norm = _norm_token(job.location)
-            row = conn.execute(
-                "SELECT first_seen_at, seen_job_ids_json, repost_count "
-                "FROM job_repost_fingerprints WHERE fingerprint = ?",
-                (fp,),
-            ).fetchone()
+            keyed.append((fp, job, _norm_token(job.company), _norm_token(job.title), _norm_token(job.location)))
+            if fp not in seen_fp_set:
+                seen_fp_set.add(fp)
+                unique_fps.append(fp)
 
-            if row is None:
+        existing_by_fp: dict[str, tuple[float, list[str], int]] = {}
+        for i in range(0, len(unique_fps), 500):
+            chunk = unique_fps[i : i + 500]
+            rows = conn.execute(
+                "SELECT fingerprint, first_seen_at, seen_job_ids_json, repost_count "
+                "FROM job_repost_fingerprints WHERE fingerprint = ANY(?)",
+                (chunk,),
+            ).fetchall()
+            for r in rows:
+                r_fp = str(r[0])
+                r_first = float(r[1] or ts)
+                try:
+                    r_seen = list(json.loads(r[2] or "[]"))
+                except ValueError:
+                    r_seen = []
+                existing_by_fp[r_fp] = (r_first, r_seen, int(r[3] or 0))
+
+        merged: dict[str, tuple[Any, ...]] = {}
+        for fp, job, c_norm, t_norm, l_norm in keyed:
+            prev = existing_by_fp.get(fp)
+            if prev is None:
                 job_first = ts
                 if job.first_seen_at is not None:
                     job_first = min(ts, job.first_seen_at.timestamp())
                 seen_ids = [job.id]
-                conn.execute(
-                    "INSERT INTO job_repost_fingerprints "
-                    "(fingerprint, company_norm, title_norm, location_norm, first_seen_at, last_seen_at, "
-                    "last_job_id, seen_job_ids_json, repost_count) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                    (fp, c_norm, t_norm, l_norm, job_first, ts, job.id, json.dumps(seen_ids)),
-                )
-                updated += 1
+                repost_count = 0
+                first_ts = job_first
             else:
-                first_ts = min(float(row[0] or ts), ts)
-                try:
-                    seen_ids = list(json.loads(row[1] or "[]"))
-                except ValueError:
-                    seen_ids = []
-                repost_count = int(row[2] or 0)
+                first_ts, seen_ids, repost_count = prev
+                first_ts = min(first_ts, ts)
                 if job.id not in seen_ids:
-                    seen_ids.append(job.id)
+                    seen_ids = [*seen_ids, job.id]
                     if len(seen_ids) > MAX_TRACKED_JOB_IDS:
                         seen_ids = seen_ids[-MAX_TRACKED_JOB_IDS:]
                     repost_count += 1
-                conn.execute(
-                    "UPDATE job_repost_fingerprints "
-                    "SET first_seen_at = ?, last_seen_at = ?, last_job_id = ?, "
-                    "seen_job_ids_json = ?, repost_count = ? WHERE fingerprint = ?",
-                    (first_ts, ts, job.id, json.dumps(seen_ids), repost_count, fp),
-                )
-                updated += 1
-        return updated
+            existing_by_fp[fp] = (first_ts, seen_ids, repost_count)
+            merged[fp] = (
+                fp,
+                c_norm,
+                t_norm,
+                l_norm,
+                first_ts,
+                ts,
+                job.id,
+                json.dumps(seen_ids),
+                repost_count,
+            )
+
+        upsert_rows = list(merged.values())
+        if upsert_rows:
+            conn.execute_values(
+                "INSERT INTO job_repost_fingerprints "
+                "(fingerprint, company_norm, title_norm, location_norm, first_seen_at, last_seen_at, "
+                "last_job_id, seen_job_ids_json, repost_count) VALUES %s "
+                "ON CONFLICT(fingerprint) DO UPDATE SET "
+                "first_seen_at = LEAST(job_repost_fingerprints.first_seen_at, excluded.first_seen_at), "
+                "last_seen_at = GREATEST(job_repost_fingerprints.last_seen_at, excluded.last_seen_at), "
+                "last_job_id = excluded.last_job_id, "
+                "seen_job_ids_json = excluded.seen_job_ids_json, "
+                "repost_count = excluded.repost_count",
+                upsert_rows,
+            )
+        return len(upsert_rows)
 
     if not use_savepoint:
         count = _run()

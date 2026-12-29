@@ -26,6 +26,7 @@ from src.api.seo_pages import canonical_job_url_for_fields
 from src.core.models import JobListing
 from src.core.settings import settings
 from src.extraction.llm_eligibility import (
+    GeminiAuthError,
     GeminiRateLimited,
     GeminiTransientError,
     ThinkingBudgetViolationError,
@@ -302,6 +303,7 @@ async def run_enrichment(
         "unstated": 0,
         "publish_gate_rejected": 0,
         "rate_limited": False,
+        "auth_error": False,
         "budget_exhausted": False,
         "circuit_open": False,
         "thinking_violation": False,
@@ -435,6 +437,10 @@ async def run_enrichment(
                         try:
                             result = await classify_single(client, job, model=used_model)
                             break
+                        except GeminiAuthError as exc:
+                            logger.error(f"[llm-elig] Halting enrichment on auth failure: {exc}")
+                            stats["auth_error"] = True
+                            break
                         except GeminiRateLimited:
                             logger.info(f"[llm-elig] 429 on {used_model}; rotating fallback model")
                             model_idx += 1
@@ -460,6 +466,10 @@ async def run_enrichment(
                             logger.warning(f"[llm-elig] Gemini transport error: {type(exc).__name__}")
                             break
 
+                    if stats.get("auth_error"):
+                        if res_id:
+                            await asyncio.to_thread(_release_call_budget, registry, res_id)
+                        break
                     if exhausted_all_models:
                         if res_id:
                             await asyncio.to_thread(_release_call_budget, registry, res_id)
@@ -542,6 +552,10 @@ async def run_enrichment(
                                 client, [(j_id, j_obj) for j_id, j_obj, _, _, _ in chunk], model=used_model
                             )
                             break
+                        except GeminiAuthError as exc:
+                            logger.error(f"[llm-elig] Halting enrichment on batch auth failure: {exc}")
+                            stats["auth_error"] = True
+                            break
                         except GeminiRateLimited:
                             model_idx += 1
                             if model_idx >= len(model_pool):
@@ -565,6 +579,10 @@ async def run_enrichment(
                         except httpx.HTTPError as exc:
                             logger.warning(f"[llm-elig] Gemini batch transport error: {type(exc).__name__}")
                             break
+                    if stats.get("auth_error"):
+                        if res_id:
+                            await asyncio.to_thread(_release_call_budget, registry, res_id)
+                        break
                     if exhausted_all_models:
                         if res_id:
                             await asyncio.to_thread(_release_call_budget, registry, res_id)
@@ -695,6 +713,7 @@ def main() -> None:
             runs.append(res)
             if (
                 res.get("skipped")
+                or res.get("auth_error")
                 or res.get("rate_limited")
                 or res.get("budget_exhausted")
                 or res.get("circuit_open")

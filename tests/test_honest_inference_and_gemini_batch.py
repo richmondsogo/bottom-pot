@@ -13,6 +13,7 @@ from src.core.models import JobEligibility, JobListing
 from src.core.settings import settings
 from src.extraction.eligibility_evaluator import evaluate_eligibility_for_country
 from src.extraction.llm_eligibility import (
+    GeminiAuthError,
     ThinkingBudgetViolationError,
     classify_universal_batch,
 )
@@ -226,3 +227,53 @@ def test_enricher_prioritizes_global_ats_and_persists_salary_work_model_and_cate
     assert row[2] is not None and "130000" in str(row[2])
     assert row[3] == "engineering"
     assert row[4] == "mid"
+
+
+def test_gemini_auth_error_halts_enrichment_immediately(
+    clean_pg: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "gemini_api_key", "bad-key")
+    monkeypatch.setattr(settings, "gemini_free_tier_mode", True)
+    monkeypatch.setattr(settings, "gemini_batch_size", 5)
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    board = reg.register_candidate(company_name="Acme", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+    now = datetime.now(timezone.utc)
+    jobs = [
+        JobListing(
+            id=f"gh:acme:auth:{i}",
+            provider="greenhouse",
+            ats_source="greenhouse",
+            data_source="api",
+            scraped_at=now,
+            query_used="board_monitor",
+            title=f"Software Engineer {i}",
+            company="Acme",
+            location="Remote",
+            work_model="remote",
+            description=f"Unique role {i} building distributed APIs with Python and PostgreSQL across global engineering teams. " * 3,
+            apply_url=f"https://boards.greenhouse.io/acme/jobs/auth-{i}",
+            source_url=f"https://boards.greenhouse.io/acme/jobs/auth-{i}",
+        )
+        for i in range(6)
+    ]
+    reg.upsert_monitored_jobs_batch(jobs, board_id=board.id)
+
+    calls = 0
+
+    def _auth_fail(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, json={"error": {"code": 401, "message": "API key not valid"}})
+
+    async def _run_batch() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_auth_fail)) as client:
+            with pytest.raises(GeminiAuthError):
+                await classify_universal_batch(client, [("gh:acme:auth:0", jobs[0])], model="gemini-3.5-flash-lite")
+
+    asyncio.run(_run_batch())
+    calls = 0
+    stats = asyncio.run(run_enrichment(reg, http_transport=httpx.MockTransport(_auth_fail)))
+    assert stats["auth_error"] is True
+    assert calls == 1

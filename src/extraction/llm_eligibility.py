@@ -205,6 +205,10 @@ class GeminiRateLimited(Exception):
     """Raised when the Gemini quota/rate limit (429) is exhausted so the run stops cleanly."""
 
 
+class GeminiAuthError(Exception):
+    """Raised on Gemini HTTP 401/403 auth failures so enrichment halts immediately."""
+
+
 class GeminiTransientError(Exception):
     """Raised on upstream Gemini 500/502/503/504 failures so the circuit breaker can trip."""
 
@@ -906,6 +910,8 @@ async def classify_single(
         json=body,
         timeout=45.0,
     )
+    if resp.status_code in (401, 403):
+        raise GeminiAuthError(f"Gemini authentication failed (HTTP {resp.status_code})")
     if resp.status_code == 429:
         raise GeminiRateLimited("Gemini quota/rate limit reached")
     if resp.status_code in (500, 502, 503, 504):
@@ -1025,6 +1031,8 @@ async def classify_universal_batch(
         json=body,
         timeout=60.0,
     )
+    if resp.status_code in (401, 403):
+        raise GeminiAuthError(f"Gemini authentication failed (HTTP {resp.status_code})")
     if resp.status_code == 429:
         raise GeminiRateLimited("Gemini quota/rate limit reached")
     if resp.status_code in (500, 502, 503, 504):
