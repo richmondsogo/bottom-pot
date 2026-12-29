@@ -200,6 +200,52 @@ def test_simplify_2027_feed_and_retries_transient_503(monkeypatch) -> None:
     asyncio.run(conn.fetch_jobs())
     assert calls["list"] == 2
 
+    # Regression check: Greenhouse URL uses real ATS_CLIENTS registry (never broken ATSClient import)
+    def gh_handler(request: httpx.Request) -> httpx.Response:
+        if "listings.json" in str(request.url):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "company_name": "Acme",
+                        "title": "SWE Intern",
+                        "url": "https://boards.greenhouse.io/acme/jobs/123456",
+                        "locations": ["Remote"],
+                        "date_posted": now_ts,
+                        "active": True,
+                        "is_visible": True,
+                        "sponsorship": "Other",
+                    }
+                ],
+            )
+        if "boards-api.greenhouse.io" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "id": 123456,
+                    "title": "SWE Intern",
+                    "absolute_url": "https://boards.greenhouse.io/acme/jobs/123456",
+                    "location": {"name": "Remote"},
+                    "content": "<p>Build scalable backend services and APIs in Python and PostgreSQL across global engineering teams with mentorship and testing.</p>",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        return httpx.Response(404)
+
+    gh_conn = SimplifyJobsConnector(
+        SimplifyJobsConfig(
+            source_id="simplify_internships",
+            listings_json_url=urls["simplify_internships"],
+            max_items_per_run=5,
+            hydrate_detail=True,
+        ),
+        transport=httpx.MockTransport(gh_handler),
+    )
+    gh_jobs = asyncio.run(gh_conn.fetch_jobs())
+    assert len(gh_jobs) == 1
+    assert gh_jobs[0].provider == "greenhouse"
+    assert "backend services" in (gh_jobs[0].description or "").lower()
+
 
 def test_myjobmag_footer_chrome_strip_markdown_and_idempotency() -> None:
     hydropet_raw = (
