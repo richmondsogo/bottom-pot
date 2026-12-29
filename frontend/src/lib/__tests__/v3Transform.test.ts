@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { JobListing } from '../../types';
 import { MANUAL_TRIGGERS } from '../../components/admin/AdminOverviewSection';
 import { buildQuerySignature } from '../../hooks/useSearchSession';
+import {
+  LOW_RESULTS_THRESHOLD,
+  hasNarrowingSearchCriteria,
+  shouldShowLowResultsNote,
+} from '../resultsNote';
 import { ALL_PLATFORMS, DEFAULT_POST_AGE, NIGERIAN_PLATFORM_IDS } from '../constants';
 import { evaluateEligibilityForCountry, formatApplicantStatusLabel } from '../eligibility';
 import { filterJobs } from '../filter';
@@ -346,5 +351,117 @@ describe('Bottom Pot v3 frontend transformation invariants', () => {
       url: 'https://www.myjobmag.com/jobs/ops-lead',
       label: 'Open listing',
     });
+  });
+
+  it('controls low-results note visibility and detects narrowing criteria accurately', () => {
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 1,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(true);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: LOW_RESULTS_THRESHOLD,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(true);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 0,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(false);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: LOW_RESULTS_THRESHOLD + 1,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(false);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 5,
+        hasMore: true,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(false);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 5,
+        hasMore: false,
+        isStreaming: true,
+        onlySavedJobs: false,
+        mode: 'user',
+      })
+    ).toBe(false);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 5,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: true,
+        mode: 'user',
+      })
+    ).toBe(false);
+    expect(
+      shouldShowLowResultsNote({
+        visibleCount: 5,
+        hasMore: false,
+        isStreaming: false,
+        onlySavedJobs: false,
+        mode: 'admin',
+      })
+    ).toBe(false);
+
+    const baseCriteria = {
+      keywords: '',
+      location: '',
+      workModel: 'any',
+      postAge: DEFAULT_POST_AGE,
+      selectedPlatformsCount: ALL_PLATFORMS.length,
+      feedCategory: 'all' as const,
+      tableSearch: '',
+      providerFilter: '',
+      remoteFilter: '',
+      employmentFilter: '',
+      applicantCountry: 'NG',
+      eligibilityFilter: '' as const,
+      onlySalaryListed: false,
+    };
+
+    expect(hasNarrowingSearchCriteria(baseCriteria)).toBe(false);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, keywords: 'Python' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, feedCategory: 'design' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, location: 'Lagos' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, workModel: 'remote' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, postAge: '7' })).toBe(true);
+    expect(
+      hasNarrowingSearchCriteria({
+        ...baseCriteria,
+        selectedPlatformsCount: ALL_PLATFORMS.length - 1,
+      })
+    ).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, tableSearch: 'staff' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, providerFilter: 'greenhouse' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, remoteFilter: 'remote' })).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, employmentFilter: 'contract' })).toBe(true);
+    expect(
+      hasNarrowingSearchCriteria({ ...baseCriteria, eligibilityFilter: 'eligible_or_likely' })
+    ).toBe(true);
+    expect(hasNarrowingSearchCriteria({ ...baseCriteria, onlySalaryListed: true })).toBe(true);
   });
 });

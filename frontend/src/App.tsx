@@ -645,6 +645,23 @@ export function App() {
     session.switchScreen('form');
   };
 
+  const handleBrowseAllJobs = () => {
+    resetToFreshSearchForm();
+    handleClearFilters();
+    setSortField(null);
+    setActiveRowIndex(-1);
+    void session.loadFeed({
+      category: 'all',
+      applicantCountry,
+      workModel: 'any',
+      location: '',
+      platforms: ALL_PLATFORMS.map((p) => p.id),
+      postAge: DEFAULT_POST_AGE,
+    });
+    resultsContainerRef.current?.querySelector('.table-desktop-view')?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  };
+
   const handleStartNewSearch = () => {
     resetToFreshSearchForm();
     runViewTransition(() => {
@@ -867,6 +884,7 @@ export function App() {
               handleCancelSearch: session.handleCancelSearch,
               handleEditSearch,
               handleNewSearch,
+              handleBrowseAllJobs,
               executeSearch: session.executeSearch,
               selectedPlatforms,
               setSelectedPlatforms,
