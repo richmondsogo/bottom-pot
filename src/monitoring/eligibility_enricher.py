@@ -718,7 +718,13 @@ def main() -> None:
     from src.storage.company_board_registry import CompanyBoardRegistry
 
     parser = argparse.ArgumentParser(description="Bottom Pot Universal Eligibility Enricher")
-    parser.add_argument("--max-runs", type=int, default=6, help="Sequential enrichment batches per run")
+    parser.add_argument("--max-runs", type=int, default=3, help="Sequential enrichment batches per run")
+    parser.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        default=1680.0,
+        help="Graceful wall-clock ceiling (seconds) before starting another enrichment batch",
+    )
     parser.add_argument(
         "--only-unknown",
         action="store_true",
@@ -728,12 +734,15 @@ def main() -> None:
 
     registry = CompanyBoardRegistry()
     holder_id = f"gh-enrich-{os.getpid()}-{secrets.token_hex(4)}"
-    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=600.0):
+    if not registry.acquire_lease("eligibility_enricher", holder_id, ttl_seconds=2700.0):
         print(json.dumps({"ok": True, "skipped": "lease_busy"}))
         return
     try:
+        wall_started = time.monotonic()
         runs = []
-        for _ in range(max(1, args.max_runs)):
+        for run_idx in range(max(1, args.max_runs)):
+            if run_idx > 0 and (time.monotonic() - wall_started) >= max(0.0, float(args.max_wall_seconds)):
+                break
             res = asyncio.run(
                 run_enrichment(registry, only_unknown_eligibility=bool(args.only_unknown))
             )
@@ -749,7 +758,21 @@ def main() -> None:
                 or int(res.get("llm_calls") or 0) == 0
             ):
                 break
-        print(json.dumps({"ok": True, "runs": len(runs), "summary": runs[-1] if runs else {}}, default=str))
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "runs": len(runs),
+                    "total_jobs_updated": sum(int(r.get("jobs_updated") or 0) for r in runs),
+                    "total_resolved": sum(int(r.get("resolved") or 0) for r in runs),
+                    "total_unstated": sum(int(r.get("unstated") or 0) for r in runs),
+                    "total_llm_calls": sum(int(r.get("llm_calls") or 0) for r in runs),
+                    "wall_ms": int((time.monotonic() - wall_started) * 1000),
+                    "summary": runs[-1] if runs else {},
+                },
+                default=str,
+            )
+        )
     finally:
         registry.release_lease("eligibility_enricher", holder_id)
 
