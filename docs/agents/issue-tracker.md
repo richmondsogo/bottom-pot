@@ -46,3 +46,4 @@ The GitHub MCP (available in the Antigravity environment) can be used to create,
 ## Scheduled Follow-Ups
 
 - **Expand Himalayas zero-proxy ATS resolver (3–4 zero-auth public ATS APIs):** Add Teamtailor, BambooHR, Breezy HR, and Personio probes to `resolve_company_direct_ats()` in `src/discovery/himalayas_connector.py` (with strict word-boundary organization verification, anti-collision guards, and zero `himalayas.app` proxy URL emission) to recover additional direct employer boards from Himalayas leads.
+- **Build Central / Universal Admin Hub:** Design and ship a standalone, plug-and-play operations dashboard (reusable package/adapter contract) so Bottom Pot and future projects can plug in health, cron, database, and alert telemetry in one place without hardcoding project-specific views.
