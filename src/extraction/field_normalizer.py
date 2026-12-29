@@ -391,6 +391,15 @@ _BOARD_CHROME_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _BOARD_TITLE_BAR_RE = re.compile(r"\|\s*(?:myjobmag|hotnigerianjobs)\s*$", re.IGNORECASE)
+_HNJ_TITLE_LINK_RE = re.compile(
+    r"^#{1,3}\s*\[[^\]]+\]\(https?://(?:www\.)?hotnigerianjobs\.com/[^)]+\)\s*$",
+    re.IGNORECASE,
+)
+_HNJ_POSTED_BYLINE_RE = re.compile(
+    r"^(?:\*{1,2})?posted\s+on\s+[^|\n]*?hotnigerianjobs\.com"
+    r"(?:\s*[-–—]{1,4}\s*(?:\[\(\d+\s+comments?\)\]\([^)]*\)|\(\d+\s+comments?\)))?.*$",
+    re.IGNORECASE,
+)
 _JOB_BODY_START_RE = re.compile(
     r"^(?:job\s+(?:description|summary|overview|details|title|responsibilities|requirements)|"
     r"position\s+(?:summary|overview)|about\s+(?:the\s+(?:role|job|company)|us)|"
@@ -841,19 +850,34 @@ def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) 
             return ""
         lines = lines[body_start:]
 
-    # Trim leading stray title bars and trailing footer/share/sidebar sections.
-    while lines and (not lines[0].strip() or _BOARD_TITLE_BAR_RE.search(lines[0].strip())):
+    # Trim leading stray title bars, HNJ header/byline links, and trailing footer/share/sidebar sections.
+    while lines and (
+        not lines[0].strip()
+        or _BOARD_TITLE_BAR_RE.search(lines[0].strip())
+        or _HNJ_TITLE_LINK_RE.match(lines[0].strip())
+        or _HNJ_POSTED_BYLINE_RE.match(lines[0].strip())
+    ):
         lines.pop(0)
+    if lines:
+        head_clean = [
+            ln for ln in lines[:6] if not _HNJ_POSTED_BYLINE_RE.match(ln.strip())
+        ]
+        lines = head_clean + lines[6:]
     if lines and lines[0].strip().lower().startswith("related companies hiring now"):
         return ""
     cleaned_lines: list[str] = []
     for raw_ln in lines:
         s = raw_ln.strip()
-        if cleaned_lines and _TAIL_CHROME_RE.match(s):
+        if cleaned_lines and _TAIL_CHROME_RE.match(s.strip("*_# ")):
             break
         cleaned_lines.append(raw_ln)
     result = "\n".join(cleaned_lines).strip()
     if result:
+        result = re.sub(
+            r"(?im)^\s*(?:\*{1,2})?posted\s+on\s+[^\n]*?hotnigerianjobs\.com[^\n]*\n?",
+            "",
+            result,
+        ).strip()
         result = _HIMALAYAS_INLINE_FOOTER_RE.sub("", result).rstrip()
         result = _expand_inline_star_bullets(result)
     if prov == "myjobmag" and result:

@@ -1196,3 +1196,35 @@ def test_board_adapters_never_emit_hollow_shells_and_preserve_present_ids() -> N
         }
 
     asyncio.run(_run())
+
+
+def test_strip_hotnigerianjobs_title_byline_and_bold_share_footer() -> None:
+    sample_md = (
+        "# [Credit Relationship Officer at Voedsel Capital Limited]"
+        "(https://www.hotnigerianjobs.com/hotjobs/1011863/credit-relationship-officer.html)\n\n"
+        "Posted on Mon 28th Dec, 2026 - hotnigerianjobs.com --- "
+        "[(0 comments)](https://www.hotnigerianjobs.com/hotjobs/1011863/#comments)\n\n"
+        "Voedsel Capital Limited is hiring a Credit Relationship Officer in Lagos.\n\n"
+        "**Job Title: Credit Relationship Officer**\n\n"
+        "**Location:** Lagos\n\n"
+        "Responsibilities include evaluating credit files, managing client relationships, "
+        "and growing the loan book responsibly across SME accounts.\n\n"
+        "**Method of Application**\n\n"
+        "Interested candidates should send their CV to careers@voedselcapital.ng.\n\n"
+        "**Share this job:**"
+    )
+    cleaned = strip_leaked_board_chrome(sample_md, provider="hotnigerianjobs")
+    assert "hotnigerianjobs.com" not in cleaned.lower()
+    assert "0 comments" not in cleaned.lower()
+    assert "Posted on Mon 28th" not in cleaned
+    assert "Share this job" not in cleaned
+    assert "Credit Relationship Officer in Lagos" in cleaned
+    assert "careers@voedselcapital.ng" in cleaned
+
+    plain_byline = (
+        "Posted on Mon 28th Dec, 2026 - hotnigerianjobs.com --- (0 comments)\n\n"
+        "Real job description body stays completely intact for candidates reading on Bottom Pot."
+    )
+    cleaned_plain = strip_leaked_board_chrome(plain_byline, provider="hotnigerianjobs")
+    assert "hotnigerianjobs.com" not in cleaned_plain.lower()
+    assert cleaned_plain.startswith("Real job description body")
