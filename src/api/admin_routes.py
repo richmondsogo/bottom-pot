@@ -7,6 +7,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.api.auth import verify_admin_cookie
@@ -914,7 +915,12 @@ async def admin_get_audit_log(request: Request, limit: int = Query(60, ge=1, le=
 
 
 @router.api_route("/api/cron/health-digest", methods=["GET", "POST"])
-async def cron_health_digest(request: Request):
+async def cron_health_digest(
+    request: Request,
+    min_active_jobs: int = Query(0, ge=0),
+    max_poll_stale_hours: int = Query(0, ge=0),
+    strict: bool = Query(False),
+):
     """Daily health digest & dead-man's switch (CRON_SECRET authorized)."""
     expected_secret = settings.cron_secret.strip()
     if not expected_secret:
@@ -925,5 +931,24 @@ async def cron_health_digest(request: Request):
 
     registry = _get_registry()
     summary = await call_storage_offload(registry, collect_health_summary, registry)
+    health_issues: list[str] = []
+    if not summary["healthy"]:
+        health_issues.append("base_health_failed")
+    if min_active_jobs > 0 and int(summary.get("total_active_jobs", 0)) < min_active_jobs:
+        health_issues.append(f"active_jobs_below_floor:{summary.get('total_active_jobs', 0)}<{min_active_jobs}")
+    if max_poll_stale_hours > 0 and int(summary.get("total_boards", 0)) > 0:
+        stale_h = summary.get("hours_since_last_board_poll")
+        if stale_h is None or stale_h > max_poll_stale_hours:
+            health_issues.append(f"board_monitor_stale:{stale_h}h>{max_poll_stale_hours}h")
+    if int(summary.get("leaked_chrome_count", 0)) > 25:
+        health_issues.append(f"leaked_chrome:{summary.get('leaked_chrome_count', 0)}")
+    if float(summary.get("db_usage_pct", 0.0)) >= 90.0:
+        health_issues.append(f"db_usage_high:{summary.get('db_usage_pct', 0.0)}%")
+
+    summary["health_issues"] = health_issues
+    summary["healthy"] = len(health_issues) == 0
+
     webhooks = await send_discord_or_telegram_alert(summary)
+    if strict and not summary["healthy"]:
+        return JSONResponse(status_code=503, content={"ok": False, "webhooks": webhooks, **summary})
     return {"ok": True, "webhooks": webhooks, **summary}

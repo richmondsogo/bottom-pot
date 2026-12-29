@@ -254,6 +254,9 @@ async def add_security_and_cache_headers(request: Request, call_next):
         response.headers["X-Robots-Tag"] = "noindex, follow"
     elif request.url.path in ("/admin", "/admin/index.html"):
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    elif response.status_code == 404 and "text/html" in response.headers.get("content-type", "").lower():
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     if is_vercel_app_host(extract_request_host(request)):
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
 
@@ -287,6 +290,16 @@ app.include_router(admin_ops_router)
 app.include_router(cron_and_auth_router)
 app.include_router(search_router)
 app.include_router(seo_router)
+
+
+@app.api_route(
+    "/api/{_missing_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+)
+async def _api_not_found(_missing_path: str):
+    """Ensure unknown /api/* routes return JSON 404 instead of StaticFiles 404.html."""
+    raise StarletteHTTPException(status_code=404, detail="Not Found")
+
 
 if dist_dir.is_dir():
     app.mount("/", StaticFiles(directory=dist_dir, html=True), name="frontend")

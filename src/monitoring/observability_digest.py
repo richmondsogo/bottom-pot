@@ -55,6 +55,8 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
     avg_row_bytes = 0.0
     category_counts: dict[str, int] = {}
     slug_indexer_last_run = 0.0
+    last_board_poll_at = 0.0
+    last_job_discovered_at = 0.0
     publish_gate_rejections = 0
     ghost_risk_count = 0
     open_reports_count = 0
@@ -268,6 +270,29 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
                 "SELECT MAX(created_at) FROM admin_audit_log WHERE action = 'discover_slugs'",
             )
         )
+        last_board_poll_at = float(
+            _safe_scalar(
+                conn,
+                "obs_last_board_poll",
+                "SELECT MAX(last_successful_check) FROM company_boards "
+                "WHERE monitoring_capability = 'supported' AND verification_status != 'rejected'",
+            )
+        )
+        last_job_discovered_at = float(
+            _safe_scalar(
+                conn,
+                "obs_last_job_ts",
+                "SELECT MAX(first_discovered_at) FROM monitored_jobs WHERE status = 'active'",
+            )
+        )
+
+    now_ts = time.time()
+    hours_since_last_board_poll = (
+        round((now_ts - last_board_poll_at) / 3600.0, 1) if last_board_poll_at > 0 else None
+    )
+    hours_since_last_job_discovered = (
+        round((now_ts - last_job_discovered_at) / 3600.0, 1) if last_job_discovered_at > 0 else None
+    )
 
     hydration_pct = round((hydrated_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
     work_model_filled_pct = round((work_model_filled_count / total_active) * 100.0, 1) if total_active > 0 else 0.0
@@ -305,6 +330,10 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
         "avg_row_kb": avg_row_kb,
         "category_counts": category_counts,
         "slug_indexer_last_run": slug_indexer_last_run,
+        "last_board_poll_at": last_board_poll_at,
+        "last_job_discovered_at": last_job_discovered_at,
+        "hours_since_last_board_poll": hours_since_last_board_poll,
+        "hours_since_last_job_discovered": hours_since_last_job_discovered,
         "eligibility_resolved_count": eligibility_resolved_count,
         "eligibility_unknown_count": eligibility_unknown_count,
         "eligibility_resolved_pct": eligibility_resolved_pct,
@@ -344,6 +373,14 @@ def format_digest_message(summary: dict[str, Any]) -> str:
     """Format a concise daily health digest for Discord or Telegram."""
     alarms = summary.get("zero_job_alarms") or []
     alarm_str = ", ".join(alarms) if alarms else "none"
+    stale_hours = summary.get("hours_since_last_board_poll")
+    stale_note = (
+        f"\n- Board poll staleness: {stale_hours}h since last successful poll"
+        if stale_hours is not None and stale_hours > 36
+        else ""
+    )
+    issues = summary.get("health_issues") or []
+    issues_note = f"\n- Issues: {', '.join(issues)}" if issues else ""
     return (
         f"Bottom Pot Daily Health ({'OK' if summary.get('healthy') else 'ATTENTION'})\n"
         f"- Active jobs: {summary.get('total_active_jobs', 0)} "
@@ -351,7 +388,7 @@ def format_digest_message(summary: dict[str, Any]) -> str:
         f"LLM verified {summary.get('llm_verified_count', 0)})\n"
         f"- Boards: {summary.get('total_boards', 0)} total / {summary.get('due_boards', 0)} due / "
         f"{summary.get('failing_boards_count', 0)} failing\n"
-        f"- Database storage: {summary.get('db_size_mb', 0.0)} MB / {summary.get('db_limit_mb', 1024)} MB "
+        f"- Database storage: {summary.get('db_size_mb', 0.0)} MB / {summary.get('db_limit_mb', 512)} MB "
         f"({summary.get('db_usage_pct', 0.0)}%)\n"
         f"- 0-job source alarms: {alarm_str}\n"
         f"- Gemini spend: ${summary.get('mtd_gemini_spend_usd', 0.0):.4f} / ${summary.get('month_cap_usd', 8.0):.2f} MTD "
@@ -359,6 +396,7 @@ def format_digest_message(summary: dict[str, Any]) -> str:
         f"- Publish-gate rejections: {summary.get('publish_gate_rejections', 0)} | "
         f"Open QA reports: {summary.get('open_reports_count', 0)} | "
         f"Blocked companies: {summary.get('blocked_companies_count', 0)}"
+        f"{stale_note}{issues_note}"
     )
 
 

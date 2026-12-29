@@ -238,3 +238,63 @@ def test_pg_pool_drains_multiple_dead_sockets() -> None:
     finally:
         for c in (dead1, dead2, dead3, good):
             _PG_LAST_OK.pop(id(c), None)
+
+
+def test_cron_health_digest_strict_dead_mans_switch(clean_pg: str) -> None:
+    import time
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    board = reg.register_candidate(company_name="Acme Corp", ats_provider="greenhouse", board_token="acme")
+    assert board is not None
+    # Simulate stale poll (72h ago) and only 1 active job (< 100 floor)
+    reg.record_check_success(board.id, active_job_count=1, interval_seconds=86400)
+    with reg._get_connection() as conn:
+        conn.execute(
+            "UPDATE company_boards SET last_successful_check = ? WHERE id = ?",
+            (time.time() - 72 * 3600, board.id),
+        )
+    now = datetime.now(timezone.utc)
+    reg.upsert_monitored_jobs_batch(
+        [
+            JobListing(
+                id="gh:acme:solo",
+                provider="greenhouse",
+                ats_source="greenhouse",
+                data_source="api",
+                scraped_at=now,
+                query_used="board_monitor",
+                title="Backend Engineer",
+                company="Acme Corp",
+                location="Remote",
+                work_model="remote",
+                description="Build and maintain distributed API services in Python and PostgreSQL across global teams." * 3,
+                apply_url="https://boards.greenhouse.io/acme/jobs/1",
+                source_url="https://boards.greenhouse.io/acme/jobs/1",
+            )
+        ],
+        board_id=board.id,
+    )
+
+    headers = {"Authorization": f"Bearer {settings.cron_secret}"}
+    r_fail = client.post(
+        "/api/cron/health-digest?min_active_jobs=100&max_poll_stale_hours=36&strict=1",
+        headers=headers,
+    )
+    assert r_fail.status_code == 503
+    body_fail = r_fail.json()
+    assert body_fail["ok"] is False
+    assert body_fail["healthy"] is False
+    assert any("active_jobs_below_floor" in i for i in body_fail["health_issues"])
+    assert any("board_monitor_stale" in i for i in body_fail["health_issues"])
+
+    # Refresh poll timestamp and check threshold=1 passes cleanly
+    reg.record_check_success(board.id, active_job_count=1, interval_seconds=86400)
+    r_ok = client.post(
+        "/api/cron/health-digest?min_active_jobs=1&max_poll_stale_hours=36&strict=1",
+        headers=headers,
+    )
+    assert r_ok.status_code == 200
+    body_ok = r_ok.json()
+    assert body_ok["ok"] is True
+    assert body_ok["healthy"] is True
+    assert body_ok["health_issues"] == []

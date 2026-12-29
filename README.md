@@ -31,7 +31,8 @@ Bottom Pot cuts that out:
 | **Monitored Company ATS Engines (9)** | Greenhouse, Lever, Ashby, Workable, Recruitee, SmartRecruiters, Teamtailor, Personio, Pinpoint | Polled twice daily (24h per-board interval) into a full-text Postgres index for instant search |
 | **Enterprise ATS (1)** | Workday | On-demand live discovery and page enrichment |
 | **Nigerian Job Boards (2 RSS)** | MyJobMag, HotNigerianJobs | Background RSS ingestion and detail hydration into the Postgres index via `global-feeds-sync.yml` (zero live HTML scraping during `/search`; Jobberman is currently unconfigured pending robots/terms review) |
-| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, config-driven RSS / Sitemap + JSON-LD templates | Scheduled twice-daily ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
+| **Background Global Feeds (Stage 4)** | SimplifyJobs, Stapply, Himalayas (`himalayas.app` official JSON API with spam/company guards), config-driven RSS / Sitemap + JSON-LD templates | Scheduled twice-daily ingestion via `global-feeds-sync.yml` (`src/monitoring/global_feeds_runner.py`); new external RSS/Sitemap URLs stay disabled until per-board permission review |
+| **Zero-Credit ATS Slug Discovery** | Common Crawl CDX, `crt.sh`, DB apply URLs, curated remote/Africa seeds | Weekly discovery via `slug-discovery.yml` (`src/discovery/slug_indexer.py`), bounded by the `512 MB` Neon Free Tier safety cap |
 
 See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full source catalog and lifecycle policy.
 
@@ -42,7 +43,7 @@ See [`docs/job-source-catalog.md`](docs/job-source-catalog.md) for the full sour
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS (`frontend/`)
 - **Backend:** FastAPI, Python 3.12, Server-Sent Events streaming (`src/`, `api/index.py`)
 - **Storage:** PostgreSQL (Neon in production; weighted `tsvector` + `pg_trgm` + `unaccent` GIN) via `DATABASE_URL`
-- **Deployment:** Single Vercel project serving both the SPA and FastAPI serverless API, with scheduled GitHub Actions for board polling and eligibility enrichment
+- **Deployment:** Single Vercel project serving both the SPA (including real HTTP `404` page) and FastAPI serverless API, with Vercel Crons (daily board poll + daily eligibility enrich), scheduled GitHub Actions, and optional `cron-job.org` external triggers + strict dead-man's switch
 
 For module layout and architecture decisions, see [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/README.md`](docs/adr/README.md).
 
@@ -84,7 +85,7 @@ python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
 
 ### Running Tests
 
-Backend integration tests run against real PostgreSQL (`TEST_DATABASE_URL` or `DATABASE_URL`):
+Backend integration tests run against real PostgreSQL and require explicit `TEST_DATABASE_URL` (never falling back to `.env`'s `DATABASE_URL`; remote hosts require `ALLOW_REMOTE_TEST_DB=1` and may never match `.env`'s host):
 
 ```bash
 python -m ruff check src/ tests/ scripts/
