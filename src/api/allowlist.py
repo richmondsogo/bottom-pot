@@ -39,6 +39,7 @@ USER_JOB_FIELDS: Set[str] = {
     "freshness",
     "apply_url",
     "listing_url",
+    "canonical_path",
     "ats_source",
     "field_evidence",
     "eligibility",

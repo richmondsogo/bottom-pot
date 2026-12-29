@@ -386,11 +386,252 @@ _JOB_BODY_START_RE = re.compile(
     re.IGNORECASE,
 )
 _TAIL_CHROME_RE = re.compile(
-    r"^(?:share\s+this\s+job|similar\s+jobs|related\s+jobs|related\s+companies\s+hiring\s+now|"
-    r"subscribe\s+to\s+job\s+alerts|follow\s+us|all\s+rights\s+reserved|copyright\s*©|"
-    r"report\s+this\s+job|method\s+of\s+application\s*->\s*hotnigerianjobs|popular\s+jobs)\b",
+    r"^(?:share\s+this\s+job\b|similar\s+jobs\b|related\s+jobs\b|related\s+companies\s+hiring\s+now\b|"
+    r"subscribe\s+to\s+job\s+alerts\b|follow\s+us\b|all\s+rights\s+reserved\b|copyright\s*©|"
+    r"report\s+this\s+job\b|method\s+of\s+application\s*->\s*hotnigerianjobs\b|popular\s+jobs\b|"
+    r"build\s+your\s+cv\s+for\s+free\.?$|download\s+in\s+different\s+templates\.?$|"
+    r"get\s+new\s+.+\s+jobs\s+on\s+telegram\b|new\s+jobs\s+like\s+this,?\s*as\s+they\s+are\s+posted|"
+    r"send\s+your\s+application$|your\s+current\s+location$|back\s+to\s+home$|"
+    r"find\s+your\s+dream\s+job!?$|signup\s+and\s+complete\s+your\s+profile\b|"
+    r"report\s+job$)",
     re.IGNORECASE,
 )
+
+_MJM_INLINE_DROP_RE = re.compile(
+    r"^(?:view\s+all\s+jobs\s+at\b.*|go\s+to\s+method\s+of\s+application\s*[»>]?|"
+    r"apply\s+now|save|share|report\s+job)$",
+    re.IGNORECASE,
+)
+_MJM_META_LABELS: dict[str, str] = {
+    "job type": "Job Type",
+    "qualification": "Qualification",
+    "experience": "Experience",
+    "location": "Location",
+    "city": "City",
+    "job field": "Job Field",
+    "salary range": "Salary Range",
+    "application closing date": "Application Closing Date",
+    "slot": "Slot",
+    "slots": "Slots",
+}
+_MJM_SECTION_HEADINGS: dict[str, tuple[str, bool]] = {
+    # canonical heading -> (display heading, is_bullet_list_section)
+    "job description": ("Job Description", False),
+    "job summary": ("Job Summary", False),
+    "about the role": ("About the Role", False),
+    "key responsibilities": ("Key Responsibilities", True),
+    "responsibilities": ("Responsibilities", True),
+    "duties": ("Duties", True),
+    "requirements": ("Requirements", True),
+    "qualifications": ("Qualifications", True),
+    "skills & competencies": ("Skills & Competencies", True),
+    "skills and competencies": ("Skills & Competencies", True),
+    "specialisations needed in this field": ("Specialisations", False),
+    "specializations needed in this field": ("Specializations", False),
+    "benefits": ("Benefits", True),
+    "what we offer": ("What We Offer", True),
+    "method of application": ("Method of Application", False),
+    "how to apply": ("How to Apply", False),
+}
+_MJM_LEAD_COLON_RE = re.compile(r"^([A-Z][^:\n]{2,48}):\s+(.+)$")
+_MJM_PROSE_LINK_TAIL_RE = re.compile(
+    r"\b(?:to|at|of|a|an|the|for|with|on|via|by|in|and|or|go\s+to|visit|email)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_mjm_label(raw: str) -> str:
+    return re.sub(r"\s+", " ", raw.strip().rstrip(":").lower())
+
+
+def _is_mjm_meta_or_heading(line: str) -> bool:
+    s = line.strip()
+    if s.startswith("### ") or s.startswith("- **"):
+        return True
+    key = _normalize_mjm_label(s)
+    return key in _MJM_META_LABELS or key in _MJM_SECTION_HEADINGS
+
+
+def format_myjobmag_markdown(text: str | None) -> str:
+    """Deterministically format MyJobMag text into clean, idempotent Markdown.
+
+    Collapses stacked metadata labels, removes blank labels and inline nav links,
+    promotes recurring section headings to ``###``, bullets list sections, and
+    re-joins broken inline wraps in prose/application paragraphs.
+    """
+    if not text:
+        return ""
+
+    raw_lines = [ln.strip() for ln in text.splitlines()]
+    # Strip trailing blank lines and inline nav noise up front.
+    lines: list[str] = []
+    for ln in raw_lines:
+        if ln and _MJM_INLINE_DROP_RE.match(ln):
+            continue
+        lines.append(ln)
+
+    # Drop leading Contents / Open Jobs TOC block ONLY if real role details follow later.
+    toc_start = -1
+    for i, ln in enumerate(lines[:30]):
+        if ln.lower() == "contents":
+            toc_start = i
+            break
+    if toc_start >= 0:
+        toc_end = -1
+        for j in range(toc_start + 1, len(lines)):
+            key = _normalize_mjm_label(lines[j])
+            if key in _MJM_META_LABELS or (
+                key in _MJM_SECTION_HEADINGS and key != "method of application"
+            ):
+                # Keep one preceding role title line if present (e.g., "Associate Professor - CS").
+                toc_end = j - 1 if (j - 1 > toc_start and lines[j - 1]) else j
+                break
+        if toc_end > toc_start:
+            lines = lines[:toc_start] + lines[toc_end:]
+
+    out: list[str] = []
+    in_list_section = False
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        ln = lines[i]
+        if not ln:
+            if out and out[-1] != "":
+                out.append("")
+            i += 1
+            continue
+
+        # Already formatted Markdown heading (idempotency guard).
+        if ln.startswith("### "):
+            heading_key = _normalize_mjm_label(ln[4:])
+            info = _MJM_SECTION_HEADINGS.get(heading_key)
+            if out and out[-1] != "":
+                out.append("")
+            out.append(f"### {info[0]}" if info else ln)
+            out.append("")
+            in_list_section = bool(info[1]) if info else False
+            i += 1
+            continue
+
+        # Already formatted Markdown bullet (idempotency guard).
+        if re.match(r"^(?:[-*]\s+|\d+\.\s+)", ln):
+            out.append(ln)
+            i += 1
+            continue
+
+        norm_key = _normalize_mjm_label(ln)
+
+        # Repeating metadata label/value pairs (skip blank labels).
+        if norm_key in _MJM_META_LABELS and not ln.startswith("**"):
+            display_label = _MJM_META_LABELS[norm_key]
+            # If the label line already has an inline value like "Location: Lagos", handle it cleanly.
+            if ":" in ln:
+                after_colon = ln.split(":", 1)[1].strip()
+                if after_colon:
+                    out.append(f"- **{display_label}:** {after_colon}")
+                    i += 1
+                    continue
+            # Look ahead to next non-empty line for the value.
+            j = i + 1
+            while j < n and not lines[j]:
+                j += 1
+            if j >= n or _is_mjm_meta_or_heading(lines[j]):
+                # Empty label (e.g. "Qualification" followed directly by "Experience") -> drop cleanly.
+                i = j
+                continue
+            parts = [lines[j]]
+            k = j + 1
+            while k < n and lines[k] == ",":
+                m = k + 1
+                while m < n and not lines[m]:
+                    m += 1
+                if m < n and not _is_mjm_meta_or_heading(lines[m]):
+                    parts.append(lines[m])
+                    k = m + 1
+                else:
+                    k += 1
+                    break
+            out.append(f"- **{display_label}:** {', '.join(parts)}")
+            in_list_section = False
+            i = k
+            continue
+
+        # Recurring MyJobMag section headings.
+        if norm_key in _MJM_SECTION_HEADINGS:
+            display_heading, is_list = _MJM_SECTION_HEADINGS[norm_key]
+            if out and out[-1] != "":
+                out.append("")
+            out.append(f"### {display_heading}")
+            out.append("")
+            in_list_section = is_list
+            i += 1
+            continue
+
+        # Inside list sections, turn plain requirement/responsibility lines into Markdown bullets.
+        if in_list_section and len(ln) <= 360:
+            # Skip sub-role titles like "Driver" right before a metadata block
+            look = i + 1
+            while look < n and not lines[look]:
+                look += 1
+            if look < n and _normalize_mjm_label(lines[look]) in _MJM_META_LABELS:
+                in_list_section = False
+                if out and out[-1] != "":
+                    out.append("")
+                out.append(f"### {ln}")
+                out.append("")
+                i += 1
+                continue
+            lead_m = _MJM_LEAD_COLON_RE.match(ln)
+            if lead_m and not lead_m.group(1).lower().startswith(("http", "https", "mailto")):
+                out.append(f"- **{lead_m.group(1).strip()}:** {lead_m.group(2).strip()}")
+            else:
+                out.append(f"- {ln}")
+            i += 1
+            continue
+
+        # In prose / application sections, re-join lines split mid-sentence by inline <strong>/<a> tags.
+        if (
+            out
+            and out[-1]
+            and not out[-1].startswith(("#", "-", "*", "1.", "2.", "3."))
+            and not out[-1].endswith((".", "!", "?", ":", "»"))
+            and (
+                ln[:1].islower()
+                or "@" in ln.split()[0]
+                or ln.lower().startswith(("http://", "https://", "www."))
+                or _MJM_PROSE_LINK_TAIL_RE.search(out[-1])
+            )
+        ):
+            out[-1] = f"{out[-1]} {ln}"
+        else:
+            # Promote standalone role sub-headers appearing directly before a metadata stack.
+            look = i + 1
+            while look < n and not lines[look]:
+                look += 1
+            if (
+                len(ln) <= 90
+                and look < n
+                and _normalize_mjm_label(lines[look]) in _MJM_META_LABELS
+                and not ln.endswith((".", "!", "?"))
+            ):
+                if out and out[-1] != "":
+                    out.append("")
+                out.append(f"### {ln}")
+                out.append("")
+            else:
+                out.append(ln)
+        i += 1
+
+    # Collapse duplicate blank lines and trim.
+    compact: list[str] = []
+    for ln in out:
+        if ln == "" and (not compact or compact[-1] == ""):
+            continue
+        compact.append(ln)
+    while compact and compact[-1] == "":
+        compact.pop()
+    return "\n".join(compact).strip()
 
 GENERIC_JUNK_TITLES: frozenset[str] = frozenset(
     {
@@ -538,6 +779,8 @@ def strip_leaked_board_chrome(text: str | None, *, provider: str | None = None) 
             break
         cleaned_lines.append(raw_ln)
     result = "\n".join(cleaned_lines).strip()
+    if prov == "myjobmag" and result:
+        result = format_myjobmag_markdown(result)
     # Guard against residual HNJ course/role menu dumps.
     if prov == "hotnigerianjobs" and result.count("\n") > 40:
         avg_line = len(result) / max(1, len(cleaned_lines))

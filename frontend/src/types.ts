@@ -145,6 +145,7 @@ export interface JobListing {
   freshness?: FreshnessTier | null;
   apply_url: string;
   source_url: string;
+  canonical_path?: string | null;
   provider: string;
   data_source: string;
   query_used?: string | null;

@@ -95,7 +95,7 @@ _CANDIDATE_SQL = (
     "OR canonical_json LIKE '%\"classification\":\"unknown\"%' "
     "OR canonical_json NOT LIKE '%\"classification\":%' THEN 0 ELSE 1 END ASC, "
     "CASE "
-    "WHEN LOWER(COALESCE(ats_provider, '')) IN ('ashby', 'greenhouse', 'lever', 'recruitee', 'pinpointhq', 'teamtailor', 'workable', 'simplifyjobs', 'himalayas') THEN 0 "
+    "WHEN LOWER(COALESCE(ats_provider, '')) IN ('ashby', 'greenhouse', 'lever', 'recruitee', 'pinpointhq', 'teamtailor', 'workable', 'simplifyjobs', 'stapply', 'himalayas') THEN 0 "
     "WHEN LOWER(COALESCE(ats_provider, '')) NOT IN ('jobberman', 'myjobmag', 'hotnigerianjobs', 'ngcareers') THEN 1 "
     "ELSE 2 "
     "END ASC, "

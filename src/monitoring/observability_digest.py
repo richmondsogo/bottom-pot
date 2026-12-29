@@ -234,7 +234,9 @@ def collect_health_summary(registry: Any) -> dict[str, Any]:
                 "obs_leaked_chrome",
                 "SELECT COUNT(*) FROM monitored_jobs WHERE status = 'active' "
                 "AND ((description ILIKE '%Login%Signup%Abia%Abuja%') "
-                "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%'))",
+                "OR (description ILIKE '%Return to Homepage%Recruiter - Dashboard%') "
+                "OR (description ILIKE '%Build your CV for free.%') "
+                "OR (description ILIKE '%Send your application%Your Name%Abia%'))",
             )
         )
         avg_row_bytes = float(

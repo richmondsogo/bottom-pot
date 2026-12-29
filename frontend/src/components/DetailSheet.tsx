@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
@@ -101,7 +102,7 @@ const markdownComponents: Components = {
   hr: () => <hr className="my-3 border-[var(--border-subtle)]" />,
 };
 
-const jobDetailCache = new Map<string, { description?: string | null; requirements?: string | null }>();
+const jobDetailCache = new Map<string, { description?: string | null; requirements?: string | null; canonical_path?: string | null }>();
 
 export const DetailSheet: React.FC<DetailSheetProps> = ({
   job,
@@ -120,6 +121,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     id: string;
     description?: string | null;
     requirements?: string | null;
+    canonical_path?: string | null;
     failed?: boolean;
   } | null>(null);
   const [detailRetryNonce, setDetailRetryNonce] = useState(0);
@@ -163,6 +165,7 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
           const entry = {
             description: data && typeof data.description === 'string' ? data.description : null,
             requirements: data && typeof data.requirements === 'string' ? data.requirements : null,
+            canonical_path: data && typeof data.canonical_path === 'string' ? data.canonical_path : null,
           };
           jobDetailCache.set(jobId, entry);
           setHydratedDetail({ id: jobId, ...entry });
@@ -257,10 +260,19 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
   };
 
   const handleCopyLink = () => {
-    const targetUrl = job.apply_url || job.source_url;
+    const sharePath =
+      job.canonical_path ||
+      (hydratedDetail?.id === job.id ? hydratedDetail.canonical_path : null) ||
+      jobDetailCache.get(job.id)?.canonical_path ||
+      null;
+    const targetUrl =
+      sharePath && typeof window !== 'undefined'
+        ? `${window.location.origin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`
+        : job.apply_url || job.source_url;
     if (targetUrl && navigator.clipboard) {
       navigator.clipboard.writeText(targetUrl);
       setCopied(true);
+      toast.success(sharePath ? 'Shareable job link copied' : 'Employer listing link copied');
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -863,8 +875,8 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
               variant="outline"
               onClick={handleCopyLink}
               className="pressable h-10 max-md:h-11 w-10 max-md:w-11 shrink-0 rounded-md border-[var(--border)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] text-[var(--ink)] transition-[background-color,border-color,transform] duration-140 ease-out cursor-pointer"
-              title="Copy listing link"
-              aria-label="Copy listing link"
+              title="Copy shareable job link"
+              aria-label="Copy shareable job link"
             >
               {copied ? (
                 <Check className="size-4 text-[var(--neon-text)]" />

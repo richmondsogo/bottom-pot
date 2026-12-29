@@ -38,7 +38,7 @@ from src.storage.registry_schema import BoardCandidateInput
 DEFAULT_SIMPLIFY_FEEDS: tuple[tuple[str, str], ...] = (
     (
         "simplify_internships",
-        "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json",
+        "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
     ),
     (
         "simplify_new_grad",
@@ -126,17 +126,27 @@ class SimplifyJobsConnector:
             client = create_ssrf_safe_async_client(**kwargs)
 
         try:
-            try:
-                status, raw_bytes, _, _ = await fetch_public_https_bytes(
-                    client,
-                    self.config.listings_json_url,
-                    timeout=20.0,
-                    max_bytes=16 * 1024 * 1024,
-                )
-            except (httpx.HTTPError, ResponseTooLargeError) as exc:
-                logger.warning(f"[simplify:{self.config.source_id}] fetch error: {type(exc).__name__}")
-                return []
-            if status >= 400:
+            status = 0
+            raw_bytes = b""
+            for attempt in range(1, 4):
+                try:
+                    status, raw_bytes, _, _ = await fetch_public_https_bytes(
+                        client,
+                        self.config.listings_json_url,
+                        timeout=20.0,
+                        max_bytes=16 * 1024 * 1024,
+                    )
+                except (httpx.HTTPError, ResponseTooLargeError) as exc:
+                    if isinstance(exc, ResponseTooLargeError) or attempt >= 3:
+                        logger.warning(f"[simplify:{self.config.source_id}] fetch error: {type(exc).__name__}")
+                        return []
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
+                if status in (502, 503, 504) and attempt < 3:
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
+                break
+            if status >= 400 or not raw_bytes:
                 logger.warning(f"[simplify:{self.config.source_id}] HTTP {status}")
                 return []
             raw_items = json.loads(raw_bytes.decode("utf-8", errors="replace"))

@@ -252,9 +252,12 @@ def inject_into_vite_shell(
     site_origin: str,
     body_html: str,
     jsonld_objects: list[dict[str, Any]] | None = None,
+    og_image_url: str | None = None,
+    og_image_alt: str | None = None,
 ) -> str:
     """Inject head metadata, JSON-LD, and semantic body HTML into Vite's built dist/index.html."""
-    og_image = f"{site_origin.rstrip('/')}{OG_IMAGE_PATH}"
+    og_image = og_image_url or f"{site_origin.rstrip('/')}{OG_IMAGE_PATH}"
+    img_alt = og_image_alt or title
     head_lines = [
         ROUTE_META_START,
         f'    <meta name="description" content="{html.escape(description, quote=True)}" />',
@@ -266,10 +269,15 @@ def inject_into_vite_shell(
         f'    <meta property="og:description" content="{html.escape(description, quote=True)}" />',
         f'    <meta property="og:url" content="{html.escape(canonical_url, quote=True)}" />',
         f'    <meta property="og:image" content="{html.escape(og_image, quote=True)}" />',
+        '    <meta property="og:image:width" content="1200" />',
+        '    <meta property="og:image:height" content="630" />',
+        '    <meta property="og:image:type" content="image/png" />',
+        f'    <meta property="og:image:alt" content="{html.escape(img_alt, quote=True)}" />',
         '    <meta name="twitter:card" content="summary_large_image" />',
         f'    <meta name="twitter:title" content="{html.escape(title, quote=True)}" />',
         f'    <meta name="twitter:description" content="{html.escape(description, quote=True)}" />',
         f'    <meta name="twitter:image" content="{html.escape(og_image, quote=True)}" />',
+        f'    <meta name="twitter:image:alt" content="{html.escape(img_alt, quote=True)}" />',
         f"    <title>{html.escape(title)}</title>",
     ]
     for obj in jsonld_objects or []:
@@ -313,6 +321,90 @@ def inject_into_vite_shell(
     return shell
 
 
+_MD_INLINE_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_MD_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+|mailto:[^\s)]+)\)")
+
+
+def _format_inline_md_html(raw_text: str) -> str:
+    """HTML-escape first, then safely apply **bold** and https/mailto links."""
+    escaped = html.escape(raw_text, quote=True)
+
+    def _link_repl(m: re.Match[str]) -> str:
+        label = m.group(1)
+        href = html.unescape(m.group(2))
+        if not href.lower().startswith(("https://", "http://", "mailto:")):
+            return label
+        safe_href = html.escape(href, quote=True)
+        return (
+            f'<a href="{safe_href}" target="_blank" rel="noopener noreferrer" '
+            'class="underline underline-offset-2 text-[var(--ink)]">'
+            f"{label}</a>"
+        )
+
+    escaped = _MD_INLINE_LINK_RE.sub(_link_repl, escaped)
+    return _MD_INLINE_BOLD_RE.sub(r'<strong class="font-semibold text-[var(--ink)]">\1</strong>', escaped)
+
+
+def _render_safe_markdown_html(raw: str | None) -> str:
+    """Render sanitized Markdown descriptions into clean Tailwind semantic HTML."""
+    cleaned = sanitize_untrusted_html(raw)
+    if not cleaned:
+        return ""
+    blocks: list[str] = []
+    list_kind: str | None = None
+    list_items: list[str] = []
+
+    def _flush_list() -> None:
+        nonlocal list_kind, list_items
+        if not list_kind or not list_items:
+            return
+        tag = list_kind
+        cls = "list-disc" if tag == "ul" else "list-decimal"
+        blocks.append(
+            f'<{tag} class="{cls} pl-5 mb-4 space-y-1.5 text-[15px] text-[var(--ink-muted)] leading-[1.68]">'
+            + "".join(f"<li>{item}</li>" for item in list_items)
+            + f"</{tag}>"
+        )
+        list_kind = None
+        list_items = []
+
+    for raw_ln in cleaned.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            _flush_list()
+            continue
+        if re.match(r"^#{1,4}\s+", ln):
+            _flush_list()
+            heading_text = re.sub(r"^#{1,4}\s+", "", ln)
+            blocks.append(
+                f'<h3 class="mt-6 mb-2 text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--ink)]">'
+                f"{_format_inline_md_html(heading_text)}</h3>"
+            )
+            continue
+        ul_m = re.match(r"^[-*]\s+(.+)$", ln)
+        if ul_m:
+            if list_kind != "ul":
+                _flush_list()
+                list_kind = "ul"
+            list_items.append(_format_inline_md_html(ul_m.group(1)))
+            continue
+        ol_m = re.match(r"^\d+\.\s+(.+)$", ln)
+        if ol_m:
+            if list_kind != "ol":
+                _flush_list()
+                list_kind = "ol"
+            list_items.append(_format_inline_md_html(ol_m.group(1)))
+            continue
+        _flush_list()
+        blocks.append(
+            f'<p class="mb-3.5 text-[15px] text-[var(--ink-muted)] leading-[1.72]">'
+            f"{_format_inline_md_html(ln)}</p>"
+        )
+
+    _flush_list()
+    return "".join(blocks)
+
+
 def render_leaf_job_html(
     job: JobListing,
     *,
@@ -323,27 +415,40 @@ def render_leaf_job_html(
     ghost_signals: dict[str, Any] | None = None,
 ) -> str:
     origin = site_origin.rstrip("/")
+    short_id = job_short_id(job.id)
     canonical_url = f"{origin}{build_leaf_job_path(job)}"
     snapshot = build_fact_snapshot_line(job)
+    wm_snapshot = _format_work_model_snapshot(job)
+    sal_display = _format_salary_display(job)
+    visa_display = _format_visa_snapshot(job)
+    verified_label = _verified_date_label(job)
     badges = list((ghost_signals or {}).get("badges") or [])
     if badges:
         snapshot = f"{snapshot} | Activity: {', '.join(badges)}"
+
     title = f"{job.title} at {job.company} · Bottom Pot"
-    description = f"{job.title} at {job.company}. {snapshot}"
+    desc_parts = [f"{job.title} at {job.company}.", wm_snapshot]
+    if sal_display != "Not stated":
+        desc_parts.append(sal_display)
+    desc_parts.append("Verified direct employer listing on Bottom Pot.")
+    description = " · ".join(desc_parts)
     robots = "noindex, follow" if is_expired else "index, follow"
+    og_image_url = f"{origin}{OG_IMAGE_PATH}" if is_expired else f"{origin}/api/og/job/{short_id}.png"
+    og_image_alt = f"{job.title} at {job.company} ({wm_snapshot})"
 
     closed_html = ""
     if is_expired:
         sim_items = "".join(
-            f'<li data-similar-role="true"><a href="{html.escape(origin + build_leaf_job_path(sim))}">'
-            f"{html.escape(sim.title)} — {html.escape(sim.company)}</a></li>"
+            f'<li data-similar-role="true"><a class="underline underline-offset-2" href="{html.escape(origin + build_leaf_job_path(sim))}">'
+            f"{html.escape(sim.title)} at {html.escape(sim.company)}</a></li>"
             for sim in (similar_jobs or [])[:5]
         )
         closed_html = (
-            '<section data-position-closed="true" role="status">'
-            "<h2>Position Closed</h2>"
-            "<p>This role is no longer accepting applications. Here are similar live roles:</p>"
-            f"<ul>{sim_items}</ul>"
+            '<section data-position-closed="true" role="status" '
+            'class="mb-6 rounded-[6px] border border-[var(--border)] bg-[var(--surface-hover)] p-4">'
+            '<h2 class="text-[15px] font-semibold text-[var(--ink)]">Position Closed</h2>'
+            '<p class="mt-1 text-[14px] text-[var(--ink-muted)]">This role is no longer accepting applications. Here are similar live roles:</p>'
+            f'<ul class="mt-2 list-disc pl-5 text-[14px] space-y-1">{sim_items}</ul>'
             "</section>"
         )
 
@@ -353,30 +458,37 @@ def render_leaf_job_html(
     apply_block = (
         ""
         if (is_expired or not safe_apply_url)
-        else f'<p><a href="{html.escape(safe_apply_url, quote=True)}" rel="noopener noreferrer">Apply directly at {html.escape(job.company)}</a></p>'
+        else (
+            '<div class="mt-6 mb-8 flex flex-wrap items-center gap-3">'
+            f'<a href="{html.escape(safe_apply_url, quote=True)}" rel="noopener noreferrer" '
+            'class="inline-flex items-center justify-center rounded-[6px] bg-[var(--accent)] px-5 py-2.5 text-[14px] font-semibold text-[var(--accent-foreground)] hover:opacity-90">'
+            f"Apply directly at {html.escape(job.company)}</a>"
+            '<a href="/app" class="inline-flex items-center justify-center rounded-[6px] border border-[var(--border)] px-4 py-2.5 text-[14px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]">'
+            "Browse more jobs</a>"
+            "</div>"
+        )
     )
-    clean_desc = sanitize_untrusted_html(job.description or "")
-    desc_paras = "".join(
-        f"<p>{html.escape(line.strip())}</p>"
-        for line in clean_desc.splitlines()
-        if line.strip()
+    meta_chips = [wm_snapshot]
+    if sal_display != "Not stated":
+        meta_chips.append(sal_display)
+    if visa_display != "Unstated":
+        meta_chips.append(f"Visa: {visa_display}")
+    meta_chips.append(f"Verified {verified_label}")
+    chips_html = "".join(
+        '<span class="inline-flex items-center rounded-[4px] border border-[var(--border)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--ink-muted)]">'
+        f"{html.escape(chip)}</span>"
+        for chip in meta_chips
     )
+    desc_html = _render_safe_markdown_html(job.description)
     body_html = (
         "<main>"
         f"{closed_html}"
         "<article>"
-        f"<h1>{html.escape(job.title)}</h1>"
-        f"<p><strong>{html.escape(job.company)}</strong></p>"
-        f'<section data-geo-snapshot="true" aria-label="Fact Snapshot"><p>{html.escape(snapshot)}</p></section>'
-        "<table><tbody>"
-        f"<tr><th>Company</th><td>{html.escape(job.company)}</td></tr>"
-        f"<tr><th>Work Model</th><td>{html.escape(_format_work_model_snapshot(job))}</td></tr>"
-        f"<tr><th>Visa Sponsorship</th><td>{html.escape(_format_visa_snapshot(job))}</td></tr>"
-        f"<tr><th>Salary</th><td>{html.escape(_format_salary_display(job))}</td></tr>"
-        f"<tr><th>Verified</th><td>{html.escape(_verified_date_label(job))}</td></tr>"
-        "</tbody></table>"
+        f'<p class="text-[14px] font-medium text-[var(--ink-muted)]">{html.escape(job.company)}</p>'
+        f'<h1 class="mt-1 text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] leading-[1.15] text-[var(--ink)]">{html.escape(job.title)}</h1>'
+        f'<div data-geo-snapshot="true" aria-label="Fact Snapshot" class="mt-4 flex flex-wrap gap-2">{chips_html}</div>'
         f"{apply_block}"
-        f"<section><h2>Job Description</h2>{desc_paras}</section>"
+        f'<section class="border-t border-[var(--border-subtle)] pt-6"><h2 class="sr-only">Job Description</h2>{desc_html}</section>'
         "</article>"
         "</main>"
     )
@@ -391,6 +503,8 @@ def render_leaf_job_html(
         site_origin=origin,
         body_html=body_html,
         jsonld_objects=[jsonld] if jsonld else [],
+        og_image_url=og_image_url,
+        og_image_alt=og_image_alt,
     )
 
 

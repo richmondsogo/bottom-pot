@@ -14,7 +14,7 @@ from typing import Any
 
 from loguru import logger
 
-from src.api.seo_pages import slugify
+from src.api.seo_pages import build_leaf_job_path, slugify
 from src.core.countries import normalize_country_code
 from src.core.exceptions import SafetyError
 from src.core.models import JobListing
@@ -162,6 +162,7 @@ def _serialize_feed_card(
 ) -> dict[str, Any]:
     usd_min, usd_max = normalize_salary_usd_annual(job.salary, rates=fx_rates)
     dumped = job.model_dump(mode="json", include=set(_CARD_FIELDS), exclude_none=True)
+    dumped["canonical_path"] = build_leaf_job_path(job)
     if job.work_model_source == "location_inferred":
         dumped["work_model_inferred"] = True
     if not dumped.get("category") or not dumped.get("seniority"):

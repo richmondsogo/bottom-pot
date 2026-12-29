@@ -255,10 +255,15 @@ export function renderRouteMetadataTags(route: AppRoute, siteOrigin: string): st
 
   lines.push(
     `    <meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />`,
+    '    <meta property="og:image:width" content="1200" />',
+    '    <meta property="og:image:height" content="630" />',
+    '    <meta property="og:image:type" content="image/png" />',
+    `    <meta property="og:image:alt" content="${escapeHtmlAttr(entry.title)}" />`,
     '    <meta name="twitter:card" content="summary_large_image" />',
     `    <meta name="twitter:title" content="${escapeHtmlAttr(entry.title)}" />`,
     `    <meta name="twitter:description" content="${escapeHtmlAttr(entry.description)}" />`,
     `    <meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />`,
+    `    <meta name="twitter:image:alt" content="${escapeHtmlAttr(entry.title)}" />`,
     `    <title>${escapeHtmlText(entry.title)}</title>`
   );
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
@@ -17,6 +18,7 @@ from src.api.crawler_seo import (
     render_llms_txt,
     resolve_site_origin,
 )
+from src.api.og_image import render_job_og_png
 from src.api.rate_limit import limiter
 from src.api.seo_pages import (
     MIN_HUB_INDEXABLE_JOBS,
@@ -223,6 +225,37 @@ async def serve_jobs_sitemap_shard(request: Request, page: int):
         content=xml,
         media_type="application/xml; charset=utf-8",
         headers={"Cache-Control": "public, max-age=300, s-maxage=3600"},
+    )
+
+
+@router.get("/api/og/job/{short_id}.png")
+@limiter.limit("120/minute")
+async def serve_job_og_image(request: Request, short_id: str):
+    """Render a cacheable 1200x630 Open Graph PNG card for a shared job link."""
+    job, db_status = await call_storage_offload(
+        company_board_registry, resolve_job_by_short_id, company_board_registry, short_id
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if db_status == "blocked" or await call_storage_offload(
+        company_board_registry, check_company_blocked, job.company_slug, job.company
+    ):
+        raise HTTPException(status_code=410, detail="Listing removed at employer request")
+    if db_status in ("flagged_review", "flagged_confirmed", "rejected"):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    origin = resolve_site_origin(request)
+    site_host = urlsplit(origin).netloc or "bottom-pot-puce.vercel.app"
+    import asyncio
+
+    png_bytes = await asyncio.to_thread(render_job_og_png, job, site_host=site_host)
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+            "X-Robots-Tag": "noindex",
+        },
     )
 
 
