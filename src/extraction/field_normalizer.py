@@ -399,8 +399,31 @@ _TAIL_CHROME_RE = re.compile(
 
 _MJM_INLINE_DROP_RE = re.compile(
     r"^(?:view\s+all\s+jobs\s+at\b.*|go\s+to\s+method\s+of\s+application\s*[»>]?|"
+    r"(?:[-*]\s+)?register\s+for\s+our\s+free\s+webinar\b.*|"
     r"apply\s+now|save|share|report\s+job)$",
     re.IGNORECASE,
+)
+_MJM_WEBINAR_PROMO_RE = re.compile(
+    r"(?:^|\n)\s*(?:[-*]\s+)?register\s+for\s+our\s+free\s+webinar\b[^.\n]*\.(?:\s+|$)",
+    re.IGNORECASE,
+)
+_MJM_INLINE_VIEW_ALL_RE = re.compile(
+    r"\s*\[view\s+all\s+jobs\s+at\b[^\]]*\]\([^)]*\)\s*",
+    re.IGNORECASE,
+)
+_MJM_INLINE_CV_RE = re.compile(
+    r"\s*\*{0,2}build\s+your\s+cv\s+for\s+free\.?\*{0,2}.*$",
+    re.IGNORECASE,
+)
+_MJM_REL_LINK_RE = re.compile(r"\[([^\]]+)\]\(/[^\s)]+\)")
+_MJM_INLINE_META_RE = re.compile(
+    r"(?:^|\n|\s+)-\s+(Job Type|Qualification|Experience|Location|City|Job Field|Salary Range|Application Closing Date|Slots?)\s+",
+    re.IGNORECASE,
+)
+_MJM_INLINE_HEADING_RE = re.compile(r"\s+(#{2,3})\s+")
+_MJM_HEADING_VALUE_SPLIT_RE = re.compile(
+    r"^(#{2,3}\s+(?:\*{2}[^*\n]+\*{2}|[^\n]+?))\s+(?=(?:Job Type|Qualification|Experience|Location|City|Job Field|Salary Range|Application Closing Date|Slots?|Interested and qualified)\b)",
+    re.IGNORECASE | re.MULTILINE,
 )
 _MJM_META_LABELS: dict[str, str] = {
     "job type": "Job Type",
@@ -466,11 +489,32 @@ def format_myjobmag_markdown(text: str | None) -> str:
     if not text:
         return ""
 
-    raw_lines = [ln.strip() for ln in text.splitlines()]
-    # Strip trailing blank lines and inline nav noise up front.
+    pre = _MJM_WEBINAR_PROMO_RE.sub("\n", text)
+    pre = _MJM_INLINE_VIEW_ALL_RE.sub("\n", pre)
+    if "](/" in pre:
+        pre = _MJM_REL_LINK_RE.sub(r"\1", pre)
+        pre = pre.replace(" , ", ", ")
+        pre = _MJM_INLINE_HEADING_RE.sub(r"\n\n\1 ", pre)
+        pre = _MJM_INLINE_META_RE.sub(r"\n\1\n", pre)
+        pre = _MJM_HEADING_VALUE_SPLIT_RE.sub(r"\1\n", pre)
+        pre = re.sub(
+            r"^(#{2,3})\s+\*{2}([^*\n]+?)\*{2}\s+(.+)$",
+            r"\1 \2\n\n\3",
+            pre,
+            flags=re.MULTILINE,
+        )
+
+    raw_lines = [ln.strip() for ln in pre.splitlines()]
+    # Strip trailing blank lines and inline nav/promo noise up front.
     lines: list[str] = []
     for ln in raw_lines:
-        if ln and _MJM_INLINE_DROP_RE.match(ln):
+        if not ln:
+            lines.append("")
+            continue
+        if _MJM_INLINE_DROP_RE.match(ln):
+            continue
+        ln = _MJM_INLINE_CV_RE.sub("", ln).strip()
+        if not ln:
             continue
         lines.append(ln)
 
@@ -507,12 +551,14 @@ def format_myjobmag_markdown(text: str | None) -> str:
             continue
 
         # Already formatted Markdown heading (idempotency guard).
-        if ln.startswith("### "):
-            heading_key = _normalize_mjm_label(ln[4:])
+        if ln.startswith(("### ", "## ")):
+            heading_raw = re.sub(r"^#{2,3}\s+", "", ln).strip()
+            heading_raw = re.sub(r"^\*{2}(.+?)\*{2}$", r"\1", heading_raw).strip()
+            heading_key = _normalize_mjm_label(heading_raw)
             info = _MJM_SECTION_HEADINGS.get(heading_key)
             if out and out[-1] != "":
                 out.append("")
-            out.append(f"### {info[0]}" if info else ln)
+            out.append(f"### {info[0]}" if info else f"### {heading_raw}")
             out.append("")
             in_list_section = bool(info[1]) if info else False
             i += 1

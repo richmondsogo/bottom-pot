@@ -427,7 +427,7 @@ def render_leaf_job_html(
         snapshot = f"{snapshot} | Activity: {', '.join(badges)}"
 
     title = f"{job.title} at {job.company} · Bottom Pot"
-    desc_parts = [f"{job.title} at {job.company}.", wm_snapshot]
+    desc_parts = [f"{job.title} at {job.company}", wm_snapshot]
     if sal_display != "Not stated":
         desc_parts.append(sal_display)
     desc_parts.append("Verified direct employer listing on Bottom Pot.")
