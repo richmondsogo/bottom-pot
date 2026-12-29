@@ -210,6 +210,9 @@ export const CountryCombobox: React.FC<CountryComboboxProps> = ({
         </PopoverContent>
       </Popover>
 
+      <label htmlFor={`${idPrefix}-select`} className="sr-only">
+        Where can you work from?
+      </label>
       <select
         id={`${idPrefix}-select`}
         name="applicantCountry"
