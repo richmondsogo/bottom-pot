@@ -280,10 +280,13 @@ def test_acquire_lease_fails_loud_on_db_error_and_cron_returns_503(
 def test_egress_safe_cron_schedules_and_board_interval() -> None:
     assert settings.monitoring_board_interval_seconds >= 43200
     root = Path(__file__).resolve().parents[1]
-    for wf_name in ("board-monitor.yml", "global-feeds-sync.yml", "eligibility-enrich.yml"):
+    for wf_name in ("board-monitor.yml", "global-feeds-sync.yml"):
         text = (root / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
         assert "*/12" in text, f"{wf_name} should run twice daily (*/12)"
         assert "*/3" not in text and "*/4" not in text, f"{wf_name} must not poll every 3h/4h"
+    enrich_text = (root / ".github" / "workflows" / "eligibility-enrich.yml").read_text(encoding="utf-8")
+    assert "*/6" in enrich_text, "eligibility-enrich.yml should run every 6h (*/6) to drain free-tier backlogs"
+    assert "*/3" not in enrich_text and "*/4" not in enrich_text, "eligibility-enrich.yml must not poll every 3h/4h"
 
 
 def test_health_summary_reports_db_size_eligibility_and_ignores_unpolled_zero_job_alarms(

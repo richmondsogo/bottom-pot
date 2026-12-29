@@ -232,6 +232,8 @@ class LeverBoardAdapter:
                         listing.company_logo_url = resolved_logo.url
                         listing.company_logo_source = resolved_logo.source
                         listing.company_logo_verified = True
+                    if len((listing.description or "").strip()) < 120:
+                        continue
                     listings.append(listing)
 
                 return BoardCheckResult(

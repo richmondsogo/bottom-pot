@@ -419,9 +419,14 @@ async def hydrate_workable_board_jobs(
         new_state: MonitoredJobDetailState,
     ) -> None:
         if cached is not None:
-            listings.append(cached[0])
-            if detail_states_out is not None:
-                detail_states_out[jid] = new_state
+            if not is_board_monitor or len((cached[0].description or "").strip()) >= 120:
+                listings.append(cached[0])
+                if detail_states_out is not None:
+                    detail_states_out[jid] = new_state
+            return
+        if is_board_monitor:
+            # Never persist 0-char widget_fallback hollow shells into monitored_jobs;
+            # present_job_ids_out keeps existing board tracking intact until next poll slice.
             return
         raw_widget = workable_widget_job_to_raw(
             sc_item,
@@ -492,6 +497,8 @@ async def hydrate_workable_board_jobs(
                         logo_source=logo_source,
                         logo_verified=logo_verified,
                     )
+                    if is_board_monitor and len((listing.description or "").strip()) < 120:
+                        continue
                     listings.append(listing)
                     refreshed_job_ids.add(listing.id)
                     if detail_states_out is not None:
@@ -537,15 +544,16 @@ async def hydrate_workable_board_jobs(
 
         if cached_entry is not None:
             # Known unchanged job outside this poll's rotation slice or within retry backoff
-            listings.append(cached_entry[0])
-            if detail_states_out is not None:
-                detail_states_out[job_id] = preserve_cached_detail_state(
-                    prev_state,
-                    prev_hydrated_at,
-                    cached_entry,
-                    now,
-                    widget_location_signature=loc_sig,
-                )
+            if not is_board_monitor or len((cached_entry[0].description or "").strip()) >= 120:
+                listings.append(cached_entry[0])
+                if detail_states_out is not None:
+                    detail_states_out[job_id] = preserve_cached_detail_state(
+                        prev_state,
+                        prev_hydrated_at,
+                        cached_entry,
+                        now,
+                        widget_location_signature=loc_sig,
+                    )
             continue
 
         # Bounded widget fallback (e.g. direct router cap overflow) — never mark detail-refreshed
@@ -745,9 +753,7 @@ class WorkableBoardAdapter:
                     )
 
                 detail_states_out: dict[str, MonitoredJobDetailState] = {}
-                present_job_ids_out: set[str] | None = (
-                    set() if (known_summaries and not known_monitored) else None
-                )
+                present_job_ids_out: set[str] = set()
                 listings, refreshed_job_ids = await hydrate_workable_board_jobs(
                     board.board_token,
                     raw_jobs,
