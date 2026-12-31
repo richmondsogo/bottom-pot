@@ -6,6 +6,8 @@ import {
   type BoardTabCounts,
   type CompanyRow,
   type FxRateRow,
+  type GrowthDashboardData,
+  type GrowthWindowDays,
   type HealthSummary,
   type ReportRow,
   type RuntimeConfig,
@@ -187,4 +189,41 @@ export async function fetchAdminCoreData(
     fxRates: fxJson ? (fxJson.rates ?? []) : null,
     audit: audJson ? (audJson.entries ?? []) : null,
   };
+}
+
+export interface AdminGrowthFetchResult {
+  unauthorized: boolean;
+  data: GrowthDashboardData | null;
+  errorMessage: string | null;
+}
+
+export async function fetchAdminGrowthData(
+  days: GrowthWindowDays = 30,
+  fetchImpl: typeof fetch = fetch
+): Promise<AdminGrowthFetchResult> {
+  const res = await fetchImpl(apiUrl(`/api/admin/growth?days=${days}`), {
+    credentials: 'include',
+  });
+  if (res.status === 401) {
+    return { unauthorized: true, data: null, errorMessage: null };
+  }
+  if (!res.ok) {
+    const detail = await extractAdminErrorMessage(res, '');
+    return {
+      unauthorized: false,
+      data: null,
+      errorMessage: `Unable to load growth analytics (HTTP ${res.status}). ${
+        detail || 'Try refreshing in a moment.'
+      }`,
+    };
+  }
+  const data = await parseJsonSafe<GrowthDashboardData>(res);
+  if (!data) {
+    return {
+      unauthorized: false,
+      data: null,
+      errorMessage: 'Growth analytics returned an empty response.',
+    };
+  }
+  return { unauthorized: false, data, errorMessage: null };
 }

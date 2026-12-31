@@ -84,7 +84,7 @@ export const ALL_PLATFORMS: PlatformDef[] = [
 
 export const NIGERIAN_PLATFORM_IDS = ['myjobmag', 'hotnigerianjobs'] as const;
 
-export const DEFAULT_POST_AGE = '30';
+export const DEFAULT_POST_AGE = 'all';
 
 export const FEED_CATEGORIES = [
   { id: 'all', label: 'All' },

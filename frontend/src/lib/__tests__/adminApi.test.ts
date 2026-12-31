@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   fetchAdminCoreData,
+  fetchAdminGrowthData,
   getAutoDiscoveryNotice,
   getSourceHealthLabel,
 } from '../../components/admin/adminApi';
@@ -87,5 +88,27 @@ describe('fetchAdminCoreData error surfacing', () => {
     });
     expect(notice).toBeTruthy();
     expect(notice).toContain('120/120');
+  });
+
+  it('handles 200, 401, and 503 responses in fetchAdminGrowthData', async () => {
+    const okRes = await fetchAdminGrowthData(30, async () =>
+      jsonResponse({ window_days: 30, start_date: '2026-12-01', end_date: '2026-12-30' }, 200)
+    );
+    expect(okRes.unauthorized).toBe(false);
+    expect(okRes.errorMessage).toBeNull();
+    expect(okRes.data?.window_days).toBe(30);
+
+    const authRes = await fetchAdminGrowthData(7, async () =>
+      jsonResponse({ detail: 'Not authenticated' }, 401)
+    );
+    expect(authRes.unauthorized).toBe(true);
+    expect(authRes.data).toBeNull();
+
+    const errRes = await fetchAdminGrowthData(90, async () =>
+      jsonResponse({ detail: 'Database unavailable' }, 503)
+    );
+    expect(errRes.unauthorized).toBe(false);
+    expect(errRes.data).toBeNull();
+    expect(errRes.errorMessage).toContain('503');
   });
 });

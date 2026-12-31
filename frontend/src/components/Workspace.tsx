@@ -18,6 +18,8 @@ import { Footer } from './Footer';
 import { SearchForm } from './SearchForm';
 import { LoadingState, ErrorState, NoResultsState, LowResultsNote } from './States';
 import { hasNarrowingSearchCriteria, shouldShowLowResultsNote } from '../lib/resultsNote';
+import { formatPaginationStatus } from '../lib/roleCounts';
+import { trackProductEvent } from '../lib/analytics';
 import { CompactSearchBar } from './CompactSearchBar';
 import { Toolbar } from './Toolbar';
 import { ResultsTable } from './ResultsTable';
@@ -206,6 +208,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
     feedCategory = 'all',
     onSelectCategory,
     feedFacets = null,
+    isFeedMode = false,
   } = filters;
 
   const {
@@ -254,6 +257,32 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
   const isSplitPaneDelivery =
     screen === 'delivery' && (rawResults.length > 0 || onlySavedJobs) && sortedResults.length > 0;
   const activeDesktopJob = isSplitPaneDelivery ? selectedJob ?? sortedResults[0] ?? null : null;
+
+  const hasActiveClientFilters = Boolean(
+    tableSearch.trim() ||
+      providerFilter ||
+      remoteFilter ||
+      employmentFilter ||
+      onlySalaryListed ||
+      (applicantCountry && eligibilityFilter)
+  );
+
+  const paginationStatusText = formatPaginationStatus({
+    totalLoaded: rawResults.length,
+    visibleCount: sortedResults.length,
+    totalAvailable,
+    hasActiveClientFilters,
+  });
+
+  const handleSelectJobWithTracking = (job: NormalizedJob) => {
+    setSelectedJob(job);
+    handleMarkVisited(job.apply_url || job.id);
+    trackProductEvent('job_opened', {
+      provider: job.provider || 'unknown',
+      category: job.category || 'other',
+      eligibility_status: job.displayEligibility?.status || 'unknown',
+    });
+  };
 
   const hasNarrowingCriteria = hasNarrowingSearchCriteria({
     keywords: searchParams.keywords,
@@ -374,6 +403,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
               totalResults={onlySavedJobs ? normalizedList.length : rawResults.length}
               totalAvailable={onlySavedJobs ? null : totalAvailable}
               filteredCount={sortedResults.length}
+              hasActiveClientFilters={hasActiveClientFilters}
               onlySavedJobs={onlySavedJobs}
               mode={mode}
               metrics={metrics}
@@ -400,10 +430,12 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                 <div className="flex items-center gap-6 min-w-max">
                   {FEED_CATEGORIES.map((cat) => {
                     const active = !onlySavedJobs && feedCategory === cat.id;
-                    const count =
-                      cat.id === 'all'
-                        ? feedFacets?.total_active_jobs
-                        : feedFacets?.categories?.[cat.id];
+                    const showFacetCount = isFeedMode && feedFacets;
+                    const count = showFacetCount
+                      ? cat.id === 'all'
+                        ? feedFacets.total_active_jobs
+                        : feedFacets.categories?.[cat.id]
+                      : undefined;
                     return (
                       <button
                         key={cat.id}
@@ -601,10 +633,7 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                       sortAsc={sortAsc}
                       onSort={handleSort}
                       selectedJobId={activeDesktopJob?.id || selectedJob?.id || null}
-                      onSelectJob={(job) => {
-                        setSelectedJob(job);
-                        handleMarkVisited(job.apply_url || job.id);
-                      }}
+                      onSelectJob={handleSelectJobWithTracking}
                       activeRowIndex={activeRowIndex}
                       savedJobsMap={savedJobsMap}
                       mode={mode}
@@ -612,10 +641,9 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                     />
                     {hasMore && !onlySavedJobs && handleLoadMore && (
                       <div className="px-4 pt-1 pb-6 flex flex-col items-center gap-2 shrink-0">
-                        {typeof totalAvailable === 'number' && totalAvailable > rawResults.length && (
+                        {paginationStatusText && (
                           <span className="text-[12px] tabular-nums text-[var(--ink-subtle)]">
-                            Showing {rawResults.length.toLocaleString()} of{' '}
-                            {totalAvailable.toLocaleString()} roles
+                            {paginationStatusText}
                           </span>
                         )}
                         <button
@@ -644,20 +672,16 @@ export function Workspace({ mode = 'user', onLogout, search, filters, results, s
                       jobs={sortedResults}
                       sortField={sortField}
                       selectedJobId={selectedJob?.id || null}
-                      onSelectJob={(job) => {
-                        setSelectedJob(job);
-                        handleMarkVisited(job.apply_url || job.id);
-                      }}
+                      onSelectJob={handleSelectJobWithTracking}
                       savedJobsMap={savedJobsMap}
                       onToggleSave={handleToggleSave}
                       mode={mode}
                     />
                     {hasMore && !onlySavedJobs && handleLoadMore && (
                       <div className="pt-2 pb-12 flex flex-col items-center gap-2">
-                        {typeof totalAvailable === 'number' && totalAvailable > rawResults.length && (
+                        {paginationStatusText && (
                           <span className="text-[12px] tabular-nums text-[var(--ink-subtle)]">
-                            Showing {rawResults.length.toLocaleString()} of{' '}
-                            {totalAvailable.toLocaleString()} roles
+                            {paginationStatusText}
                           </span>
                         )}
                         <button

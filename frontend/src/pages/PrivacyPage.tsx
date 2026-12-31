@@ -8,7 +8,7 @@ export interface PrivacyPageProps {
   contactEmailOverride?: string | null;
 }
 
-const LAST_UPDATED = 'December 19, 2026';
+const LAST_UPDATED = 'December 31, 2026';
 
 export const PrivacyPage: React.FC<PrivacyPageProps> = ({
   onNavigate,
@@ -91,6 +91,14 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({
                 this listing&rdquo; logs the reported listing ID and a one-way hashed network
                 identifier in our review queue to prevent duplicate abuse and flag broken roles, and
                 also opens your email app if you want to send extra context.
+              </li>
+              <li>
+                <strong className="font-semibold text-[var(--ink)]">
+                  Anonymous product metrics:
+                </strong>{' '}
+                In live production, we record daily total counts for public page views, searches,
+                opened listings, and apply clicks using no cookies, no stored internet addresses,
+                and no raw search text.
               </li>
               <li>
                 <strong className="font-semibold text-[var(--ink)]">

@@ -29,13 +29,33 @@ from src.storage.companies_store import get_blocked_company_slugs
 from src.storage.db_conn import DB_ERRORS
 from src.storage.registry_schema import deserialize_monitored_job
 
-_SLIM_FEED_COLS = (
+_SLIM_FEED_COLS_ALIASED = (
     "m.job_id, m.ats_provider, m.company_slug, m.company_name, m.title, "
     "m.location, m.work_model, m.employment_type, m.salary, m.posted_at, "
     "m.first_discovered_at, m.last_checked_at, m.source_url, m.apply_url, "
     "m.confidence_score, m.category, m.seniority, m.canonical_json, "
-    "COALESCE(length(m.description), 0)"
+    "COALESCE(length(m.description), 0) AS desc_len"
 )
+
+_DEDUP_COMPANY_EXPR = "LOWER(TRIM(COALESCE(m.company_name, '')))"
+_DEDUP_TITLE_EXPR = r"regexp_replace(LOWER(TRIM(COALESCE(m.title, ''))), '\s+', ' ', 'g')"
+_DEDUP_ORDER_BY = (
+    f"{_DEDUP_COMPANY_EXPR}, {_DEDUP_TITLE_EXPR}, "
+    "(CASE WHEN m.salary IS NOT NULL AND TRIM(m.salary) != '' THEN 1 ELSE 0 END) DESC, "
+    "(CASE WHEN COALESCE(length(m.description), 0) >= 200 THEN 1 ELSE 0 END) DESC, "
+    "COALESCE(NULLIF(m.posted_at, ''), '') DESC, "
+    "m.first_discovered_at DESC"
+)
+
+
+def _deduped_feed_cte_sql(where_sql: str, *, cols: str = _SLIM_FEED_COLS_ALIASED) -> str:
+    return (
+        "WITH deduped AS ("
+        f"SELECT DISTINCT ON ({_DEDUP_COMPANY_EXPR}, {_DEDUP_TITLE_EXPR}) {cols} "
+        f"FROM monitored_jobs m WHERE {where_sql} "
+        f"ORDER BY {_DEDUP_ORDER_BY}"
+        ")"
+    )
 
 _CARD_FIELDS = (
     "id",
@@ -229,9 +249,9 @@ def _query_facets(
     total_active_boards = 0
 
     try:
+        cte = _deduped_feed_cte_sql(base_where_sql, cols="m.category, m.seniority, m.work_model")
         cat_rows = conn.execute(
-            "SELECT COALESCE(LOWER(m.category), 'other'), COUNT(*) FROM monitored_jobs m "
-            f"WHERE {base_where_sql} GROUP BY 1",
+            f"{cte} SELECT COALESCE(LOWER(category), 'other'), COUNT(*) FROM deduped GROUP BY 1",
             tuple(base_params),
         ).fetchall()
         for cat, cnt in cat_rows:
@@ -244,15 +264,13 @@ def _query_facets(
             "marketing_sales", 0
         )
         ij_row = conn.execute(
-            "SELECT COUNT(*) FROM monitored_jobs m "
-            f"WHERE {base_where_sql} AND LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')",
+            f"{cte} SELECT COUNT(*) FROM deduped WHERE LOWER(COALESCE(seniority, '')) IN ('intern', 'junior')",
             tuple(base_params),
         ).fetchone()
         categories["intern_junior"] = int(ij_row[0] or 0) if ij_row else 0
 
         wm_rows = conn.execute(
-            "SELECT LOWER(COALESCE(m.work_model, 'unknown')), COUNT(*) FROM monitored_jobs m "
-            f"WHERE {base_where_sql} GROUP BY 1",
+            f"{cte} SELECT LOWER(COALESCE(work_model, 'unknown')), COUNT(*) FROM deduped GROUP BY 1",
             tuple(base_params),
         ).fetchall()
         for wm, cnt in wm_rows:
@@ -372,41 +390,68 @@ def query_job_feed(
     if has_salary:
         base_clauses.append("m.salary IS NOT NULL AND TRIM(m.salary) != ''")
 
-    clauses = list(base_clauses)
-    params = list(base_params)
-    if category and category.strip() and category.strip().lower() != "all":
-        cat_l = category.strip().lower()
-        if cat_l == "intern_junior":
-            clauses.append("LOWER(COALESCE(m.seniority, '')) IN ('intern', 'junior')")
-        elif cat_l == "ops_growth":
-            clauses.append("LOWER(COALESCE(m.category, '')) IN ('operations', 'marketing_sales')")
-        else:
-            clauses.append("LOWER(COALESCE(m.category, '')) = ?")
-            params.append(cat_l)
-
     elig_mode = (eligibility_mode or "").strip().lower()
     needs_python_filter = bool(min_salary_usd is not None or (norm_country and elig_mode and elig_mode != "all"))
+    use_direct_sql_paging = not needs_python_filter and not cleaned_q and sort != "salary"
     exact_sql_total: int | None = None
-    pool_limit = min(600, max(200, (eff_offset + eff_limit) * 4))
-    base_where_sql = " AND ".join(base_clauses)
-    where_sql = " AND ".join(clauses)
+    pool_limit = min(2000, max(400, (eff_offset + eff_limit) * 5))
 
     with registry._get_connection() as conn:
         blocked_slugs = get_blocked_company_slugs(conn)
+        blocked_list = sorted(s for s in blocked_slugs if s)
+        if blocked_list:
+            b_ph = ",".join("?" for _ in blocked_list)
+            base_clauses.append(
+                f"TRIM(BOTH '-' FROM regexp_replace(LOWER(TRIM(COALESCE(m.company_slug, ''))), '[^a-z0-9]+', '-', 'g')) NOT IN ({b_ph})"
+            )
+            base_clauses.append(
+                f"TRIM(BOTH '-' FROM regexp_replace(LOWER(TRIM(COALESCE(m.company_name, ''))), '[^a-z0-9]+', '-', 'g')) NOT IN ({b_ph})"
+            )
+            base_params.extend(blocked_list)
+            base_params.extend(blocked_list)
+
+        outer_clauses: list[str] = []
+        outer_params: list[Any] = []
+        if category and category.strip() and category.strip().lower() != "all":
+            cat_l = category.strip().lower()
+            if cat_l == "intern_junior":
+                outer_clauses.append("LOWER(COALESCE(seniority, '')) IN ('intern', 'junior')")
+            elif cat_l == "ops_growth":
+                outer_clauses.append(
+                    "LOWER(COALESCE(category, '')) IN ('operations', 'marketing_sales')"
+                )
+            else:
+                outer_clauses.append("LOWER(COALESCE(category, '')) = ?")
+                outer_params.append(cat_l)
+
+        base_where_sql = " AND ".join(base_clauses)
+        outer_where_sql = f" WHERE {' AND '.join(outer_clauses)}" if outer_clauses else ""
+        query_params = [*base_params, *outer_params]
         facets = _query_facets(conn, base_where_sql, base_params)
+
+        dedup_cte = _deduped_feed_cte_sql(base_where_sql, cols=_SLIM_FEED_COLS_ALIASED)
         if not needs_python_filter and not cleaned_q:
             cnt_row = conn.execute(
-                f"SELECT COUNT(*) FROM monitored_jobs m WHERE {where_sql}",
-                tuple(params),
+                f"{_deduped_feed_cte_sql(base_where_sql, cols='m.job_id, m.category, m.seniority')} "
+                f"SELECT COUNT(*) FROM deduped{outer_where_sql}",
+                tuple(query_params),
             ).fetchone()
             exact_sql_total = int(cnt_row[0] or 0) if cnt_row else 0
-        rows = conn.execute(
-            f"SELECT {_SLIM_FEED_COLS} FROM monitored_jobs m "
-            f"WHERE {where_sql} "
-            "ORDER BY COALESCE(NULLIF(m.posted_at, ''), '') DESC, m.first_discovered_at DESC "
-            "LIMIT ?",
-            tuple([*params, pool_limit]),
-        ).fetchall()
+
+        if use_direct_sql_paging:
+            rows = conn.execute(
+                f"{dedup_cte} SELECT * FROM deduped{outer_where_sql} "
+                "ORDER BY COALESCE(NULLIF(posted_at, ''), '') DESC, first_discovered_at DESC "
+                "LIMIT ? OFFSET ?",
+                tuple([*query_params, eff_limit, eff_offset]),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"{dedup_cte} SELECT * FROM deduped{outer_where_sql} "
+                "ORDER BY COALESCE(NULLIF(posted_at, ''), '') DESC, first_discovered_at DESC "
+                "LIMIT ?",
+                tuple([*query_params, pool_limit]),
+            ).fetchall()
 
         decoded: list[tuple[JobListing, int]] = []
         for row in rows:
@@ -498,19 +543,26 @@ def query_job_feed(
             top_window=10,
             max_in_top_window=2,
             max_per_page=4,
-            page_size=eff_limit + eff_offset,
+            page_size=eff_limit if use_direct_sql_paging else (eff_limit + eff_offset),
         )
         filtered_cards = [id_to_card[j.id] for j in diverse_jobs if j.id in id_to_card]
 
-    total = exact_sql_total if exact_sql_total is not None else len(filtered_cards)
-    if total < len(filtered_cards):
-        total = len(filtered_cards)
-    page = filtered_cards[eff_offset : eff_offset + eff_limit]
+    if use_direct_sql_paging:
+        total = exact_sql_total if exact_sql_total is not None else len(filtered_cards)
+        page = filtered_cards
+        has_more = (eff_offset + len(page)) < total and len(page) > 0
+    else:
+        total = exact_sql_total if exact_sql_total is not None else len(filtered_cards)
+        if total < len(filtered_cards):
+            total = len(filtered_cards)
+        page = filtered_cards[eff_offset : eff_offset + eff_limit]
+        has_more = (eff_offset + len(page)) < len(filtered_cards) and len(page) > 0
+
     return {
         "items": page,
         "total": total,
         "offset": eff_offset,
         "limit": eff_limit,
-        "has_more": (eff_offset + len(page)) < total and (eff_offset + eff_limit) < pool_limit,
+        "has_more": has_more,
         "facets": facets,
     }

@@ -18,6 +18,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.api.admin_routes import router as admin_ops_router
+from src.api.analytics_routes import router as analytics_router
 from src.api.crawler_seo import extract_request_host, is_ai_crawler, is_vercel_app_host
 from src.api.cron_and_auth_routes import is_https_request
 from src.api.cron_and_auth_routes import router as cron_and_auth_router
@@ -287,6 +288,7 @@ async def health():
 
 
 app.include_router(admin_ops_router)
+app.include_router(analytics_router)
 app.include_router(cron_and_auth_router)
 app.include_router(search_router)
 app.include_router(seo_router)

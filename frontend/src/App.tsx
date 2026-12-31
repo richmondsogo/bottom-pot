@@ -15,7 +15,12 @@ import { Toaster } from './components/ui/sonner';
 import { useAppRouting } from './hooks/useAppRouting';
 import { useKeyboardNavigation } from './hooks/useKeyboardNavigation';
 import { buildQuerySignature, useSearchSession } from './hooks/useSearchSession';
-import { shouldEnableVercelAnalytics } from './lib/analytics';
+import {
+  detectDeviceKind,
+  extractReferrerHost,
+  shouldEnableVercelAnalytics,
+  trackProductEvent,
+} from './lib/analytics';
 import { ALL_PLATFORMS, DEFAULT_POST_AGE } from './lib/constants';
 import { normalizeCountryCode } from './lib/countries';
 import { downloadCsv, downloadJson } from './lib/export';
@@ -191,6 +196,9 @@ export function App() {
 
   const setApplicantCountry = (rawCode: string) => {
     const normalized = normalizeCountryCode(rawCode) || '';
+    if (normalized && normalized !== applicantCountry) {
+      trackProductEvent('country_selected', { country: normalized, surface: 'app' });
+    }
     setApplicantCountryState(normalized);
     if (!normalized) setEligibilityFilter('');
   };
@@ -460,6 +468,12 @@ export function App() {
   const handleToggleSave = (job: NormalizedJob) => {
     const res = toggleSavedJob(job);
     setSavedJobsMap(res.map);
+    if (res.saved) {
+      trackProductEvent('job_saved', {
+        provider: job.provider || 'unknown',
+        category: job.category || 'other',
+      });
+    }
     toast(res.saved ? 'Added to shortlist' : 'Removed from shortlist');
   };
 
@@ -488,6 +502,19 @@ export function App() {
   const mode: 'user' | 'admin' =
     isAdminRoute && adminAuth === 'authenticated' ? 'admin' : 'user';
   const analyticsEnabled = shouldEnableVercelAnalytics() && !isAdminRoute && mode !== 'admin';
+  const lastTrackedPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!analyticsEnabled || typeof window === 'undefined') return;
+    const currentPath = window.location.pathname || '/';
+    if (lastTrackedPathRef.current === currentPath) return;
+    lastTrackedPathRef.current = currentPath;
+    trackProductEvent('page_view', {
+      route: currentPath,
+      referrer: extractReferrerHost(document.referrer, window.location.hostname),
+      device: detectDeviceKind(),
+    });
+  }, [route, analyticsEnabled]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -609,7 +636,7 @@ export function App() {
   };
 
   const handleWidenDateRange = () => {
-    const updated = { ...searchParams, postAge: '30' };
+    const updated = { ...searchParams, postAge: DEFAULT_POST_AGE };
     setSearchParams(updated);
     session.executeSearch(updated);
   };
