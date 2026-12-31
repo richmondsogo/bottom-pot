@@ -11,6 +11,7 @@ import { CountryCombobox } from './CountryCombobox';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from './ui/collapsible';
 
 const POST_AGE_OPTIONS = [
+  { value: 'all', label: 'All open roles' },
   { value: '1', label: 'Past 24 hours' },
   { value: '3', label: 'Past 3 days' },
   { value: '7', label: 'Past 7 days' },
@@ -401,7 +402,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                   Posted within
                 </label>
                 <div
-                  className="platform-chips-grid grid grid-cols-2 sm:grid-cols-5 gap-2 pt-0.5 max-md:flex max-md:flex-wrap"
+                  className="platform-chips-grid grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-0.5 max-md:flex max-md:flex-wrap"
                   role="radiogroup"
                   aria-label="Posted within timeframe"
                 >
@@ -436,11 +437,11 @@ export const SearchForm: React.FC<SearchFormProps> = ({
                   tabIndex={-1}
                   aria-hidden="true"
                 >
-                  <option value="1">Past 24 hours</option>
-                  <option value="3">Past 3 days</option>
-                  <option value="7">Past 7 days</option>
-                  <option value="14">Past 14 days</option>
-                  <option value="30">Past 30 days</option>
+                  {POST_AGE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 

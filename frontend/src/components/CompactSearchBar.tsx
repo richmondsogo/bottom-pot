@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { SearchParams, DoneMetrics } from '../types';
 import { ALL_PLATFORMS, DEFAULT_POST_AGE } from '../lib/constants';
+import { formatResultsSummary } from '../lib/roleCounts';
 import {
   Search,
   MapPin,
@@ -46,6 +47,7 @@ export interface CompactSearchBarProps {
   totalResults: number;
   totalAvailable?: number | null;
   filteredCount?: number;
+  hasActiveClientFilters?: boolean;
   onlySavedJobs?: boolean;
   mode?: 'user' | 'admin';
   metrics: DoneMetrics | null;
@@ -74,6 +76,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   totalResults,
   totalAvailable = null,
   filteredCount,
+  hasActiveClientFilters = false,
   onlySavedJobs,
   mode = 'user',
   metrics,
@@ -93,34 +96,15 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   const platformCount = metrics?.providers_searched?.length || ALL_PLATFORMS.length;
   const durationSec = metrics?.search_time_ms ? `${(metrics.search_time_ms / 1000).toFixed(1)}s` : null;
   const queryLabel = searchParams.keywords || 'All roles';
-  const trimmedKeywords = searchParams.keywords.trim();
-  const isFiltered = filteredCount != null && filteredCount !== totalResults;
   const visibleCount = filteredCount ?? totalResults;
-
-  let summaryText: string;
-  const hasMoreInIndex =
-    !onlySavedJobs &&
-    !isFiltered &&
-    typeof totalAvailable === 'number' &&
-    totalAvailable > totalResults;
-
-  if (onlySavedJobs) {
-    summaryText = isFiltered
-      ? `${filteredCount} of ${totalResults} saved ${totalResults === 1 ? 'role' : 'roles'}`
-      : `${totalResults} saved ${totalResults === 1 ? 'role' : 'roles'}`;
-  } else if (!trimmedKeywords) {
-    summaryText = isFiltered
-      ? `${filteredCount} of ${totalResults} open ${totalResults === 1 ? 'role' : 'roles'}`
-      : hasMoreInIndex
-        ? `${totalResults.toLocaleString()} of ${totalAvailable.toLocaleString()} open roles`
-        : `${totalResults} open ${totalResults === 1 ? 'role' : 'roles'}`;
-  } else {
-    summaryText = isFiltered
-      ? `${filteredCount} of ${totalResults} ${totalResults === 1 ? 'role' : 'roles'} · ${trimmedKeywords}`
-      : hasMoreInIndex
-        ? `${totalResults.toLocaleString()} of ${totalAvailable.toLocaleString()} roles · ${trimmedKeywords}`
-        : `${totalResults} ${totalResults === 1 ? 'role' : 'roles'} · ${trimmedKeywords}`;
-  }
+  const summaryText = formatResultsSummary({
+    onlySavedJobs: Boolean(onlySavedJobs),
+    keywords: searchParams.keywords,
+    totalLoaded: totalResults,
+    visibleCount,
+    totalAvailable,
+    hasActiveClientFilters,
+  });
 
   const scopeNotes: string[] = [];
   if (searchParams.location.trim()) {
@@ -131,7 +115,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
   } else if (searchParams.workModel === 'onsite') {
     scopeNotes.push('Exclude remote');
   }
-  if (searchParams.postAge !== DEFAULT_POST_AGE) {
+  if (searchParams.postAge && searchParams.postAge !== DEFAULT_POST_AGE) {
     scopeNotes.push(`Past ${searchParams.postAge}d`);
   }
 
@@ -166,7 +150,7 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                   {queryLabel}
                 </span>
                 <span className="text-[var(--border-strong)]">·</span>
-                <span>Last {searchParams.postAge}d</span>
+                <span>{searchParams.postAge === 'all' ? 'All active' : `Last ${searchParams.postAge}d`}</span>
                 <span className="text-[var(--border-strong)]">·</span>
                 <span className="font-medium text-[var(--ink)] tabular-nums">
                   {totalResults.toLocaleString()} {totalResults === 1 ? 'listing' : 'listings'} across{' '}
@@ -380,7 +364,6 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
                   id="compact-keywords-input"
                   name="compactKeywords"
                   type="text"
-                  required
                   value={searchParams.keywords}
                   onChange={(e) => setSearchParams({ ...searchParams, keywords: e.target.value })}
                   placeholder="Role or keyword"
@@ -435,26 +418,31 @@ export const CompactSearchBar: React.FC<CompactSearchBarProps> = ({
 
               <Select
                 value={searchParams.postAge}
-                onValueChange={(val) => setSearchParams({ ...searchParams, postAge: val || '7' })}
+                onValueChange={(val) => setSearchParams({ ...searchParams, postAge: val || DEFAULT_POST_AGE })}
               >
                 <SelectTrigger
                   id="compact-postage-trigger"
                   aria-label="Search timeframe"
                   className="h-9 max-md:data-[size=default]:h-11 px-3 text-sm min-w-[120px]"
                 >
-                  <SelectValue placeholder="Past 7d">
-                    {searchParams.postAge === '1'
+                  <SelectValue placeholder="All open">
+                    {searchParams.postAge === 'all'
+                      ? 'All open'
+                      : searchParams.postAge === '1'
                       ? 'Past 24h'
                       : searchParams.postAge === '3'
                       ? 'Past 3d'
+                      : searchParams.postAge === '7'
+                      ? 'Past 7d'
                       : searchParams.postAge === '14'
                       ? 'Past 14d'
                       : searchParams.postAge === '30'
                       ? 'Past 30d'
-                      : 'Past 7d'}
+                      : `Past ${searchParams.postAge}d`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent align="start">
+                  <SelectItem value="all">All open roles</SelectItem>
                   <SelectItem value="1">Past 24 hours</SelectItem>
                   <SelectItem value="3">Past 3 days</SelectItem>
                   <SelectItem value="7">Past 7 days</SelectItem>

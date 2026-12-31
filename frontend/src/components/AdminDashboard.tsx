@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { LogoSymbol } from './BottomPotLogo';
 import { AdminBoardsSection } from './admin/AdminBoardsSection';
@@ -7,6 +7,10 @@ import { AdminAuditSection, AdminControlsSection } from './admin/AdminControlsAn
 import { AdminJobsSection } from './admin/AdminJobsSection';
 import { AdminOverviewSection } from './admin/AdminOverviewSection';
 import { AdminReportsSection } from './admin/AdminReportsSection';
+
+const AdminGrowthSection = lazy(() =>
+  import('./admin/AdminGrowthSection').then((m) => ({ default: m.AdminGrowthSection }))
+);
 import {
   ADMIN_COMPANY_PAGE_SIZE,
   useAdminDashboardState,
@@ -21,15 +25,16 @@ export interface AdminDashboardProps {
 
 const PRIMARY_NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
   { id: 'overview', label: 'Overview', keyHint: '1' },
-  { id: 'boards', label: 'Boards', keyHint: '2' },
-  { id: 'jobs', label: 'Jobs', keyHint: '3' },
-  { id: 'companies', label: 'Companies', keyHint: '4' },
-  { id: 'reports', label: 'QA Reports', keyHint: '5' },
+  { id: 'growth', label: 'Growth', keyHint: '2' },
+  { id: 'boards', label: 'Boards', keyHint: '3' },
+  { id: 'jobs', label: 'Jobs', keyHint: '4' },
+  { id: 'companies', label: 'Companies', keyHint: '5' },
+  { id: 'reports', label: 'QA Reports', keyHint: '6' },
 ];
 
 const SYSTEM_NAV_ITEMS: Array<{ id: AdminSectionId; label: string; keyHint: string }> = [
-  { id: 'controls', label: 'Controls', keyHint: '6' },
-  { id: 'audit', label: 'Audit Log', keyHint: '7' },
+  { id: 'controls', label: 'Controls', keyHint: '7' },
+  { id: 'audit', label: 'Audit Log', keyHint: '8' },
 ];
 
 const NAV_ITEMS = [...PRIMARY_NAV_ITEMS, ...SYSTEM_NAV_ITEMS];
@@ -195,6 +200,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onOpenSearchWorkspace={onOpenSearchWorkspace}
               onLogout={onLogout}
             />
+          )}
+
+          {s.section === 'growth' && (
+            <Suspense
+              fallback={
+                <p className="text-[14px] text-[var(--ink-subtle)] py-12">
+                  Loading growth analytics…
+                </p>
+              }
+            >
+              <AdminGrowthSection onUnauthorized={onLogout} />
+            </Suspense>
           )}
 
           {s.section === 'boards' && (

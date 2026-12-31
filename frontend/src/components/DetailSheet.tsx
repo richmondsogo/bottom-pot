@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import rehypeSanitize from 'rehype-sanitize';
 import type { NormalizedJob } from '../types';
 import { buildApplyAction, isAggregatorApplyUrl } from '../lib/applyFlow';
+import { trackProductEvent } from '../lib/analytics';
 import { markdownComponents } from '../lib/markdownComponents';
 import {
   EMPTY_VALUE,
@@ -218,6 +219,11 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
     isHydrating && isAggregatorApplyUrl(job.apply_url || job.source_url);
 
   const handlePrimaryApply = () => {
+    trackProductEvent('apply_clicked', {
+      provider: job.provider || 'unknown',
+      category: job.category || 'other',
+      apply_kind: applyAction.kind,
+    });
     if (applyAction.kind === 'email') {
       openPosting(applyAction.mailtoHref, onMarkVisited);
       return;
@@ -247,6 +253,10 @@ export const DetailSheet: React.FC<DetailSheetProps> = ({
         : job.apply_url || job.source_url;
     if (targetUrl && navigator.clipboard) {
       navigator.clipboard.writeText(targetUrl);
+      trackProductEvent('listing_shared', {
+        provider: job.provider || 'unknown',
+        surface: isOverlay ? 'detail_sheet' : 'detail_pane',
+      });
       setCopied(true);
       toast.success(sharePath ? 'Shareable job link copied' : 'Employer listing link copied');
       setTimeout(() => setCopied(false), 2000);

@@ -16,6 +16,7 @@ import { generateMockJobs, getMockMetrics, getMockModeType, isMockModeActive } f
 import { normalizeJob } from '../lib/normalize';
 import { getSavedJobsMap } from '../lib/savedJobs';
 import { runViewTransition } from '../lib/viewTransition';
+import { trackProductEvent } from '../lib/analytics';
 
 export interface QuerySignatureInput {
   keywords: string;
@@ -389,22 +390,30 @@ export function useSearchSession({
       }
 
       const nextJobs = opts.append ? upsertJobBatch(rawResults, items).results : items;
+      const nextTotal = !moreAvailable ? nextJobs.length : Math.max(totalCount, nextJobs.length);
       const nextMetrics: DoneMetrics = { total: nextJobs.length, cached: true, partial: false };
       lastCardsQueryRef.current = baseFeedQuery;
       lastEndpointRef.current = '/api/jobs/feed';
-      setTotalAvailable(totalCount);
+      setTotalAvailable(nextTotal);
       setHasMore(moreAvailable);
       setIsFeedMode(true);
       setRawResults(nextJobs);
       setMetrics(nextMetrics);
       persistResults(nextJobs, nextMetrics, {
-        totalAvailable: totalCount,
+        totalAvailable: nextTotal,
         hasMore: moreAvailable,
         cardsQuery: baseFeedQuery,
         feedMode: true,
         feedFacets: payload.facets ?? feedFacets,
         querySignature: sig,
       });
+      if (!opts.append && nextJobs.length === 0) {
+        trackProductEvent('search_zero_results', {
+          has_query: '0',
+          work_model: effWorkModel || 'any',
+          country: normCc || '',
+        });
+      }
       switchScreen('delivery');
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -482,27 +491,52 @@ export function useSearchSession({
       return;
     }
 
-    const safeDaysBack = /^\d+$/.test(paramsToUse.postAge) ? paramsToUse.postAge : DEFAULT_POST_AGE;
+    const rawPostAge = paramsToUse.postAge || DEFAULT_POST_AGE;
+    const isAllAge = rawPostAge === 'all' || !/^\d+$/.test(rawPostAge);
+    const sseDaysBack = isAllAge ? '90' : String(Math.min(90, Math.max(1, Number(rawPostAge))));
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const queryParams = new URLSearchParams({ q: trimmedKeywords, days_back: safeDaysBack });
-    if (paramsToUse.location.trim()) queryParams.set('location', paramsToUse.location.trim());
-    if (paramsToUse.workModel !== 'any') queryParams.set('remote', String(paramsToUse.workModel === 'remote'));
+    const queryParams = new URLSearchParams({ q: trimmedKeywords, days_back: sseDaysBack });
+    const cardsBaseParams = new URLSearchParams({ q: trimmedKeywords });
+    if (!isAllAge) {
+      cardsBaseParams.set('days_back', sseDaysBack);
+    }
+    if (paramsToUse.location.trim()) {
+      queryParams.set('location', paramsToUse.location.trim());
+      cardsBaseParams.set('location', paramsToUse.location.trim());
+    }
+    if (paramsToUse.workModel !== 'any') {
+      const remVal = String(paramsToUse.workModel === 'remote');
+      queryParams.set('remote', remVal);
+      cardsBaseParams.set('remote', remVal);
+    }
     if (activePlatforms.length === 0) {
       queryParams.set('platforms', '');
+      cardsBaseParams.set('platforms', '');
     } else if (activePlatforms.length < ALL_PLATFORMS.length) {
-      queryParams.set('platforms', activePlatforms.join(','));
+      const pStr = activePlatforms.join(',');
+      queryParams.set('platforms', pStr);
+      cardsBaseParams.set('platforms', pStr);
     }
     const normCc = normalizeCountryCode(effCountry);
-    if (normCc) queryParams.set('applicant_country', normCc);
+    if (normCc) {
+      queryParams.set('applicant_country', normCc);
+      cardsBaseParams.set('applicant_country', normCc);
+    }
+
+    trackProductEvent('search_submitted', {
+      has_query: '1',
+      work_model: paramsToUse.workModel || 'any',
+      country: normCc || '',
+    });
 
     const sig = buildQuerySignature({
       keywords: trimmedKeywords,
       location: paramsToUse.location,
       workModel: paramsToUse.workModel,
-      postAge: safeDaysBack,
+      postAge: isAllAge ? 'all' : sseDaysBack,
       platforms: activePlatforms,
       applicantCountry: normCc || '',
       category: 'all',
@@ -515,8 +549,8 @@ export function useSearchSession({
 
     try {
       if (!isAdminRoute) {
-        const baseCardsQuery = queryParams.toString();
-        const cardsParams = new URLSearchParams(queryParams);
+        const baseCardsQuery = cardsBaseParams.toString();
+        const cardsParams = new URLSearchParams(cardsBaseParams);
         cardsParams.set('limit', '50');
         cardsParams.set('offset', '0');
         const cardsUrl = apiUrl(`/api/search/cards?${cardsParams.toString()}`);
@@ -654,6 +688,13 @@ export function useSearchSession({
                 querySignature: sig,
               });
               setIsStreaming(false);
+              if (accumulatedResults.length === 0) {
+                trackProductEvent('search_zero_results', {
+                  has_query: '1',
+                  work_model: paramsToUse.workModel || 'any',
+                  country: normCc || '',
+                });
+              }
               if (!revealedDelivery) switchScreen('delivery');
               switchedOnDone = true;
             } else if (eventName === 'error') {
@@ -720,6 +761,7 @@ export function useSearchSession({
         has_more?: boolean;
         items?: JobListing[];
         jobs?: JobListing[];
+        facets?: FeedFacets;
       };
       const nextBatch = Array.isArray(payload.items)
         ? payload.items
@@ -733,12 +775,16 @@ export function useSearchSession({
           : typeof payload.total_count === 'number'
             ? payload.total_count
             : merged.length;
-      const nextTotal = Math.max(rawTotal, merged.length);
       const nextHasMore = Boolean(payload.has_more) && nextBatch.length > 0;
+      const nextTotal = nextHasMore ? Math.max(rawTotal, merged.length) : merged.length;
       const nextMetrics: DoneMetrics = {
         ...(metrics ?? { cached: true, partial: false }),
         total: merged.length,
       };
+      const nextFacets = payload.facets ?? feedFacets;
+      if (payload.facets) {
+        setFeedFacets(payload.facets);
+      }
       setRawResults(merged);
       setMetrics(nextMetrics);
       setTotalAvailable(nextTotal);
@@ -748,6 +794,7 @@ export function useSearchSession({
         hasMore: nextHasMore,
         cardsQuery: lastCardsQueryRef.current,
         feedMode: endpoint === '/api/jobs/feed',
+        feedFacets: endpoint === '/api/jobs/feed' ? nextFacets : null,
       });
     } finally {
       setIsLoadingMore(false);

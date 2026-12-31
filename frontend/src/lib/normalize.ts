@@ -128,6 +128,20 @@ export interface SalaryDisplayParts {
   full: string;
 }
 
+function collapseEqualSalaryRangeString(raw: string): string {
+  const match = raw.match(
+    /^((?:[A-Z]{3}\s+|[$£€₦]\s*)?)(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*(?:[A-Z]{3}\s+|[$£€₦]\s*)?(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(.*)$/i
+  );
+  if (!match) return raw;
+  const [, prefix, leftRaw, rightRaw, suffix] = match;
+  const leftNum = Number(leftRaw.replace(/,/g, ''));
+  const rightNum = Number(rightRaw.replace(/,/g, ''));
+  if (!Number.isFinite(leftNum) || !Number.isFinite(rightNum) || leftNum !== rightNum) {
+    return raw;
+  }
+  return `${prefix}${leftRaw}${suffix}`;
+}
+
 export function formatSalaryParts(salary?: JobSalary | null): SalaryDisplayParts | null {
   if (!salary) return null;
   if (typeof salary === 'string') {
@@ -136,20 +150,32 @@ export function formatSalaryParts(salary?: JobSalary | null): SalaryDisplayParts
     if (!trimmed || lower === 'not listed' || lower === 'unknown' || trimmed === '—') {
       return null;
     }
-    return { range: trimmed, period: null, full: trimmed };
+    const collapsed = collapseEqualSalaryRangeString(trimmed);
+    return { range: collapsed, period: null, full: collapsed };
   }
 
   const currency = salary.currency ? `${salary.currency} ` : '';
   const rawPeriod = salary.period?.trim() || '';
   const period = rawPeriod ? `/ ${rawPeriod}` : null;
 
+  const minNum = salary.minimum != null ? Number(salary.minimum) : null;
+  const maxNum = salary.maximum != null ? Number(salary.maximum) : null;
+  const hasMin = minNum != null && Number.isFinite(minNum);
+  const hasMax = maxNum != null && Number.isFinite(maxNum);
+
   let range: string | null = null;
-  if (salary.minimum != null && salary.maximum != null) {
-    range = `${currency}${Number(salary.minimum).toLocaleString()} – ${Number(salary.maximum).toLocaleString()}`;
-  } else if (salary.minimum != null) {
-    range = `${currency}${Number(salary.minimum).toLocaleString()}+`;
-  } else if (salary.maximum != null) {
-    range = `Up to ${currency}${Number(salary.maximum).toLocaleString()}`;
+  if (hasMin && hasMax) {
+    if (minNum === maxNum) {
+      range = `${currency}${minNum.toLocaleString()}`;
+    } else {
+      const low = Math.min(minNum, maxNum);
+      const high = Math.max(minNum, maxNum);
+      range = `${currency}${low.toLocaleString()} – ${high.toLocaleString()}`;
+    }
+  } else if (hasMin) {
+    range = `${currency}${minNum.toLocaleString()}+`;
+  } else if (hasMax) {
+    range = `Up to ${currency}${maxNum.toLocaleString()}`;
   }
 
   if (!range) return null;
@@ -161,27 +187,9 @@ export function formatSalaryParts(salary?: JobSalary | null): SalaryDisplayParts
 }
 
 export function formatSalary(salary?: JobSalary | null, mode: 'table' | 'detail' = 'table'): string {
-  if (!salary) return mode === 'table' ? EMPTY_VALUE : 'Not disclosed';
-  if (typeof salary === 'string') {
-    const trimmed = salary.trim();
-    if (!trimmed || trimmed === 'Not listed' || trimmed === 'Unknown') {
-      return mode === 'table' ? EMPTY_VALUE : 'Not disclosed';
-    }
-    return trimmed;
-  }
-  const currency = salary.currency ? `${salary.currency} ` : '';
-  const period = salary.period ? ` / ${salary.period}` : '';
-
-  if (salary.minimum != null && salary.maximum != null) {
-    return `${currency}${Number(salary.minimum).toLocaleString()} – ${Number(salary.maximum).toLocaleString()}${period}`;
-  }
-  if (salary.minimum != null) {
-    return `${currency}${Number(salary.minimum).toLocaleString()}+${period}`;
-  }
-  if (salary.maximum != null) {
-    return `Up to ${currency}${Number(salary.maximum).toLocaleString()}${period}`;
-  }
-  return mode === 'table' ? EMPTY_VALUE : 'Not disclosed';
+  const parts = formatSalaryParts(salary);
+  if (!parts) return mode === 'table' ? EMPTY_VALUE : 'Not disclosed';
+  return parts.full;
 }
 
 export function formatRelativeTime(value?: string | number | null): string {

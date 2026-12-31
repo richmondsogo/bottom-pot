@@ -41,6 +41,7 @@ from src.core.http_resilience import resilience_manager  # noqa: E402
 from src.core.settings import settings  # noqa: E402
 from src.discovery.serper_enrichment import _cache  # noqa: E402
 from src.storage.admin_ops_store import ensure_audit_log_table  # noqa: E402
+from src.storage.analytics_store import ensure_analytics_table  # noqa: E402
 from src.storage.cache_store import CacheStore, cache_store  # noqa: E402
 from src.storage.companies_store import ensure_companies_table  # noqa: E402
 from src.storage.company_board_registry import (  # noqa: E402
@@ -76,6 +77,7 @@ _TRUNCATE_TABLES = (
     "job_short_links",
     "job_repost_fingerprints",
     "fx_rates",
+    "analytics_daily_events",
 )
 
 
@@ -132,6 +134,7 @@ def pg_url() -> str:
         ensure_short_link_table(conn)
         ensure_repost_table(conn)
         ensure_fx_table(conn)
+        ensure_analytics_table(conn)
         conn.commit()
     return dsn
 

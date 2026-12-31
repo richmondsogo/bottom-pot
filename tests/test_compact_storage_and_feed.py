@@ -197,6 +197,72 @@ def test_live_feed_endpoint_empty_query_categories_and_zero_desc_egress(clean_pg
     ops_growth = client.get("/api/jobs/feed", params={"category": "ops_growth", "days_back": 30, "applicant_country": "NG"}).json()
     assert [i["id"] for i in ops_growth["items"]] == ["gh:ops:6"]
 
+    # Omitting days_back returns full active clean DB (including >30d rows)
+    all_open = client.get("/api/jobs/feed", params={"applicant_country": "NG", "limit": 20}).json()
+    assert all_open["total"] == 5
+    assert all_open["facets"]["total_active_jobs"] == 5
+    assert "gh:old:7" in {i["id"] for i in all_open["items"]}
+
+
+def test_live_feed_dedup_and_blocked_companies_match_totals_and_facets(clean_pg: str) -> None:
+    from src.storage.companies_store import set_company_blocked
+    from src.storage.db_conn import managed_postgres_connection
+
+    reg = CompanyBoardRegistry(database_url=clean_pg, _defer_init=True)
+    board = reg.register_candidate(company_name="DedupCo", ats_provider="greenhouse", board_token="dedupco")
+    assert board is not None
+    jobs = [
+        _make_job("gh:dup:1", "Backend Engineer", "DedupCo"),
+        _make_job("gh:dup:2", "Backend Engineer", "DedupCo", salary=JobSalary(minimum=120000, maximum=140000, currency="USD", period="year")),
+        _make_job("gh:blocked:1", "Data Engineer", "Blocked Corp"),
+        _make_job("gh:keep:1", "Product Designer", "DesignCo"),
+    ]
+    # Add a cross-category duplicate whose richer row sits in 'data_ai' while an older row sits in 'engineering'
+    cross_old = _make_job("gh:xcat:1", "Platform Lead", "CrossCo")
+    cross_old.category = "engineering"
+    cross_rich = _make_job(
+        "gh:xcat:2",
+        "Platform Lead",
+        "CrossCo",
+        salary=JobSalary(minimum=150000, maximum=170000, currency="USD", period="year"),
+    )
+    cross_rich.category = "data_ai"
+    jobs.extend([cross_old, cross_rich])
+    reg.upsert_monitored_jobs_batch(jobs, board_id=board.id)
+    with managed_postgres_connection(clean_pg) as conn:
+        set_company_blocked(conn, slug="blocked-corp", blocked=True)
+
+    res = client.get("/api/jobs/feed", params={"limit": 1, "offset": 0})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 3
+    assert body["facets"]["total_active_jobs"] == 3
+    assert body["facets"]["categories"].get("data_ai", 0) == 1
+    assert body["facets"]["categories"]["engineering"] == 1
+    assert body["facets"]["categories"]["design"] == 1
+    assert body["has_more"] is True
+    assert len(body["items"]) == 1
+
+    page2 = client.get("/api/jobs/feed", params={"limit": 1, "offset": 1}).json()
+    assert page2["total"] == 3
+    assert page2["has_more"] is True
+    assert len(page2["items"]) == 1
+    assert page2["items"][0]["id"] != body["items"][0]["id"]
+
+    page3 = client.get("/api/jobs/feed", params={"limit": 1, "offset": 2}).json()
+    assert page3["total"] == 3
+    assert page3["has_more"] is False
+    assert len(page3["items"]) == 1
+
+    eng = client.get("/api/jobs/feed", params={"category": "engineering", "limit": 10}).json()
+    assert eng["total"] == eng["facets"]["categories"]["engineering"] == 1
+    assert eng["facets"]["total_active_jobs"] == 3
+    assert eng["items"][0]["id"] == "gh:dup:2"
+
+    dai = client.get("/api/jobs/feed", params={"category": "data_ai", "limit": 10}).json()
+    assert dai["total"] == dai["facets"]["categories"]["data_ai"] == 1
+    assert dai["items"][0]["id"] == "gh:xcat:2"
+
 
 def test_prune_preserves_live_ats_roles_and_batched_ghost_detector_tracks_reposts(clean_pg: str) -> None:
     import time

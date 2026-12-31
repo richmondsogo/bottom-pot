@@ -212,6 +212,13 @@ def prune_neon_storage(
         "AND NOT EXISTS (SELECT 1 FROM monitored_jobs m WHERE m.job_id = enrichment_job_states.job_id AND m.status = 'active')",
         (state_cutoff,),
     )
+    analytics_cutoff = datetime.fromtimestamp(ts - 365 * 86400.0, tz=timezone.utc).date()
+    pruned_analytics = _safe_delete_optional_table(
+        conn,
+        "prune_analytics_daily",
+        "DELETE FROM analytics_daily_events WHERE day < ?",
+        (analytics_cutoff,),
+    )
 
     conn.commit()
     return {
@@ -222,6 +229,7 @@ def prune_neon_storage(
         "pruned_stale_active": pruned_stale,
         "pruned_cache_rows": pruned_cache,
         "pruned_state_rows": pruned_states,
+        "pruned_analytics_rows": pruned_analytics,
         "deleted_urls": list(dict.fromkeys(deleted_urls)),
     }
 

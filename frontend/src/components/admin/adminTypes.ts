@@ -1,11 +1,95 @@
 export type AdminSectionId =
   | 'overview'
+  | 'growth'
   | 'boards'
   | 'jobs'
   | 'companies'
   | 'reports'
   | 'controls'
   | 'audit';
+
+export type GrowthWindowDays = 7 | 30 | 90;
+
+export interface GrowthKpiValue {
+  current: number;
+  previous: number;
+  delta_pct: number | null;
+}
+
+export interface GrowthTimeseriesPoint {
+  date: string;
+  page_views: number;
+  searches: number;
+  job_opens: number;
+  apply_clicks: number;
+  new_jobs: number;
+  new_subscribers: number;
+}
+
+export interface GrowthFunnelStep {
+  id: string;
+  label: string;
+  count: number;
+  conversion_pct: number;
+}
+
+export interface GrowthBreakdownRow {
+  label: string;
+  count: number;
+  share_pct: number;
+}
+
+export interface GrowthDashboardData {
+  window_days: GrowthWindowDays;
+  start_date: string;
+  end_date: string;
+  kpis: {
+    page_views: GrowthKpiValue;
+    searches: GrowthKpiValue;
+    job_opens: GrowthKpiValue;
+    apply_clicks: GrowthKpiValue;
+    new_jobs_indexed: GrowthKpiValue;
+    new_boards_discovered: GrowthKpiValue;
+    new_subscribers: GrowthKpiValue;
+    apply_ctr_pct: number;
+    zero_result_rate_pct: number;
+    total_subscribers: number;
+  };
+  timeseries: GrowthTimeseriesPoint[];
+  funnel: GrowthFunnelStep[];
+  breakdowns: {
+    top_routes: GrowthBreakdownRow[];
+    top_referrers: GrowthBreakdownRow[];
+    top_visitor_countries: GrowthBreakdownRow[];
+    top_applicant_countries: GrowthBreakdownRow[];
+    top_apply_categories: GrowthBreakdownRow[];
+    top_apply_providers: GrowthBreakdownRow[];
+  };
+  growth_tools: {
+    seo_footprint: {
+      active_leaf_jobs: number;
+      indexable_companies: number;
+      active_boards: number;
+      salary_disclosed_pct: number;
+      eligibility_verified_pct: number;
+    };
+    supply_by_category: Array<{
+      category: string;
+      active_jobs: number;
+      apply_clicks: number;
+    }>;
+    top_alert_topics: Array<{
+      topic: string;
+      count: number;
+    }>;
+    telemetry_status: {
+      first_party_active: boolean;
+      vercel_analytics_enabled: boolean;
+      retention_days: number;
+      rollup_rows: number;
+    };
+  };
+}
 
 export type BoardStatusTab = 'all' | 'due' | 'failing' | 'paused';
 export type BoardSortKey = 'failures' | 'jobs' | 'name' | 'stale';

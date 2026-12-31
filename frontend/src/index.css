@@ -184,6 +184,12 @@
   --scrollbar-thumb: rgba(14, 16, 14, 0.18);
   --scrollbar-track: transparent;
 
+  /* Admin Analytics Chart Tokens (Light) */
+  --chart-1: #15C955;
+  --chart-2: #0E100E;
+  --chart-3: #848781;
+  --chart-grid: rgba(14, 16, 14, 0.08);
+
   /* Motion & Easing */
   --duration-fast: 120ms;
   --duration-base: 180ms;
@@ -305,6 +311,12 @@
   --shadow-elevated: 0 18px 44px -12px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.32);
 
   --scrollbar-thumb: rgba(244, 244, 239, 0.18);
+
+  /* Admin Analytics Chart Tokens (Dark) */
+  --chart-1: #22E568;
+  --chart-2: #F4F4EF;
+  --chart-3: #8C8F88;
+  --chart-grid: rgba(244, 244, 239, 0.09);
 }
 
 /* Optional Party Jollof session accent toggled via the 5% Bottom of the Pot easter egg */

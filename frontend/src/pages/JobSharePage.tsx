@@ -21,6 +21,7 @@ import { CountryCombobox } from '../components/CountryCombobox';
 import { Button } from '../components/ui/button';
 import { Toaster } from '../components/ui/sonner';
 import { buildApplyAction } from '../lib/applyFlow';
+import { trackProductEvent } from '../lib/analytics';
 import { getCountryByCode, normalizeCountryCode } from '../lib/countries';
 import { markdownComponents } from '../lib/markdownComponents';
 import {
@@ -161,6 +162,11 @@ export const JobSharePage: React.FC<JobSharePageProps> = ({ initialData }) => {
   };
 
   const handlePrimaryApply = () => {
+    trackProductEvent('apply_clicked', {
+      provider: job.provider || 'unknown',
+      category: job.category || 'other',
+      apply_kind: applyAction.kind,
+    });
     if (applyAction.kind === 'email') {
       openPosting(applyAction.mailtoHref, markVisited);
       return;
@@ -188,6 +194,10 @@ export const JobSharePage: React.FC<JobSharePageProps> = ({ initialData }) => {
           : '';
     if (url && navigator.clipboard) {
       navigator.clipboard.writeText(url);
+      trackProductEvent('listing_shared', {
+        provider: job.provider || 'unknown',
+        surface: 'share_page',
+      });
       setCopiedLink(true);
       toast.success('Shareable job link copied');
       setTimeout(() => setCopiedLink(false), 2000);

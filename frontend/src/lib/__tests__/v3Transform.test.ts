@@ -10,7 +10,16 @@ import {
 import { ALL_PLATFORMS, DEFAULT_POST_AGE, NIGERIAN_PLATFORM_IDS } from '../constants';
 import { evaluateEligibilityForCountry, formatApplicantStatusLabel } from '../eligibility';
 import { filterJobs } from '../filter';
-import { formatJobType, formatWorkModelLabel, hasSalary, normalizeJob } from '../normalize';
+import {
+  formatJobType,
+  formatSalary,
+  formatSalaryParts,
+  formatWorkModelLabel,
+  hasSalary,
+  normalizeJob,
+} from '../normalize';
+import { formatPaginationStatus, formatResultsSummary } from '../roleCounts';
+import { extractReferrerHost, shouldEnableVercelAnalytics } from '../analytics';
 import { resolveRoute, routeToPath } from '../router';
 import {
   buildShareableSearchUrl,
@@ -463,5 +472,148 @@ describe('Bottom Pot v3 frontend transformation invariants', () => {
       hasNarrowingSearchCriteria({ ...baseCriteria, eligibilityFilter: 'eligible_or_likely' })
     ).toBe(true);
     expect(hasNarrowingSearchCriteria({ ...baseCriteria, onlySalaryListed: true })).toBe(true);
+  });
+
+  it('collapses equal-bound salaries to a single figure across structured and string inputs', () => {
+    expect(
+      formatSalary({ minimum: 80000, maximum: 80000, currency: 'USD', period: 'year' }, 'table')
+    ).toBe('USD 80,000 / year');
+    expect(
+      formatSalaryParts({ minimum: 80000, maximum: 80000, currency: 'USD', period: 'year' })
+    ).toEqual({
+      range: 'USD 80,000',
+      period: '/ year',
+      full: 'USD 80,000 / year',
+    });
+    expect(
+      formatSalary({ minimum: 80000, maximum: 120000, currency: 'USD', period: 'year' }, 'table')
+    ).toBe('USD 80,000 – 120,000 / year');
+    expect(
+      formatSalary({ minimum: 80000, maximum: null, currency: 'USD', period: 'year' }, 'table')
+    ).toBe('USD 80,000+ / year');
+    expect(
+      formatSalary({ minimum: null, maximum: 120000, currency: 'USD', period: 'year' }, 'table')
+    ).toBe('Up to USD 120,000 / year');
+    expect(formatSalary('USD 80,000 – 80,000 / year', 'table')).toBe('USD 80,000 / year');
+    expect(formatSalary('$80,000 - $80,000', 'table')).toBe('$80,000');
+    expect(formatSalary('$80,000 - $120,000', 'table')).toBe('$80,000 - $120,000');
+  });
+
+  it('formats /app role count summaries and pagination captions consistently', () => {
+    expect(
+      formatResultsSummary({
+        onlySavedJobs: false,
+        keywords: '',
+        totalLoaded: 40,
+        visibleCount: 40,
+        totalAvailable: 2750,
+        hasActiveClientFilters: false,
+      })
+    ).toBe('40 of 2,750 open roles');
+
+    expect(
+      formatResultsSummary({
+        onlySavedJobs: false,
+        keywords: '',
+        totalLoaded: 40,
+        visibleCount: 18,
+        totalAvailable: 2750,
+        hasActiveClientFilters: true,
+      })
+    ).toBe('18 matching (40 loaded of 2,750)');
+
+    expect(
+      formatResultsSummary({
+        onlySavedJobs: false,
+        keywords: '',
+        totalLoaded: 1250,
+        visibleCount: 1250,
+        totalAvailable: 1250,
+        hasActiveClientFilters: false,
+      })
+    ).toBe('1,250 open roles');
+
+    expect(
+      formatResultsSummary({
+        onlySavedJobs: false,
+        keywords: 'Backend',
+        totalLoaded: 40,
+        visibleCount: 40,
+        totalAvailable: 120,
+        hasActiveClientFilters: false,
+      })
+    ).toBe('40 of 120 roles · Backend');
+
+    expect(
+      formatResultsSummary({
+        onlySavedJobs: true,
+        keywords: '',
+        totalLoaded: 1,
+        visibleCount: 1,
+        totalAvailable: null,
+        hasActiveClientFilters: false,
+      })
+    ).toBe('1 saved role');
+
+    expect(
+      formatPaginationStatus({
+        totalLoaded: 40,
+        visibleCount: 40,
+        totalAvailable: 2750,
+        hasActiveClientFilters: false,
+      })
+    ).toBe('Showing 40 of 2,750 roles');
+
+    expect(
+      formatPaginationStatus({
+        totalLoaded: 40,
+        visibleCount: 18,
+        totalAvailable: 2750,
+        hasActiveClientFilters: true,
+      })
+    ).toBe('Showing 18 matching (40 loaded of 2,750 roles)');
+
+    expect(
+      formatPaginationStatus({
+        totalLoaded: 40,
+        visibleCount: 40,
+        totalAvailable: 40,
+        hasActiveClientFilters: false,
+      })
+    ).toBeNull();
+  });
+
+  it('sanitizes referrer hosts and keeps analytics strictly gated to public prod routes', () => {
+    expect(extractReferrerHost('https://www.google.com/search?q=jobs', 'bottompot.com')).toBe(
+      'google.com'
+    );
+    expect(extractReferrerHost('https://bottompot.com/app', 'bottompot.com')).toBe('direct');
+    expect(extractReferrerHost('http://localhost:5173/app', 'localhost')).toBe('direct');
+    expect(extractReferrerHost('')).toBe('direct');
+
+    expect(
+      shouldEnableVercelAnalytics({
+        isProd: true,
+        isMock: false,
+        isWebdriver: false,
+        pathname: '/app',
+      })
+    ).toBe(true);
+    expect(
+      shouldEnableVercelAnalytics({
+        isProd: true,
+        isMock: false,
+        isWebdriver: false,
+        pathname: '/admin',
+      })
+    ).toBe(false);
+    expect(
+      shouldEnableVercelAnalytics({
+        isProd: false,
+        isMock: false,
+        isWebdriver: false,
+        pathname: '/app',
+      })
+    ).toBe(false);
   });
 });

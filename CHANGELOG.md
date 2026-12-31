@@ -2,6 +2,13 @@
 
 All notable changes to **Bottom Pot**, maintained chronologically from the repository history.
 
+## 2026-12-31 (Salary Display Collapse, /app Role Count Reconciliation & /admin Growth Analytics)
+
+### Features & Fixes
+- Collapsed equal-bound salary ranges (`80,000 – 80,000`) to a single figure across structured and string inputs in `formatSalary()` and `formatSalaryParts()`.
+- Reconciled `/app` open role counts end-to-end: pushed blocked-company filtering and `(company_name, title)` `DISTINCT ON` deduplication into PostgreSQL CTEs inside `src/storage/feed_query.py`, removed the 600-row direct-paging cliff, defaulted `DEFAULT_POST_AGE` to `'all'` with an explicit `"All open roles"` option in `SearchForm` and `CompactSearchBar`, and unified header/pagination formatting via `frontend/src/lib/roleCounts.ts`.
+- Added a lazy-loaded Vercel-style **Growth & Analytics** tab in `/admin` powered by Recharts (`frontend/src/components/ui/chart.tsx` + `AdminGrowthSection.tsx`) and privacy-safe, zero-cookie first-party daily rollups in PostgreSQL (`analytics_daily_events`, `src/storage/analytics_store.py`, `src/api/analytics_routes.py`) with 365-day retention pruning, SEO footprint metrics, aggregated alert topics, and formula-safe subscriber CSV export.
+
 ## 2026-12-29 (Zero-Proxy Himalayas, Workday CXS & Salary Fixes, Facet Sync, Hollow-Shell Elimination & Timeout-Proof Gemini)
 
 ### Features & Fixes
