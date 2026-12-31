@@ -103,9 +103,9 @@ def test_growth_dashboard_rollups_csv_neutralization_and_retention(clean_pg: str
         assert data["breakdowns"]["top_referrers"][0]["label"] == "google.com"
         assert data["breakdowns"]["top_visitor_countries"][0]["label"] == "NG"
 
-        # Prune >365d rows via neon retention
+        # Prune >365d rows via neon retention (1 total row + 1 route dimension row)
         pruned = prune_neon_storage(conn, now=now)
-        assert pruned["pruned_analytics_rows"] == 1
+        assert pruned["pruned_analytics_rows"] == 2
         assert prune_analytics_events(conn, keep_days=365, now=now) == 0
 
         today_rows = conn.execute(
